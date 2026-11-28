@@ -34,6 +34,8 @@ from pathlib import Path
 import pygame
 from pymavlink import mavutil
 
+from tunnel_pilot import TunnelPilot
+
 REPO = Path(__file__).resolve().parent.parent
 
 try:
@@ -46,7 +48,8 @@ except ImportError:
 MODEL = "x500_0"
 PROP_TIP = 0.42           # m from body centre to the prop tip (x500): closer = touching
 AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
-        "wall_force", "turb_force", "dust", "thrust", "props_broken"]
+        "wall_force", "turb_force", "dust", "thrust", "props_broken",
+        "dist_front", "dist_left", "dist_right"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 
@@ -82,12 +85,18 @@ class Sim:
         self.mode = "?"
         self.alt = float("nan")
         self.status = []            # recent STATUSTEXT
+        self.ap_stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
+        self.ned = (float("nan"),) * 3
+        self.ap_time = 0.0
         self.att = (float("nan"),) * 3   # roll, pitch, yaw (deg) from PX4
         if Node:
             self.node = Node()
             self.node.subscribe(Pose_V, f"/world/{world}/dynamic_pose/info", self._pose)
             for k in AERO:
                 self.node.subscribe(Double, f"/cave_aero/{k}", self._aero(k))
+            # autopilot.py publishes its commands as virtual sticks
+            for a in ("x", "y", "z", "r"):
+                self.node.subscribe(Double, f"/autopilot/stick_{a}", self._ap(a))
         self.m = mavutil.mavlink_connection(url, source_system=255, source_component=190)
         threading.Thread(target=self._rx, daemon=True).start()
 
@@ -97,6 +106,15 @@ class Sim:
                 q = p.orientation
                 yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
                 self.pose = (p.position.x, p.position.y, p.position.z, yaw)
+
+    def _ap(self, a):
+        def f(msg):
+            self.ap_stick[a] = msg.data
+            self.ap_time = time.time()
+        return f
+
+    def autopilot_active(self):
+        return time.time() - self.ap_time < 0.5
 
     def _aero(self, k):
         def f(msg):
@@ -122,6 +140,7 @@ class Sim:
                 self.status = (self.status + [msg.text])[-4:]
             elif t == "LOCAL_POSITION_NED":
                 self.alt = -msg.z
+                self.ned = (msg.x, msg.y, msg.z)
             elif t == "ATTITUDE":
                 self.att = (math.degrees(msg.roll), math.degrees(msg.pitch), math.degrees(msg.yaw))
 
@@ -153,6 +172,12 @@ class Sim:
         """sticks: x pitch fwd, y roll right, r yaw right in -1..1; z throttle 0..1."""
         c = lambda v: int(max(-1000, min(1000, v * 1000)))
         self.m.mav.manual_control_send(self.m.target_system or 1, c(x), c(y), int(max(0, min(1000, z * 1000))), c(r), 0)
+
+    def offboard_vel(self, vx, vy, vz, yaw_rate=0.0):
+        """Body-frame velocity setpoint (forward, right, down) for PX4 offboard."""
+        self.m.mav.set_position_target_local_ned_send(
+            0, self.m.target_system or 1, 1, mavutil.mavlink.MAV_FRAME_BODY_NED,
+            0b0000_0101_1100_0111, 0, 0, 0, vx, vy, vz, 0, 0, 0, 0, yaw_rate)
 
     def heartbeat(self):
         self.m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
@@ -229,6 +254,10 @@ class Score:
         if self.best:
             s += f"  best {self.best:.1f}s"
         return s
+
+
+def clip1(v):
+    return max(-1.0, min(1.0, v))
 
 
 def a_broken(sim):
@@ -333,10 +362,12 @@ def main():
     ap.add_argument("--url", default="udpin:127.0.0.1:14540")
     ap.add_argument("--spawn", default=os.environ.get("SPAWN", "0,0,0.25"))
     ap.add_argument("--snapshot", default=None, help="save the window image to this PNG every 2 s")
+    ap.add_argument("--take-control", action="store_true", help="press TAKE CONTROL 3 s after start")
+    ap.add_argument("--hidden", action="store_true", help="no window (SDL dummy), for tests")
     ap.add_argument("--selftest", action="store_true",
                     help="no keyboard: scripted take off / forward / stop / land, prints the result")
     args = ap.parse_args()
-    if args.selftest:
+    if args.selftest or args.hidden:
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     os.environ.setdefault("SDL_VIDEO_WINDOW_POS", "20,20")
 
@@ -390,8 +421,26 @@ def main():
 
     stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
     auto = {"phase": None, "t": 0.0, "tries": 0, "msg": ""}   # auto restart after a crash
+    pilot = TunnelPilot(min_dist=15.0)
+    ctl = {"ap": False, "start": (0.0, 0.0), "t_cmd": 0.0, "cmd": (0.0, 0.0, 0.0), "phase": ""}
+    BUTTON = pygame.Rect(W - 300, 64, 280, 40)
+    MOVE_KEYS = (pygame.KSCAN_W, pygame.KSCAN_A, pygame.KSCAN_S, pygame.KSCAN_D,
+                 pygame.KSCAN_UP, pygame.KSCAN_DOWN, pygame.KSCAN_LEFT, pygame.KSCAN_RIGHT)
+
+    def take_control():
+        """TAKE CONTROL: the tunnel autopilot flies (offboard) until a movement key is touched."""
+        pilot.reset()
+        n, e = sim.ned[0], sim.ned[1]
+        ctl.update(ap=True, start=(n if n == n else 0.0, e if e == e else 0.0), t_cmd=0.0, phase="climb")
+
+    def release(msg_mode=True):
+        if ctl["ap"]:
+            ctl["ap"] = False
+            if msg_mode and sim.armed:
+                sim.set_mode(MODES["POSITION"])   # PX4 holds position until the pilot moves
 
     def do_reset(auto_takeoff):
+        release(msg_mode=False)
         sim.arm(False, force=True)
         time.sleep(0.2)
         sim.reset(spawn)          # back to start + new props + fresh estimator
@@ -411,6 +460,11 @@ def main():
                 running = False
             elif ev.type == pygame.VIDEORESIZE:
                 win = pygame.display.set_mode((ev.w, ev.h), pygame.RESIZABLE)
+            elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                ww, wh = win.get_size()
+                mx, my = ev.pos[0] * W / ww, ev.pos[1] * H / wh      # window -> design pixels
+                if BUTTON.collidepoint(mx, my):
+                    release() if ctl["ap"] else take_control()
             elif ev.type == pygame.KEYDOWN:
                 # physical key position (scancode), so a Hebrew (or any) layout still works
                 k = ev.scancode
@@ -429,6 +483,10 @@ def main():
                     sim.set_mode(MODES["ALTITUDE"])
                 elif k == pygame.KSCAN_3:
                     sim.set_mode(MODES["STABILIZED"])
+                elif k == pygame.KSCAN_T:
+                    release() if ctl["ap"] else take_control()
+                elif k in MOVE_KEYS and ctl["ap"]:
+                    release()                         # touching the sticks gives control back
                 elif k == pygame.KSCAN_Z:
                     geo["zoom"] = not geo["zoom"]
                 elif k == pygame.KSCAN_R:
@@ -451,8 +509,47 @@ def main():
             d = target[a] - stick[a]
             step = 3.5 * dt
             stick[a] += max(-step, min(step, d))
-        # in Stabilized there is no altitude hold: centre throttle ~ hover (PX4 MPC_THR_HOVER)
-        sim.manual(stick["x"], stick["y"], stick["z"], stick["r"])
+        if args.take_control and not ctl.get("auto_pressed") and time.time() - t_start > 3:
+            ctl["auto_pressed"] = True
+            print("TAKE CONTROL pressed (--take-control)", flush=True)
+            take_control()
+        if ctl["phase"] != ctl.get("last_phase"):
+            p_ = sim.pose
+            print(f"t={time.time() - t_start:5.1f}s autopilot phase {ctl['phase'] or '-':7s} ap={ctl['ap']}"
+                  + (f"  x {p_[0]:.2f} y {p_[1]:.2f} z {p_[2]:.2f}" if p_ else ""), flush=True)
+            ctl["last_phase"] = ctl["phase"]
+        # a movement key held down also takes control back (not only a new key press)
+        if ctl["ap"] and any(keys[k] for k in MOVE_KEYS):
+            release()
+        if ctl["ap"]:
+            n, e = sim.ned[0], sim.ned[1]
+            flown = math.hypot(n - ctl["start"][0], e - ctl["start"][1]) if n == n else 0.0
+            vx, vy, vz, phase, narrow = pilot.step(sim.aero, flown)
+            ctl["phase"], ctl["cmd"] = phase, (vx, vy, vz)
+            if phase == "land":
+                sim.set_mode(4, 6)
+                ctl["ap"] = False
+            else:
+                sim.offboard_vel(vx, vy, vz)
+                if time.time() - ctl["t_cmd"] > 1.0:          # get into offboard + armed
+                    ctl["t_cmd"] = time.time()
+                    if sim.mode != "OFFBOARD":
+                        sim.set_mode(6)
+                    if not sim.armed:
+                        if a_broken(sim):
+                            sim.repair()
+                        sim.arm(True)
+        # while an autopilot flies (the button, or autopilot.py), show its commands as sticks
+        ext = sim.autopilot_active()
+        ap = ctl["ap"] or ext
+        if ctl["ap"]:
+            vx, vy, vz = ctl["cmd"]
+            shown = {"x": clip1(vx / pilot.vmax), "y": clip1(vy / 0.5), "z": min(1, max(0, 0.5 - vz)), "r": 0.0}
+        elif ext:
+            shown = sim.ap_stick
+        else:
+            shown = stick
+            sim.manual(stick["x"], stick["y"], stick["z"], stick["r"])
         if time.time() - last_hb > 1:
             sim.heartbeat()
             last_hb = time.time()
@@ -569,7 +666,7 @@ def main():
         if auto["msg"]:
             m_ = big.render(auto["msg"], True, (255, 120, 90))
             scr.blit(m_, (W - m_.get_width() - 20, geo["mid"] - 30))
-        help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  R reset  Z zoom"
+        help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  R reset  T autopilot  Z zoom"
         scr.blit(font.render(help_, True, (130, 130, 140)), (20, H - 24))
         if not sim.armed and any("position unstable" in m or "Drift" in m for m in sim.status[-2:]):
             scr.blit(font.render("estimator settling after reset: Space works in ~1 min", True, (230, 170, 90)),
@@ -577,10 +674,25 @@ def main():
         for i, s in enumerate(sim.status[-3:]):
             scr.blit(font.render(s[:70], True, (230, 170, 90)), (W - 560, 8 + 18 * i))
         # stick indicators
-        for i, (lx, ly, label) in enumerate([(stick["r"], 1 - 2 * stick["z"], "L"), (stick["y"], -stick["x"], "R")]):
+        # TAKE CONTROL button
+        if ctl["ap"]:
+            pygame.draw.rect(scr, (30, 90, 140), BUTTON, border_radius=8)
+            label = f"AUTOPILOT ({ctl['phase']}) - touch a key"
+        else:
+            pygame.draw.rect(scr, (40, 120, 60), BUTTON, border_radius=8)
+            label = "TAKE CONTROL  [T]"
+        pygame.draw.rect(scr, (200, 220, 200), BUTTON, 2, border_radius=8)
+        t_ = font.render(label, True, (255, 255, 255))
+        scr.blit(t_, (BUTTON.centerx - t_.get_width() // 2, BUTTON.centery - t_.get_height() // 2))
+        scol = (90, 200, 255) if ap else (250, 210, 80)
+        for i, (lx, ly, label) in enumerate([(shown["r"], 1 - 2 * shown["z"], "L"), (shown["y"], -shown["x"], "R")]):
             cx, cy = W - 150 + i * 80, H - 70
             pygame.draw.rect(scr, (70, 70, 80), pygame.Rect(cx - 30, cy - 30, 60, 60), 1)
-            pygame.draw.circle(scr, (250, 210, 80), (int(cx + lx * 28), int(cy + ly * 28)), 5)
+            pygame.draw.line(scr, (50, 50, 60), (cx - 30, cy), (cx + 30, cy))
+            pygame.draw.line(scr, (50, 50, 60), (cx, cy - 30), (cx, cy + 30))
+            pygame.draw.line(scr, scol, (cx, cy), (int(cx + lx * 28), int(cy + ly * 28)), 2)
+            pygame.draw.circle(scr, scol, (int(cx + lx * 28), int(cy + ly * 28)), 6)
+        scr.blit(font.render("AUTOPILOT" if ap else "keyboard", True, scol), (W - 175, H - 120))
         if win.get_size() == scr.get_size():
             win.blit(scr, (0, 0))
         else:

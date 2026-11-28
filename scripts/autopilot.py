@@ -54,6 +54,8 @@ class Sensors:
     def __init__(self):
         self.v = {t: float("nan") for t in TOPICS}
         self.node = Node()
+        # publish our commands as "virtual sticks" so keyboard_fly can show them (-1..1)
+        self.stick_pub = {a: self.node.advertise(f"/autopilot/stick_{a}", Double) for a in ("x", "y", "z", "r")}
         for t in TOPICS:
             self.node.subscribe(Double, f"/cave_aero/{t}", self._cb(t))
 
@@ -221,6 +223,11 @@ def main():
             break
         if phase != "land":
             px.cmd = (vx, vy, vz, 0.0)
+        # virtual sticks for the window: pitch fwd, roll right, throttle 0..1 (0.5 = hold), yaw
+        for a, val in (("x", vx / max(args.vmax, 0.1)), ("y", vy / 0.5), ("z", 0.5 - vz / 1.0), ("r", 0.0)):
+            msg = Double()
+            msg.data = clip(val, -1.0, 1.0) if a != "z" else clip(val, 0.0, 1.0)
+            s.stick_pub[a].publish(msg)
         if ok(dl) and ok(dr):
             min_clear = min(min_clear, min(dl, dr) - PROP_TIP)
 
