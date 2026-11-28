@@ -43,7 +43,7 @@ sudo apt-get update -y
 sudo apt-get install -y --no-install-recommends \
   curl wget gnupg lsb-release ca-certificates software-properties-common \
   git build-essential cmake ninja-build pkg-config python3-pip python3-venv \
-  locales tmux jq
+  locales tmux jq python3-matplotlib python3-pygame
 
 sudo locale-gen en_US en_US.UTF-8 >/dev/null
 sudo update-locale LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
@@ -83,6 +83,10 @@ if [ ! -d "$PX4_DIR/.git" ]; then
   git clone --branch "$PX4_TAG" --recursive --depth 1 --shallow-submodules \
     https://github.com/PX4/PX4-Autopilot.git "$PX4_DIR"
 fi
+# A shallow clone has no tags, and PX4's version script (px_update_git_header.py)
+# fails with "IndexError" without the PX4 tag and NuttX's nuttx-x.y.z tags.
+git -C "$PX4_DIR" fetch -q --depth 1 origin "refs/tags/$PX4_TAG:refs/tags/$PX4_TAG" || true
+git -C "$PX4_DIR/platforms/nuttx/NuttX/nuttx" fetch -q --depth 1 origin "refs/tags/nuttx-*:refs/tags/nuttx-*" || true
 # PX4's own dependency script (no NuttX toolchain: SITL only).
 # On 24.04 it would also install Gazebo Harmonic; already present, so it is a no-op there.
 bash "$PX4_DIR/Tools/setup/ubuntu.sh" --no-nuttx
@@ -110,6 +114,9 @@ if [ "$SKIP_ROS_WS" != 1 ]; then
   [ -d "$ROS_WS/src/px4_ros_com" ] || git clone --depth 1 https://github.com/PX4/px4_ros_com.git "$ROS_WS/src/px4_ros_com"
   ( set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; cd "$ROS_WS" && colcon build --symlink-install )
 fi
+
+# ---------------------------------------------------------------- python tools (fly_test / keyboard_fly)
+python3 -c "import pymavlink" 2>/dev/null || pip3 install --user --break-system-packages pymavlink
 
 # ---------------------------------------------------------------- our plugin
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"

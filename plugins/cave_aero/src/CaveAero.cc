@@ -6,15 +6,19 @@
 //   * wall suction    8 horizontal rays from the body        -> lateral pull toward near walls
 //   * recirculation   confinement x thrust                   -> correlated random force + torque
 //   * brownout        floor distance x thrust                -> dust level 0..1 (published)
+//   * prop strike     8 short rays in each prop disk          -> that prop is broken: its thrust is
+//                     cancelled until repaired (publish anything on <topic_prefix>/repair)
 //
 // Distances come from the Physics system's ray casting (components::RaycastData),
 // so it works headless with no rendering engine.
-// Rotor thrust is read from the rotor joint speeds (T = k_f w^2), the same
+// Rotor thrust is read from the rotor joint speeds (T = k_f (w * slowdown)^2), the same
 // model PX4's gz MulticopterMotorModel uses, so the effects scale with real throttle.
+// NOTE: the motor model spins the joint `rotorVelocitySlowdownSim` (10 for x500) times slower
+// than the real rotor; <rotor_velocity_slowdown> must match it or thrust is 100x too small.
 //
 // Published (gz-transport, gz.msgs.Double) under <topic_prefix> (default /cave_aero):
 //   floor_dist, ceil_dist, wall_dist (nearest), ground_ratio (mean), ceiling_ratio (mean),
-//   wall_force, turb_force, confinement, dust, thrust
+//   wall_force, turb_force, confinement, dust, thrust, props_broken
 // Bridge them to ROS 2 with ros_gz_bridge and plot in PlotJuggler / Foxglove.
 //
 // SDF (inside <world>):
@@ -23,9 +27,12 @@
 //     <base_link>base_link</base_link>
 //     <rotor_count>4</rotor_count>          rotors: rotor_<i> links, rotor_<i>_joint joints
 //     <motor_constant>8.54858e-06</motor_constant>
+//     <rotor_velocity_slowdown>10</rotor_velocity_slowdown>
+//     <prop_strike>true</prop_strike>
 //     <rotor_radius>0.14</rotor_radius>       X500 sim prop: 0.279 m
 //     <ray_range>4.0</ray_range>
-//     <rotor_ray_offset>0.06</rotor_ray_offset>  rays start this far from the rotor (skip own motor)
+//     <rotor_ray_offset>0.10</rotor_ray_offset>  floor/ceiling rays start this far from the rotor
+//                                                (x500: clears its own body box under the rotor)
 //     <body_ray_offset>0.40</body_ray_offset>    wall rays start outside the frame + prop disks
 //     ... any AeroParams field by name, e.g. <wall_k>0.08</wall_k>
 //     <enable_ground>true</enable_ground> <enable_ceiling>true</enable_ceiling>
@@ -44,10 +51,12 @@
 #include <gz/sim/components/Name.hh>
 #include <gz/sim/components/RaycastData.hh>
 #include <gz/msgs/double.pb.h>
+#include <gz/msgs/empty.pb.h>
 #include <gz/transport/Node.hh>
 
 #include <chrono>
 #include <cmath>
+#include <atomic>
 #include <map>
 #include <random>
 #include <string>
@@ -76,8 +85,10 @@ class CaveAero : public gzs::System,
     base_link_name_ = getS("base_link", "base_link");
     rotor_count_ = sdf->Get<int>("rotor_count", 4).first;
     kf_ = getD("motor_constant", 8.54858e-06);
+    slowdown_ = getD("rotor_velocity_slowdown", 10.0);
+    en_strike_ = getB("prop_strike", true);
     ray_range_ = getD("ray_range", 4.0);
-    rotor_ray_offset_ = getD("rotor_ray_offset", 0.06);
+    rotor_ray_offset_ = getD("rotor_ray_offset", 0.10);
     body_ray_offset_ = getD("body_ray_offset", 0.40);
     en_ground_ = getB("enable_ground", true);
     en_ceiling_ = getB("enable_ceiling", true);
@@ -95,8 +106,9 @@ class CaveAero : public gzs::System,
 
     const std::string prefix = getS("topic_prefix", "/cave_aero");
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
-                          "wall_force", "turb_force", "confinement", "dust", "thrust"})
+                          "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
+    node_.Subscribe(prefix + "/repair", &CaveAero::OnRepair, this);
 
     gzmsg << "[CaveAero] waiting for model '" << model_name_ << "' (R=" << p_.rotor_radius
           << " m, kf=" << kf_ << ")\n";
@@ -111,6 +123,10 @@ class CaveAero : public gzs::System,
       return;
     }
 
+    if (repair_.exchange(false)) {
+      std::fill(broken_.begin(), broken_.end(), false);
+      gzmsg << "[CaveAero] props repaired\n";
+    }
     const double dt = std::chrono::duration<double>(info.dt).count();
     const Pose3d body = gzs::worldPose(base_, ecm);
     const Vector3d up_b = body.Rot().RotateVector(Vector3d::UnitZ);
@@ -121,7 +137,26 @@ class CaveAero : public gzs::System,
       double w = 0;
       if (auto *jv = ecm.Component<comps::JointVelocity>(rotor_joints_[i]); jv && !jv->Data().empty())
         w = jv->Data()[0];
+      w *= slowdown_;  // joint spins slowed down; real rotor speed
       const double T = kf_ * w * w;
+
+      // prop strike: any of the 8 in-plane rays shorter than the prop radius hits something
+      if (en_strike_ && !broken_[i]) {
+        for (size_t k = 2; k < 2 + kStrikeRays; ++k) {
+          const double d = RayDist(ecm, rotor_links_[i], k);
+          if (std::isfinite(d) && d < p_.rotor_radius) {
+            broken_[i] = true;
+            gzwarn << "[CaveAero] PROP STRIKE on rotor " << i << " (surface " << d
+                   << " m from the hub): prop broken, no thrust\n";
+            break;
+          }
+        }
+      }
+      if (broken_[i]) {
+        // a broken prop makes no lift: cancel the motor model's thrust at this rotor
+        gzs::Link(rotor_links_[i]).AddWorldForce(ecm, up_b * -T);
+        continue;
+      }
       T_total += T;
 
       const double z_floor = RayDist(ecm, rotor_links_[i], 0);
@@ -187,6 +222,9 @@ class CaveAero : public gzs::System,
       Pub("confinement", conf);
       Pub("dust", dust);
       Pub("thrust", T_total);
+      int nb = 0;
+      for (bool b : broken_) nb += b;
+      Pub("props_broken", nb);
     }
   }
 
@@ -202,6 +240,7 @@ class CaveAero : public gzs::System,
     }
     rotor_links_.clear();
     rotor_joints_.clear();
+    broken_.assign(rotor_count_, false);
     for (int i = 0; i < rotor_count_; ++i) {
       const auto l = model.LinkByName(ecm, "rotor_" + std::to_string(i));
       const auto j = model.JointByName(ecm, "rotor_" + std::to_string(i) + "_joint");
@@ -218,6 +257,13 @@ class CaveAero : public gzs::System,
       // start just outside the prop / motor so the ray does not hit the drone itself
       r.rays.push_back({Vector3d(0, 0, -rotor_ray_offset_), Vector3d(0, 0, -ray_range_)});
       r.rays.push_back({Vector3d(0, 0, rotor_ray_offset_), Vector3d(0, 0, ray_range_)});
+      // 8 strike rays in the prop disk (1 cm above the blade so they miss the prop itself),
+      // each as long as the prop radius. The rotor link spins, so they also sweep like a blade.
+      for (size_t k = 0; k < kStrikeRays; ++k) {
+        const double a = k * 2 * M_PI / kStrikeRays;
+        const Vector3d dir(std::cos(a), std::sin(a), 0);
+        r.rays.push_back({Vector3d(0, 0, 0.01), Vector3d(0, 0, 0.01) + dir * p_.rotor_radius});
+      }
       ecm.CreateComponent(l, comps::RaycastData(r));
     }
 
@@ -254,7 +300,11 @@ class CaveAero : public gzs::System,
     if (!std::isfinite(frac) || frac < 0 || frac > 1) return NAN;
     // rays point away from the link origin, so distance from the origin = |start| + hit length
     const auto &ray = d.rays[idx];
-    return ray.start.Length() + frac * (ray.end - ray.start).Length();
+    // floor/ceiling/wall rays point away from the link origin: distance from the origin =
+    // offset + hit length. Strike rays start at the hub (just above it): hit length only.
+    const double offset = (std::fabs(ray.start.X()) + std::fabs(ray.start.Y()) > 0 ||
+                           std::fabs(ray.start.Z()) > 0.05) ? ray.start.Length() : 0.0;
+    return offset + frac * (ray.end - ray.start).Length();
   }
 
   static double NanMin(double a, double b) {
@@ -262,6 +312,8 @@ class CaveAero : public gzs::System,
     if (!std::isfinite(b)) return a;
     return std::min(a, b);
   }
+
+  void OnRepair(const gz::msgs::Empty &) { repair_ = true; }
 
   void Pub(const std::string &t, double v) {
     gz::msgs::Double m;
@@ -272,7 +324,11 @@ class CaveAero : public gzs::System,
   // config
   std::string model_name_, base_link_name_;
   int rotor_count_ = 4;
-  double kf_ = 8.54858e-06, ray_range_ = 4.0, mass_ = 0;
+  static constexpr size_t kStrikeRays = 8;
+  double kf_ = 8.54858e-06, slowdown_ = 10.0, ray_range_ = 4.0, mass_ = 0;
+  bool en_strike_ = true;
+  std::vector<bool> broken_;
+  std::atomic<bool> repair_{false};
   double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.40;
   bool en_ground_ = true, en_ceiling_ = true, en_wall_ = true, en_turb_ = true;
   AeroParams p_;

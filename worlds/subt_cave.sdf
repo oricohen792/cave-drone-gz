@@ -27,8 +27,11 @@
       <base_link>base_link</base_link>
       <rotor_count>4</rotor_count>
       <motor_constant>8.54858e-06</motor_constant>
+      <rotor_velocity_slowdown>10</rotor_velocity_slowdown>  <!-- must match the motor model -->
       <rotor_radius>0.14</rotor_radius>
       <ray_range>4.0</ray_range>
+      <rotor_ray_offset>0.10</rotor_ray_offset>
+      <prop_strike>true</prop_strike>
       <enable_ground>true</enable_ground>
       <enable_ceiling>true</enable_ceiling>
       <enable_wall>true</enable_wall>
