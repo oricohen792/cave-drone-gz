@@ -556,6 +556,17 @@ def main():
         score.update(sim)
         # auto restart: crashed (disqualified) -> 2 s -> back to start -> take off again
         now = time.time()
+        # PX4 latched something only a reboot clears -> restart the whole sim (~40 s)
+        if not args.selftest and any("termination active" in m_ for m_ in sim.status[-3:])                 and now - auto.get("t_restart", 0) > 90:
+            auto["t_restart"] = now
+            sim.status.append("PX4 locked (flight termination): restarting the simulation, ~40 s")
+            release(msg_mode=False)
+            auto.update(phase=None, msg="restarting the simulation (~40 s)...")
+            subprocess.Popen(["bash", str(REPO / "scripts" / "restart_sim.sh")],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if auto["msg"].startswith("restarting the simulation") and now - auto.get("t_restart", 0) > 45:
+            auto["msg"] = ""
+            sim.status.clear()
         if not args.selftest:
             if auto["phase"] is None and (score.crashed or (a_broken(sim) and not sim.armed)):
                 auto.update(phase="crashed", t=now)

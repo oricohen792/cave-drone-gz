@@ -104,6 +104,9 @@ echo "      PX4 ready"
 # so after one crash nothing could take off again. keyboard_fly / fly_test kill the motors
 # (force disarm) the moment CaveAero reports a broken prop instead, like a pilot's kill switch.
 "$PX4_BUILD/bin/px4-param" --instance 0 set CBRK_FLIGHTTERM 121212 >/dev/null 2>&1 || true
+# ESC failure detection: the sim has no real ESC telemetry; a broken prop (CaveAero) was read as an
+# ESC failure -> flight termination, latched until a PX4 restart ("Flight termination active").
+"$PX4_BUILD/bin/px4-param" --instance 0 set FD_ESCS_EN 0 >/dev/null 2>&1 || true
 # MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
 # the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
 for kv in "MPC_POS_MODE 0" "MPC_VEL_MANUAL ${MAN_VEL:-1.5}" "MPC_Z_VEL_MAX_UP 1.0" "MPC_Z_VEL_MAX_DN 0.8" "MPC_MAN_Y_MAX 90" "MPC_ACC_HOR_MAX 4.0"; do
