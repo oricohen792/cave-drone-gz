@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# launch_headless.sh: PX4 SITL + Gazebo Harmonic (no GUI) in a cave/tunnel world,
+# with the CaveAero plugin, the uXRCE-DDS agent, and MAVLink out to QGroundControl.
+#
+# Usage:
+#   bash scripts/launch_headless.sh [world]          # world: tunnel_box (default) | subt_cave | open_air
+#
+# Env:
+#   QGC_IP=1.2.3.4    push MAVLink to QGroundControl at that IP, UDP 14550
+#                     (WSL2: defaults to the Windows host; elsewhere: unset = listen only)
+#   MAV_LISTEN=14555  PX4 also listens here: in QGC add a UDP link to <server-ip>:14555
+#                     (the way to connect from home to EC2: open UDP 14555 to your IP only)
+#   SPAWN="0,0,0.25"  spawn position x,y,z (m)
+#   BRIDGE=1          bridge /cave_aero/* to ROS 2 (std_msgs/Float64) for PlotJuggler
+#   GZ_VERBOSE=1..4   Gazebo log level
+#   LOG_DIR           default ./logs/<timestamp>
+#
+# Stop with Ctrl+C (or `bash scripts/stop.sh` from another shell): kills only what this script started.
+
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+WORLD="${1:-tunnel_box}"
+PX4_DIR="${PX4_DIR:-$HOME/PX4-Autopilot}"
+PX4_BUILD="$PX4_DIR/build/px4_sitl_default"
+SPAWN="${SPAWN:-0,0,0.25}"
+MAV_LISTEN="${MAV_LISTEN:-14555}"
+BRIDGE="${BRIDGE:-0}"
+LOG_DIR="${LOG_DIR:-$REPO_DIR/logs/$(date +%Y%m%d-%H%M%S)-$WORLD}"
+mkdir -p "$LOG_DIR"
+ln -sfn "$LOG_DIR" "$REPO_DIR/logs/latest"
+
+WORLD_SDF="$REPO_DIR/worlds/$WORLD.sdf"
+[ -f "$WORLD_SDF" ] || { echo "no such world: $WORLD_SDF"; exit 1; }
+[ -x "$PX4_BUILD/bin/px4" ] || { echo "PX4 SITL not built: run scripts/setup_ubuntu.sh"; exit 1; }
+
+ROS_DISTRO="${ROS_DISTRO:-$(ls /opt/ros | head -1)}"
+set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
+
+# ---- plugin
+[ -f "$REPO_DIR/build/cave_aero/libCaveAero.so" ] || bash "$REPO_DIR/scripts/build_plugin.sh"
+
+# ---- Gazebo environment: PX4's models/plugins + ours
+. "$PX4_BUILD/rootfs/gz_env.sh"
+export GZ_SIM_RESOURCE_PATH="$REPO_DIR/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+export GZ_SIM_SYSTEM_PLUGIN_PATH="$REPO_DIR/build/cave_aero:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
+export GZ_IP=127.0.0.1           # keep gz-transport on loopback (no multicast on EC2 / WSL)
+export HEADLESS=1
+
+# ---- QGC target
+if [ -z "${QGC_IP:-}" ] && grep -qi microsoft /proc/version 2>/dev/null; then
+  QGC_IP=$(ip route show default | awk '{print $3; exit}')   # Windows host under WSL2 NAT
+fi
+
+PIDS=()
+cleanup() {
+  echo; echo "stopping (${PIDS[*]:-})"
+  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+  sleep 1
+  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null || true; done
+  rm -f "$REPO_DIR/logs/run.pids"
+}
+trap cleanup EXIT INT TERM
+
+# ---- 1. Gazebo server (headless). PX4 sees it running and just spawns the drone.
+echo "[1/4] gz sim -s $WORLD  (log: $LOG_DIR/gz.log)"
+gz sim -s -r --headless-rendering -v "${GZ_VERBOSE:-2}" "$WORLD_SDF" > "$LOG_DIR/gz.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 60); do
+  gz service -l 2>/dev/null | grep -q "^/world/$WORLD/scene/info" && break
+  sleep 1
+done
+gz service -l | grep -q "^/world/$WORLD/scene/info" || { echo "Gazebo did not start; see $LOG_DIR/gz.log"; exit 1; }
+
+# ---- 2. uXRCE-DDS agent (PX4 <-> ROS 2)
+echo "[2/4] MicroXRCEAgent udp4 :8888"
+MicroXRCEAgent udp4 -p 8888 > "$LOG_DIR/xrce.log" 2>&1 &
+PIDS+=($!)
+
+# ---- 3. PX4 SITL with the x500 airframe
+echo "[3/4] PX4 SITL gz_x500 at $SPAWN  (log: $LOG_DIR/px4.log)"
+(
+  cd "$PX4_BUILD/rootfs"
+  PX4_SYS_AUTOSTART=4001 PX4_SIM_MODEL=gz_x500 PX4_GZ_WORLD="$WORLD" PX4_GZ_MODEL_POSE="$SPAWN" \
+    exec "$PX4_BUILD/bin/px4" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
+) &
+PIDS+=($!)
+echo "${PIDS[*]}" > "$REPO_DIR/logs/run.pids"
+
+for _ in $(seq 90); do
+  grep -q "Ready for takeoff" "$LOG_DIR/px4.log" 2>/dev/null && break
+  sleep 1
+done
+grep -q "Ready for takeoff" "$LOG_DIR/px4.log" || { echo "PX4 not ready; see $LOG_DIR/px4.log"; tail -20 "$LOG_DIR/px4.log"; exit 1; }
+echo "      PX4 ready"
+
+# ---- 4. MAVLink to QGroundControl
+PX4CMD="$PX4_BUILD/bin/px4-mavlink"
+"$PX4CMD" --instance 0 start -u "$MAV_LISTEN" -r 4000000 -m normal >/dev/null 2>&1 \
+  && echo "[4/4] MAVLink: listening on UDP $MAV_LISTEN (QGC: add UDP link to <this-host>:$MAV_LISTEN)"
+if [ -n "${QGC_IP:-}" ]; then
+  "$PX4CMD" --instance 0 start -u 14600 -t "$QGC_IP" -o 14550 -r 4000000 -m normal >/dev/null 2>&1 \
+    && echo "      MAVLink: pushing to QGroundControl at $QGC_IP:14550"
+fi
+
+if [ "$BRIDGE" = 1 ]; then
+  args=()
+  for t in floor_dist ceil_dist wall_dist ground_ratio ceiling_ratio wall_force turb_force confinement dust thrust; do
+    args+=("/cave_aero/$t@std_msgs/msg/Float64[gz.msgs.Double")
+  done
+  ros2 run ros_gz_bridge parameter_bridge "${args[@]}" > "$LOG_DIR/bridge.log" 2>&1 &
+  PIDS+=($!)
+  echo "      ROS 2 bridge: /cave_aero/* -> std_msgs/Float64 (open PlotJuggler: ros2 run plotjuggler plotjuggler)"
+fi
+echo "${PIDS[*]}" > "$REPO_DIR/logs/run.pids"
+
+cat <<EOF
+
+Running. Logs: $LOG_DIR
+  PX4 shell:     $PX4_BUILD/bin/px4-commander status   (any px4-<module> command)
+  Aero topics:   gz topic -e -t /cave_aero/ground_ratio
+  Hover test:    bash scripts/hover_test.sh 0.3        (in another shell)
+Ctrl+C to stop.
+EOF
+wait

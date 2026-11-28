@@ -1,0 +1,298 @@
+// CaveAero: Gazebo Harmonic world system that adds the drone's own near-surface
+// aerodynamics in a confined tunnel / cave:
+//
+//   * ground effect   per rotor (ray down from each rotor)   -> extra lift + tilt torque at ledges
+//   * ceiling effect  per rotor (ray up from each rotor)     -> extra lift = pull toward the ceiling
+//   * wall suction    8 horizontal rays from the body        -> lateral pull toward near walls
+//   * recirculation   confinement x thrust                   -> correlated random force + torque
+//   * brownout        floor distance x thrust                -> dust level 0..1 (published)
+//
+// Distances come from the Physics system's ray casting (components::RaycastData),
+// so it works headless with no rendering engine.
+// Rotor thrust is read from the rotor joint speeds (T = k_f w^2), the same
+// model PX4's gz MulticopterMotorModel uses, so the effects scale with real throttle.
+//
+// Published (gz-transport, gz.msgs.Double) under <topic_prefix> (default /cave_aero):
+//   floor_dist, ceil_dist, wall_dist (nearest), ground_ratio (mean), ceiling_ratio (mean),
+//   wall_force, turb_force, confinement, dust, thrust
+// Bridge them to ROS 2 with ros_gz_bridge and plot in PlotJuggler / Foxglove.
+//
+// SDF (inside <world>):
+//   <plugin filename="CaveAero" name="cave_aero::CaveAero">
+//     <model_name>x500_0</model_name>        model spawned by PX4
+//     <base_link>base_link</base_link>
+//     <rotor_count>4</rotor_count>          rotors: rotor_<i> links, rotor_<i>_joint joints
+//     <motor_constant>8.54858e-06</motor_constant>
+//     <rotor_radius>0.14</rotor_radius>       X500 sim prop: 0.279 m
+//     <ray_range>4.0</ray_range>
+//     <rotor_ray_offset>0.06</rotor_ray_offset>  rays start this far from the rotor (skip own motor)
+//     <body_ray_offset>0.40</body_ray_offset>    wall rays start outside the frame + prop disks
+//     ... any AeroParams field by name, e.g. <wall_k>0.08</wall_k>
+//     <enable_ground>true</enable_ground> <enable_ceiling>true</enable_ceiling>
+//     <enable_wall>true</enable_wall> <enable_turbulence>true</enable_turbulence>
+//     <seed>1</seed>  <topic_prefix>/cave_aero</topic_prefix>
+//   </plugin>
+
+#include <gz/plugin/Register.hh>
+#include <gz/sim/Link.hh>
+#include <gz/sim/Model.hh>
+#include <gz/sim/System.hh>
+#include <gz/sim/Util.hh>
+#include <gz/sim/components/Inertial.hh>
+#include <gz/sim/components/JointVelocity.hh>
+#include <gz/sim/components/Model.hh>
+#include <gz/sim/components/Name.hh>
+#include <gz/sim/components/RaycastData.hh>
+#include <gz/msgs/double.pb.h>
+#include <gz/transport/Node.hh>
+
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "AeroModel.hh"
+
+namespace cave_aero {
+
+using gz::math::Pose3d;
+using gz::math::Vector3d;
+namespace gzs = gz::sim;
+namespace comps = gz::sim::components;
+
+class CaveAero : public gzs::System,
+                 public gzs::ISystemConfigure,
+                 public gzs::ISystemPreUpdate {
+ public:
+  void Configure(const gzs::Entity &, const std::shared_ptr<const sdf::Element> &sdf,
+                 gzs::EntityComponentManager &, gzs::EventManager &) override {
+    auto getS = [&](const char *k, std::string d) { return sdf->Get<std::string>(k, d).first; };
+    auto getD = [&](const char *k, double d) { return sdf->Get<double>(k, d).first; };
+    auto getB = [&](const char *k, bool d) { return sdf->Get<bool>(k, d).first; };
+
+    model_name_ = getS("model_name", "x500_0");
+    base_link_name_ = getS("base_link", "base_link");
+    rotor_count_ = sdf->Get<int>("rotor_count", 4).first;
+    kf_ = getD("motor_constant", 8.54858e-06);
+    ray_range_ = getD("ray_range", 4.0);
+    rotor_ray_offset_ = getD("rotor_ray_offset", 0.06);
+    body_ray_offset_ = getD("body_ray_offset", 0.40);
+    en_ground_ = getB("enable_ground", true);
+    en_ceiling_ = getB("enable_ceiling", true);
+    en_wall_ = getB("enable_wall", true);
+    en_turb_ = getB("enable_turbulence", true);
+    rng_.seed(sdf->Get<unsigned>("seed", 1u).first);
+
+    // every AeroParams field can be overridden from SDF by its name
+    p_.rotor_radius = getD("rotor_radius", p_.rotor_radius);
+#define P(name) p_.name = getD(#name, p_.name)
+    P(ge_min_z_over_r); P(ge_max_ratio); P(ce_k1); P(ce_min_z_over_r); P(ce_max_ratio);
+    P(wall_k); P(wall_range_over_r); P(wall_max_frac); P(turb_force_k); P(turb_torque_k);
+    P(turb_tau); P(conf_range_over_r); P(dust_height_over_r);
+#undef P
+
+    const std::string prefix = getS("topic_prefix", "/cave_aero");
+    for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
+                          "wall_force", "turb_force", "confinement", "dust", "thrust"})
+      pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
+
+    gzmsg << "[CaveAero] waiting for model '" << model_name_ << "' (R=" << p_.rotor_radius
+          << " m, kf=" << kf_ << ")\n";
+  }
+
+  void PreUpdate(const gzs::UpdateInfo &info, gzs::EntityComponentManager &ecm) override {
+    if (info.paused) return;
+    if (!ready_ && !Attach(ecm)) return;
+    if (!ready_) return;
+    if (!ecm.HasEntity(base_)) {  // model removed (e.g. PX4 restart): look for it again
+      ready_ = false;
+      return;
+    }
+
+    const double dt = std::chrono::duration<double>(info.dt).count();
+    const Pose3d body = gzs::worldPose(base_, ecm);
+    const Vector3d up_b = body.Rot().RotateVector(Vector3d::UnitZ);
+
+    // ---- per-rotor thrust + ground / ceiling effect
+    double T_total = 0, ge_sum = 0, ce_sum = 0, floor_min = NAN, ceil_min = NAN;
+    for (int i = 0; i < rotor_count_; ++i) {
+      double w = 0;
+      if (auto *jv = ecm.Component<comps::JointVelocity>(rotor_joints_[i]); jv && !jv->Data().empty())
+        w = jv->Data()[0];
+      const double T = kf_ * w * w;
+      T_total += T;
+
+      const double z_floor = RayDist(ecm, rotor_links_[i], 0);
+      const double z_ceil = RayDist(ecm, rotor_links_[i], 1);
+      floor_min = NanMin(floor_min, z_floor);
+      ceil_min = NanMin(ceil_min, z_ceil);
+      const double ge = en_ground_ ? groundEffectRatio(z_floor, p_) : 1.0;
+      const double ce = en_ceiling_ ? ceilingEffectRatio(z_ceil, p_) : 1.0;
+      ge_sum += ge;
+      ce_sum += ce;
+      const double extra = T * (ge * ce - 1.0);
+      if (extra > 0) gzs::Link(rotor_links_[i]).AddWorldForce(ecm, up_b * extra);
+    }
+
+    // ---- wall suction from 8 horizontal body rays
+    Vector3d wall_f_w = Vector3d::Zero;
+    double wall_min = NAN;
+    std::vector<double> conf_d;
+    conf_d.reserve(10);
+    for (size_t k = 0; k < wall_dirs_.size(); ++k) {
+      const double d = RayDist(ecm, base_, k);
+      conf_d.push_back(d);
+      wall_min = NanMin(wall_min, d);
+      if (en_wall_) {
+        const double f = wallSuction(d, T_total, p_);
+        // pull toward the wall: along the ray direction, in the world frame
+        wall_f_w += body.Rot().RotateVector(wall_dirs_[k]) * f;
+      }
+    }
+    conf_d.push_back(floor_min);
+    conf_d.push_back(ceil_min);
+    const double conf = confinement(conf_d.data(), static_cast<int>(conf_d.size()), p_);
+
+    // ---- recirculation turbulence (correlated noise, body frame)
+    Vector3d turb_f = Vector3d::Zero, turb_t = Vector3d::Zero;
+    if (en_turb_) {
+      const double sf = p_.turb_force_k * T_total * conf;
+      const double st = p_.turb_torque_k * T_total * conf;
+      for (int a = 0; a < 3; ++a) {
+        ou_f_[a] = ouStep(ou_f_[a], sf, p_.turb_tau, dt, gauss_(rng_));
+        ou_t_[a] = ouStep(ou_t_[a], st, p_.turb_tau, dt, gauss_(rng_));
+      }
+      turb_f = body.Rot().RotateVector(Vector3d(ou_f_[0], ou_f_[1], ou_f_[2]));
+      turb_t = body.Rot().RotateVector(Vector3d(ou_t_[0], ou_t_[1], ou_t_[2]));
+    }
+
+    gzs::Link(base_).AddWorldWrench(ecm, wall_f_w + turb_f, turb_t);
+
+    // ---- brownout
+    const double hover = mass_ * 9.81;
+    const double dust = dustLevel(floor_min, hover > 0 ? T_total / hover : 0, p_);
+
+    // ---- publish (~50 Hz)
+    if (info.simTime - last_pub_ >= std::chrono::milliseconds(20)) {
+      last_pub_ = info.simTime;
+      Pub("floor_dist", floor_min);
+      Pub("ceil_dist", ceil_min);
+      Pub("wall_dist", wall_min);
+      Pub("ground_ratio", ge_sum / rotor_count_);
+      Pub("ceiling_ratio", ce_sum / rotor_count_);
+      Pub("wall_force", wall_f_w.Length());
+      Pub("turb_force", turb_f.Length());
+      Pub("confinement", conf);
+      Pub("dust", dust);
+      Pub("thrust", T_total);
+    }
+  }
+
+ private:
+  bool Attach(gzs::EntityComponentManager &ecm) {
+    const gzs::Entity m = ecm.EntityByComponents(comps::Name(model_name_), comps::Model());
+    if (m == gzs::kNullEntity) return false;
+    gzs::Model model(m);
+    base_ = model.LinkByName(ecm, base_link_name_);
+    if (base_ == gzs::kNullEntity) {
+      gzerr << "[CaveAero] link '" << base_link_name_ << "' not found in " << model_name_ << "\n";
+      return false;
+    }
+    rotor_links_.clear();
+    rotor_joints_.clear();
+    for (int i = 0; i < rotor_count_; ++i) {
+      const auto l = model.LinkByName(ecm, "rotor_" + std::to_string(i));
+      const auto j = model.JointByName(ecm, "rotor_" + std::to_string(i) + "_joint");
+      if (l == gzs::kNullEntity || j == gzs::kNullEntity) {
+        gzerr << "[CaveAero] rotor_" << i << " link/joint not found\n";
+        return false;
+      }
+      rotor_links_.push_back(l);
+      rotor_joints_.push_back(j);
+      if (!ecm.Component<comps::JointVelocity>(j)) ecm.CreateComponent(j, comps::JointVelocity());
+
+      // two rays per rotor, in the rotor link frame: down (floor) and up (ceiling)
+      comps::RaycastDataInfo r;
+      // start just outside the prop / motor so the ray does not hit the drone itself
+      r.rays.push_back({Vector3d(0, 0, -rotor_ray_offset_), Vector3d(0, 0, -ray_range_)});
+      r.rays.push_back({Vector3d(0, 0, rotor_ray_offset_), Vector3d(0, 0, ray_range_)});
+      ecm.CreateComponent(l, comps::RaycastData(r));
+    }
+
+    // 8 horizontal rays from the body centre, every 45 degrees
+    wall_dirs_.clear();
+    comps::RaycastDataInfo r;
+    for (int k = 0; k < 8; ++k) {
+      const double a = k * M_PI / 4;
+      const Vector3d dir(std::cos(a), std::sin(a), 0);
+      wall_dirs_.push_back(dir);
+      // start outside the frame + prop disks; distances stay measured from the body centre
+      r.rays.push_back({dir * body_ray_offset_, dir * ray_range_});
+    }
+    ecm.CreateComponent(base_, comps::RaycastData(r));
+
+    // total mass for the hover-thrust reference
+    mass_ = 0;
+    for (auto l : model.Links(ecm))
+      if (auto *in = ecm.Component<comps::Inertial>(l)) mass_ += in->Data().MassMatrix().Mass();
+
+    ready_ = true;
+    gzmsg << "[CaveAero] attached to " << model_name_ << ": " << rotor_count_
+          << " rotors, mass " << mass_ << " kg\n";
+    return true;
+  }
+
+  // Distance (m) along ray `idx` of `entity`, NaN when nothing is hit in range.
+  double RayDist(const gzs::EntityComponentManager &ecm, gzs::Entity e, size_t idx) const {
+    const auto *rc = ecm.Component<comps::RaycastData>(e);
+    if (!rc) return NAN;
+    const auto &d = rc->Data();
+    if (idx >= d.results.size() || idx >= d.rays.size()) return NAN;
+    const double frac = d.results[idx].fraction;
+    if (!std::isfinite(frac) || frac < 0 || frac > 1) return NAN;
+    // rays point away from the link origin, so distance from the origin = |start| + hit length
+    const auto &ray = d.rays[idx];
+    return ray.start.Length() + frac * (ray.end - ray.start).Length();
+  }
+
+  static double NanMin(double a, double b) {
+    if (!std::isfinite(a)) return b;
+    if (!std::isfinite(b)) return a;
+    return std::min(a, b);
+  }
+
+  void Pub(const std::string &t, double v) {
+    gz::msgs::Double m;
+    m.set_data(std::isfinite(v) ? v : -1.0);  // -1 = no surface in range
+    pubs_[t].Publish(m);
+  }
+
+  // config
+  std::string model_name_, base_link_name_;
+  int rotor_count_ = 4;
+  double kf_ = 8.54858e-06, ray_range_ = 4.0, mass_ = 0;
+  double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.40;
+  bool en_ground_ = true, en_ceiling_ = true, en_wall_ = true, en_turb_ = true;
+  AeroParams p_;
+
+  // state
+  bool ready_ = false;
+  gzs::Entity base_ = gzs::kNullEntity;
+  std::vector<gzs::Entity> rotor_links_, rotor_joints_;
+  std::vector<Vector3d> wall_dirs_;
+  double ou_f_[3] = {0, 0, 0}, ou_t_[3] = {0, 0, 0};
+  std::mt19937 rng_;
+  std::normal_distribution<double> gauss_{0.0, 1.0};
+
+  gz::transport::Node node_;
+  std::map<std::string, gz::transport::Node::Publisher> pubs_;
+  std::chrono::steady_clock::duration last_pub_{0};
+};
+
+}  // namespace cave_aero
+
+GZ_ADD_PLUGIN(cave_aero::CaveAero, gz::sim::System, cave_aero::CaveAero::ISystemConfigure,
+              cave_aero::CaveAero::ISystemPreUpdate)
+GZ_ADD_PLUGIN_ALIAS(cave_aero::CaveAero, "cave_aero::CaveAero")
