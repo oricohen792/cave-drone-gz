@@ -231,6 +231,17 @@ class Score:
         return s
 
 
+class _Scan:
+    """Pressed state by physical key (scancode), independent of the keyboard layout.
+    pygame's get_pressed() maps K_* letter codes through the current layout, so with a
+    Hebrew layout W/A/S/D read as never pressed; the raw tuple is indexed by scancode."""
+    def __init__(self, pressed):
+        self.p = pressed
+
+    def __getitem__(self, scancode):
+        return tuple.__getitem__(self.p, scancode)
+
+
 class _Keys(dict):
     def __getitem__(self, k):
         return self.get(k, 0)
@@ -269,7 +280,7 @@ def selftest_keys(t, sim, test):
         sim.set_mode(MODES["POSITION"])
         go("fwd")
     elif st["step"] == "fwd":
-        keys[pygame.K_w] = 1 if el < 3 else 0
+        keys[pygame.KSCAN_W] = 1 if el < 3 else 0
         if el > 3 and "fwd" not in test["done"]:
             test["done"].add("fwd")
             note("W held 3 s")
@@ -277,8 +288,8 @@ def selftest_keys(t, sim, test):
             note("released 4 s")
             go("up")
     elif st["step"] == "up":
-        keys[pygame.K_UP] = 1 if el < 1.0 else 0
-        keys[pygame.K_a] = 1 if el < 0.25 else 0     # a short tap sideways
+        keys[pygame.KSCAN_UP] = 1 if el < 1.0 else 0
+        keys[pygame.KSCAN_A] = 1 if el < 0.25 else 0     # a short tap sideways
         if el > 5:
             note("Up 1 s + A tap 0.25 s, 4 s later")
             sim.set_mode(4, 6)
@@ -378,40 +389,41 @@ def main():
             elif ev.type == pygame.VIDEORESIZE:
                 win = pygame.display.set_mode((ev.w, ev.h), pygame.RESIZABLE)
             elif ev.type == pygame.KEYDOWN:
-                k = ev.key
-                if k == pygame.K_ESCAPE:
+                # physical key position (scancode), so a Hebrew (or any) layout still works
+                k = ev.scancode
+                if k == pygame.KSCAN_ESCAPE:
                     running = False
-                elif k == pygame.K_SPACE:
+                elif k == pygame.KSCAN_SPACE:
                     sim.takeoff()
                     score.reset()
-                elif k == pygame.K_l:
+                elif k == pygame.KSCAN_L:
                     sim.set_mode(4, 6)
-                elif k == pygame.K_k:
+                elif k == pygame.KSCAN_K:
                     sim.arm(False, force=True)
-                elif k == pygame.K_1:
+                elif k == pygame.KSCAN_1:
                     sim.set_mode(MODES["POSITION"])
-                elif k == pygame.K_2:
+                elif k == pygame.KSCAN_2:
                     sim.set_mode(MODES["ALTITUDE"])
-                elif k == pygame.K_3:
+                elif k == pygame.KSCAN_3:
                     sim.set_mode(MODES["STABILIZED"])
-                elif k == pygame.K_r:
+                elif k == pygame.KSCAN_R:
                     sim.arm(False, force=True)
                     time.sleep(0.2)
                     sim.reset(spawn)
                     score.reset()
                     trail.clear()
 
-        keys = pygame.key.get_pressed()
+        keys = _Scan(pygame.key.get_pressed())
         if args.selftest:
             keys, finished = selftest_keys(time.time() - t_start, sim, test)
             if finished:
                 running = False
-        gain = 0.5 if (keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]) else 1.0
+        gain = 0.5 if (keys[pygame.KSCAN_LSHIFT] or keys[pygame.KSCAN_RSHIFT]) else 1.0
         target = {
-            "x": gain * (keys[pygame.K_w] - keys[pygame.K_s]),
-            "y": gain * (keys[pygame.K_d] - keys[pygame.K_a]),
-            "r": gain * (keys[pygame.K_RIGHT] - keys[pygame.K_LEFT]),
-            "z": 0.5 + 0.5 * gain * (keys[pygame.K_UP] - keys[pygame.K_DOWN]),
+            "x": gain * (keys[pygame.KSCAN_W] - keys[pygame.KSCAN_S]),
+            "y": gain * (keys[pygame.KSCAN_D] - keys[pygame.KSCAN_A]),
+            "r": gain * (keys[pygame.KSCAN_RIGHT] - keys[pygame.KSCAN_LEFT]),
+            "z": 0.5 + 0.5 * gain * (keys[pygame.KSCAN_UP] - keys[pygame.KSCAN_DOWN]),
         }
         # ramp toward the target like a stick being moved (full travel in ~0.3 s)
         for a in stick:
