@@ -18,7 +18,8 @@
 //
 // Published (gz-transport, gz.msgs.Double) under <topic_prefix> (default /cave_aero):
 //   floor_dist, ceil_dist, wall_dist (nearest), ground_ratio (mean), ceiling_ratio (mean),
-//   wall_force, turb_force, confinement, dust, thrust, props_broken
+//   wall_force, turb_force, confinement, dust, thrust, props_broken,
+//   dist_front, dist_left, dist_back, dist_right   (body-frame horizontal ranges from the centre)
 // Bridge them to ROS 2 with ros_gz_bridge and plot in PlotJuggler / Foxglove.
 //
 // SDF (inside <world>):
@@ -33,7 +34,8 @@
 //     <ray_range>4.0</ray_range>
 //     <rotor_ray_offset>0.10</rotor_ray_offset>  floor/ceiling rays start this far from the rotor
 //                                                (x500: clears its own body box under the rotor)
-//     <body_ray_offset>0.40</body_ray_offset>    wall rays start outside the frame + prop disks
+//     <body_ray_offset>0.25</body_ray_offset>    wall rays start outside the body box (rays run
+//                                                at hub height minus 6 cm, under the props)
 //     ... any AeroParams field by name, e.g. <wall_k>0.08</wall_k>
 //     <enable_ground>true</enable_ground> <enable_ceiling>true</enable_ceiling>
 //     <enable_wall>true</enable_wall> <enable_turbulence>true</enable_turbulence>
@@ -90,7 +92,7 @@ class CaveAero : public gzs::System,
     en_strike_ = getB("prop_strike", true);
     ray_range_ = getD("ray_range", 4.0);
     rotor_ray_offset_ = getD("rotor_ray_offset", 0.10);
-    body_ray_offset_ = getD("body_ray_offset", 0.40);
+    body_ray_offset_ = getD("body_ray_offset", 0.25);
     en_ground_ = getB("enable_ground", true);
     en_ceiling_ = getB("enable_ceiling", true);
     en_wall_ = getB("enable_wall", true);
@@ -107,7 +109,8 @@ class CaveAero : public gzs::System,
 
     const std::string prefix = getS("topic_prefix", "/cave_aero");
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
-                          "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken"})
+                          "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken",
+                          "dist_front", "dist_left", "dist_back", "dist_right"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
     node_.Subscribe(prefix + "/repair", &CaveAero::OnRepair, this);
 
@@ -213,6 +216,11 @@ class CaveAero : public gzs::System,
       Pub("floor_dist", floor_min);
       Pub("ceil_dist", ceil_min);
       Pub("wall_dist", wall_min);
+      // per-direction body distances (what a 4-way range sensor would see): rays 0/2/4/6
+      Pub("dist_front", RayDist(ecm, base_, 0));
+      Pub("dist_left", RayDist(ecm, base_, 2));
+      Pub("dist_back", RayDist(ecm, base_, 4));
+      Pub("dist_right", RayDist(ecm, base_, 6));
       Pub("ground_ratio", ge_sum / rotor_count_);
       Pub("ceiling_ratio", ce_sum / rotor_count_);
       Pub("wall_force", wall_f_w.Length());
@@ -343,7 +351,7 @@ class CaveAero : public gzs::System,
   std::vector<gzs::Entity> rotor_collisions_;
   gzs::Entity model_ = gzs::kNullEntity;
   std::atomic<bool> repair_{false};
-  double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.40;
+  double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.25;
   bool en_ground_ = true, en_ceiling_ = true, en_wall_ = true, en_turb_ = true;
   AeroParams p_;
 

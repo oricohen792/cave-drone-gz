@@ -21,6 +21,24 @@
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
+    <!-- the drone's own near-surface aerodynamics (plugins/cave_aero): EFFECTS OFF (control) -->
+    <plugin filename="CaveAero" name="cave_aero::CaveAero">
+      <model_name>x500_0</model_name>
+      <base_link>base_link</base_link>
+      <rotor_count>4</rotor_count>
+      <motor_constant>8.54858e-06</motor_constant>
+      <rotor_velocity_slowdown>10</rotor_velocity_slowdown>  <!-- must match the motor model -->
+      <rotor_radius>0.14</rotor_radius>
+      <ray_range>4.0</ray_range>
+      <rotor_ray_offset>0.10</rotor_ray_offset>
+      <body_ray_offset>0.25</body_ray_offset>
+      <prop_strike>true</prop_strike>
+      <enable_ground>false</enable_ground>
+      <enable_ceiling>false</enable_ceiling>
+      <enable_wall>false</enable_wall>
+      <enable_turbulence>false</enable_turbulence>
+      <seed>1</seed>
+    </plugin>
 
     <gravity>0 0 -9.8</gravity>
     <!-- PX4's default world field + location (Zurich), the pair PX4 is tested with. Changing either

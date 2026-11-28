@@ -31,6 +31,7 @@
       <rotor_radius>0.14</rotor_radius>
       <ray_range>4.0</ray_range>
       <rotor_ray_offset>0.10</rotor_ray_offset>
+      <body_ray_offset>0.25</body_ray_offset>
       <prop_strike>true</prop_strike>
       <enable_ground>true</enable_ground>
       <enable_ceiling>true</enable_ceiling>

@@ -112,10 +112,15 @@ done
 
 # ---- 4. MAVLink to QGroundControl
 PX4CMD="$PX4_BUILD/bin/px4-mavlink"
-"$PX4CMD" --instance 0 start -u "$MAV_LISTEN" -r 4000000 -m normal >/dev/null 2>&1 \
+# No "-m": PX4's default (normal) stream set. "-m normal" is not a valid value: the start
+# printed usage and silently did nothing, so these ports never opened before.
+"$PX4CMD" --instance 0 start -u "$MAV_LISTEN" -r 4000000 >/dev/null 2>&1 \
   && echo "[4/4] MAVLink: listening on UDP $MAV_LISTEN (QGC: add UDP link to <this-host>:$MAV_LISTEN)"
+# local scripts (autopilot.py): PX4 sends to 127.0.0.1:14591 and listens on 14590
+"$PX4CMD" --instance 0 start -u 14590 -o 14591 -r 4000000 -m onboard >/dev/null 2>&1 \
+  && echo "      MAVLink: scripts on udpin:127.0.0.1:14591"
 if [ -n "${QGC_IP:-}" ]; then
-  "$PX4CMD" --instance 0 start -u 14600 -t "$QGC_IP" -o 14550 -r 4000000 -m normal >/dev/null 2>&1 \
+  "$PX4CMD" --instance 0 start -u 14600 -t "$QGC_IP" -o 14550 -r 4000000 >/dev/null 2>&1 \
     && echo "      MAVLink: pushing to QGroundControl at $QGC_IP:14550"
 fi
 
