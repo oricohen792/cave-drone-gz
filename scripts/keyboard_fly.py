@@ -454,7 +454,7 @@ def main():
         ("Range left/right", "m", ["left", "right"], lambda: [sim.aero["dist_left"], sim.aero["dist_right"]]),
         ("Range floor/ceil", "m", ["floor", "ceiling"], lambda: [sim.aero["floor_dist"], sim.aero["ceil_dist"]]),
     ]
-    sel = {"i": 6}                          # graphed sensor (default: left/right range)
+    sel = {"i": 6, "graph": False}          # graphed sensor; graph hidden until G / a click
     hist = {n: [] for n, *_ in SENSORS}     # name -> [(t, values)] last 10 s
     ROW_Y0, ROW_H = 84, 24
     GRAPH = pygame.Rect(VIEW_W + 15, ROW_Y0 + len(SENSORS) * ROW_H + 14, PANEL_W - 30, 170)
@@ -501,6 +501,7 @@ def main():
                     release() if ctl["ap"] else take_control()
                 elif mx > VIEW_W and ROW_Y0 <= my < ROW_Y0 + len(SENSORS) * ROW_H:
                     sel["i"] = int((my - ROW_Y0) // ROW_H)
+                    sel["graph"] = True
             elif ev.type == pygame.KEYDOWN:
                 # physical key position (scancode), so a Hebrew (or any) layout still works
                 k = ev.scancode
@@ -521,6 +522,8 @@ def main():
                     sim.set_mode(MODES["STABILIZED"])
                 elif k == pygame.KSCAN_TAB:
                     sel["i"] = (sel["i"] + 1) % len(SENSORS)
+                elif k == pygame.KSCAN_G:
+                    sel["graph"] = not sel["graph"]
                 elif k == pygame.KSCAN_T:
                     release() if ctl["ap"] else take_control()
                 elif k in MOVE_KEYS and ctl["ap"]:
@@ -724,7 +727,7 @@ def main():
         if auto["msg"]:
             m_ = big.render(auto["msg"], True, (255, 120, 90))
             scr.blit(m_, (VIEW_W - m_.get_width() - 20, geo["mid"] - 60))
-        help_ = "WASD move  arrows yaw/climb  Shift gentle | Space takeoff L land K kill R reset T auto Z zoom Tab sensor"
+        help_ = "WASD move  arrows yaw/climb  Shift gentle | Space takeoff L land K kill R reset T auto Z zoom G graph"
         scr.blit(font.render(help_, True, (130, 130, 140)), (20, H - 24))
         if not sim.armed and any("position unstable" in m or "Drift" in m for m in sim.status[-2:]):
             scr.blit(font.render("estimator settling after reset: Space works in ~1 min", True, (230, 170, 90)),
@@ -744,51 +747,52 @@ def main():
         t_ = font.render(label, True, (255, 255, 255))
         scr.blit(t_, (BUTTON.centerx - t_.get_width() // 2, BUTTON.centery - t_.get_height() // 2))
         # sensor list with live values
-        scr.blit(font.render("SENSORS  (click / Tab = graph)", True, (150, 150, 160)), (VIEW_W + 15, 60))
+        scr.blit(font.render("SENSORS  (G or click = graph)", True, (150, 150, 160)), (VIEW_W + 15, 60))
 
         def _valid(v, unit):
             return v is not None and v == v and not (unit == "m" and v < 0)
 
         for i, (name, unit, labels, get) in enumerate(SENSORS):
             y_ = ROW_Y0 + i * ROW_H
-            if i == sel["i"]:
+            if i == sel["i"] and sel["graph"]:
                 pygame.draw.rect(scr, (45, 55, 75), pygame.Rect(VIEW_W + 8, y_ - 2, PANEL_W - 16, ROW_H - 2), border_radius=4)
             vals = get()
             vtxt = " ".join(f"{v:6.2f}" if _valid(v, unit) else "   -  " for v in vals)
             scr.blit(font.render(f"{name:17s}", True, (210, 210, 220)), (VIEW_W + 14, y_))
             scr.blit(font.render(vtxt, True, (150, 220, 255) if i == sel["i"] else (170, 170, 180)), (VIEW_W + 165, y_))
-        # live graph of the selected sensor (last 10 s)
+        # live graph of the selected sensor (last 10 s), only when switched on
         name, unit, labels, _g = SENSORS[sel["i"]]
-        pygame.draw.rect(scr, (14, 14, 18), GRAPH)
-        pygame.draw.rect(scr, (70, 70, 80), GRAPH, 1)
-        scr.blit(font.render(f"{name} ({unit}) - last 10 s", True, (200, 200, 210)), (GRAPH.x + 6, GRAPH.y + 4))
-        series_cols = [(255, 120, 100), (120, 230, 140), (110, 170, 255)]
-        pts = [(t_, [v if _valid(v, unit) else None for v in vals_]) for t_, vals_ in hist[name]]
-        allv = [v for _t, vs in pts for v in vs if v is not None]
-        if len(allv) > 1:
-            lo, hi = min(allv), max(allv)
-            if hi - lo < 1e-6:
-                lo, hi = lo - 0.5, hi + 0.5
-            pad = (hi - lo) * 0.1
-            lo, hi = lo - pad, hi + pad
-            gx0, gx1, gy0, gy1 = GRAPH.x + 52, GRAPH.right - 6, GRAPH.y + 24, GRAPH.bottom - 20
-            tx = lambda t_: gx1 - (now_s - t_) / 10.0 * (gx1 - gx0)
-            ty = lambda v: gy1 - (v - lo) / (hi - lo) * (gy1 - gy0)
-            for frac in (0, 0.5, 1):
-                vv = lo + frac * (hi - lo)
-                pygame.draw.line(scr, (40, 40, 48), (gx0, ty(vv)), (gx1, ty(vv)))
-                scr.blit(font.render(f"{vv:7.2f}", True, (120, 120, 130)), (GRAPH.x + 2, ty(vv) - 8))
-            for si, lab in enumerate(labels):
-                line = [(tx(t_), ty(vs[si])) for t_, vs in pts if si < len(vs) and vs[si] is not None]
-                if len(line) > 1:
-                    pygame.draw.lines(scr, series_cols[si % 3], False, line, 2)
-                last = next((vs[si] for _t, vs in reversed(pts) if si < len(vs) and vs[si] is not None), None)
-                txt = f"{lab} {last:.2f}" if last is not None else f"{lab} -"
-                scr.blit(font.render(txt, True, series_cols[si % 3]), (gx0 + si * 100, GRAPH.bottom - 18))
-        else:
-            scr.blit(font.render("no data yet", True, (120, 120, 130)), (GRAPH.x + 10, GRAPH.centery))
+        if sel["graph"]:
+            pygame.draw.rect(scr, (14, 14, 18), GRAPH)
+            pygame.draw.rect(scr, (70, 70, 80), GRAPH, 1)
+            scr.blit(font.render(f"{name} ({unit}) - last 10 s", True, (200, 200, 210)), (GRAPH.x + 6, GRAPH.y + 4))
+            series_cols = [(255, 120, 100), (120, 230, 140), (110, 170, 255)]
+            pts = [(t_, [v if _valid(v, unit) else None for v in vals_]) for t_, vals_ in hist[name]]
+            allv = [v for _t, vs in pts for v in vs if v is not None]
+            if len(allv) > 1:
+                lo, hi = min(allv), max(allv)
+                if hi - lo < 1e-6:
+                    lo, hi = lo - 0.5, hi + 0.5
+                pad = (hi - lo) * 0.1
+                lo, hi = lo - pad, hi + pad
+                gx0, gx1, gy0, gy1 = GRAPH.x + 52, GRAPH.right - 6, GRAPH.y + 24, GRAPH.bottom - 20
+                tx = lambda t_: gx1 - (now_s - t_) / 10.0 * (gx1 - gx0)
+                ty = lambda v: gy1 - (v - lo) / (hi - lo) * (gy1 - gy0)
+                for frac in (0, 0.5, 1):
+                    vv = lo + frac * (hi - lo)
+                    pygame.draw.line(scr, (40, 40, 48), (gx0, ty(vv)), (gx1, ty(vv)))
+                    scr.blit(font.render(f"{vv:7.2f}", True, (120, 120, 130)), (GRAPH.x + 2, ty(vv) - 8))
+                for si, lab in enumerate(labels):
+                    line = [(tx(t_), ty(vs[si])) for t_, vs in pts if si < len(vs) and vs[si] is not None]
+                    if len(line) > 1:
+                        pygame.draw.lines(scr, series_cols[si % 3], False, line, 2)
+                    last = next((vs[si] for _t, vs in reversed(pts) if si < len(vs) and vs[si] is not None), None)
+                    txt = f"{lab} {last:.2f}" if last is not None else f"{lab} -"
+                    scr.blit(font.render(txt, True, series_cols[si % 3]), (gx0 + si * 100, GRAPH.bottom - 18))
+            else:
+                scr.blit(font.render("no data yet", True, (120, 120, 130)), (GRAPH.x + 10, GRAPH.centery))
         # PX4 status messages (wrapped)
-        sy_ = GRAPH.bottom + 10
+        sy_ = GRAPH.bottom + 10 if sel["graph"] else GRAPH.y
         for s_ in sim.status[-3:]:
             for k_ in range(0, min(len(s_), 80), 40):
                 if sy_ > H - 140:
