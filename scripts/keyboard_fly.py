@@ -389,6 +389,15 @@ def main():
     sy_side = lambda z: geo["side_y"] - z * geo["scale"]
 
     stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
+    auto = {"phase": None, "t": 0.0, "tries": 0, "msg": ""}   # auto restart after a crash
+
+    def do_reset(auto_takeoff):
+        sim.arm(False, force=True)
+        time.sleep(0.2)
+        sim.reset(spawn)          # back to start + new props + fresh estimator
+        score.reset()
+        trail.clear()
+        auto.update(phase="takeoff" if auto_takeoff else None, t=time.time(), tries=0)
     t_start = time.time()
     last_snap = 0
     test = {"done": set(), "log": [], "spawn": spawn}
@@ -423,11 +432,7 @@ def main():
                 elif k == pygame.KSCAN_Z:
                     geo["zoom"] = not geo["zoom"]
                 elif k == pygame.KSCAN_R:
-                    sim.arm(False, force=True)
-                    time.sleep(0.2)
-                    sim.reset(spawn)
-                    score.reset()
-                    trail.clear()
+                    do_reset(auto_takeoff=False)
 
         keys = _Scan(pygame.key.get_pressed())
         if args.selftest:
@@ -452,6 +457,24 @@ def main():
             sim.heartbeat()
             last_hb = time.time()
         score.update(sim)
+        # auto restart: crashed (disqualified) -> 2 s -> back to start -> take off again
+        now = time.time()
+        if not args.selftest:
+            if auto["phase"] is None and (score.crashed or (a_broken(sim) and not sim.armed)):
+                auto.update(phase="crashed", t=now)
+            if auto["phase"] == "crashed":
+                auto["msg"] = f"CRASHED - back to the start in {max(0, 2 - (now - auto['t'])):.0f} s"
+                if now - auto["t"] > 2:
+                    do_reset(auto_takeoff=True)
+            elif auto["phase"] == "takeoff":
+                auto["msg"] = "back at the start - taking off..."
+                if sim.armed and sim.mode in ("TAKEOFF", "LOITER", "POSITION"):
+                    auto.update(phase=None, msg="")
+                elif now - auto["t"] > 3 * auto["tries"] + 1:   # retry until PX4 accepts
+                    auto["tries"] += 1
+                    sim.takeoff()
+                if now - auto["t"] > 60:
+                    auto.update(phase=None, msg="auto take-off gave up: press Space")
         # crash reflex: a broken prop -> kill the motors (force disarm), like a pilot would.
         # Otherwise PX4 keeps spinning the broken props against the floor.
         if sim.armed and a_broken(sim) and time.time() - getattr(sim, "_last_kill", 0) > 1.0:
@@ -543,6 +566,9 @@ def main():
             scr.blit(font.render(line, True, (220, 220, 220)), (20, y0))
             y0 += 20
         scr.blit(big.render(score.text(), True, (120, 220, 140)), (20, geo["mid"] - 30))
+        if auto["msg"]:
+            m_ = big.render(auto["msg"], True, (255, 120, 90))
+            scr.blit(m_, (W - m_.get_width() - 20, geo["mid"] - 30))
         help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  R reset  Z zoom"
         scr.blit(font.render(help_, True, (130, 130, 140)), (20, H - 24))
         if not sim.armed and any("position unstable" in m or "Drift" in m for m in sim.status[-2:]):
