@@ -6,7 +6,7 @@
 //   * wall suction    8 horizontal rays from the body        -> lateral pull toward near walls
 //   * recirculation   confinement x thrust                   -> correlated random force + torque
 //   * brownout        floor distance x thrust                -> dust level 0..1 (published)
-//   * prop strike     8 short rays in each prop disk          -> that prop is broken: its thrust is
+//   * prop strike     physics contact of a prop's collision   -> that prop is broken: its thrust is
 //                     cancelled until repaired (publish anything on <topic_prefix>/repair)
 //
 // Distances come from the Physics system's ray casting (components::RaycastData),
@@ -45,6 +45,7 @@
 #include <gz/sim/Model.hh>
 #include <gz/sim/System.hh>
 #include <gz/sim/Util.hh>
+#include <gz/sim/components/ContactSensorData.hh>
 #include <gz/sim/components/Inertial.hh>
 #include <gz/sim/components/JointVelocity.hh>
 #include <gz/sim/components/Model.hh>
@@ -140,16 +141,13 @@ class CaveAero : public gzs::System,
       w *= slowdown_;  // joint spins slowed down; real rotor speed
       const double T = kf_ * w * w;
 
-      // prop strike: any of the 8 in-plane rays shorter than the prop radius hits something
+      // prop strike: the prop's own collision touched something that is not this drone
       if (en_strike_ && !broken_[i]) {
-        for (size_t k = 2; k < 2 + kStrikeRays; ++k) {
-          const double d = RayDist(ecm, rotor_links_[i], k);
-          if (std::isfinite(d) && d < p_.rotor_radius) {
-            broken_[i] = true;
-            gzwarn << "[CaveAero] PROP STRIKE on rotor " << i << " (surface " << d
-                   << " m from the hub): prop broken, no thrust\n";
-            break;
-          }
+        const std::string hit = PropContact(ecm, rotor_collisions_[i]);
+        if (!hit.empty()) {
+          broken_[i] = true;
+          gzwarn << "[CaveAero] PROP STRIKE on rotor " << i << " (touched '" << hit
+                 << "'): prop broken, no thrust\n";
         }
       }
       if (broken_[i]) {
@@ -240,6 +238,8 @@ class CaveAero : public gzs::System,
     }
     rotor_links_.clear();
     rotor_joints_.clear();
+    rotor_collisions_.clear();
+    model_ = m;
     broken_.assign(rotor_count_, false);
     for (int i = 0; i < rotor_count_; ++i) {
       const auto l = model.LinkByName(ecm, "rotor_" + std::to_string(i));
@@ -257,14 +257,16 @@ class CaveAero : public gzs::System,
       // start just outside the prop / motor so the ray does not hit the drone itself
       r.rays.push_back({Vector3d(0, 0, -rotor_ray_offset_), Vector3d(0, 0, -ray_range_)});
       r.rays.push_back({Vector3d(0, 0, rotor_ray_offset_), Vector3d(0, 0, ray_range_)});
-      // 8 strike rays in the prop disk (1 cm above the blade so they miss the prop itself),
-      // each as long as the prop radius. The rotor link spins, so they also sweep like a blade.
-      for (size_t k = 0; k < kStrikeRays; ++k) {
-        const double a = k * 2 * M_PI / kStrikeRays;
-        const Vector3d dir(std::cos(a), std::sin(a), 0);
-        r.rays.push_back({Vector3d(0, 0, 0.01), Vector3d(0, 0, 0.01) + dir * p_.rotor_radius});
-      }
       ecm.CreateComponent(l, comps::RaycastData(r));
+
+      // prop strike detection: ask Physics to report contacts of the prop's collision
+      // (rays are not used for this: the ray detector's collision margin makes the drone's
+      // own thin prop / body hit the rays and gave false strikes)
+      gzs::Entity col = gzs::kNullEntity;
+      for (auto c : gzs::Link(l).Collisions(ecm)) { col = c; break; }
+      rotor_collisions_.push_back(col);
+      if (col != gzs::kNullEntity && !ecm.Component<comps::ContactSensorData>(col))
+        ecm.CreateComponent(col, comps::ContactSensorData());
     }
 
     // 8 horizontal rays from the body centre, every 45 degrees
@@ -300,11 +302,22 @@ class CaveAero : public gzs::System,
     if (!std::isfinite(frac) || frac < 0 || frac > 1) return NAN;
     // rays point away from the link origin, so distance from the origin = |start| + hit length
     const auto &ray = d.rays[idx];
-    // floor/ceiling/wall rays point away from the link origin: distance from the origin =
-    // offset + hit length. Strike rays start at the hub (just above it): hit length only.
-    const double offset = (std::fabs(ray.start.X()) + std::fabs(ray.start.Y()) > 0 ||
-                           std::fabs(ray.start.Z()) > 0.05) ? ray.start.Length() : 0.0;
-    return offset + frac * (ray.end - ray.start).Length();
+    return ray.start.Length() + frac * (ray.end - ray.start).Length();
+  }
+
+  // Name of something outside this drone that the prop collision touches, or "".
+  std::string PropContact(const gzs::EntityComponentManager &ecm, gzs::Entity col) const {
+    if (col == gzs::kNullEntity) return "";
+    const auto *cs = ecm.Component<comps::ContactSensorData>(col);
+    if (!cs) return "";
+    for (const auto &c : cs->Data().contact()) {
+      const gzs::Entity other = static_cast<gzs::Entity>(
+          c.collision1().id() == col ? c.collision2().id() : c.collision1().id());
+      if (gzs::topLevelModel(other, ecm) == model_) continue;  // own body (not expected)
+      const auto *n = ecm.Component<comps::Name>(gzs::topLevelModel(other, ecm));
+      return n ? n->Data() : std::string("?");
+    }
+    return "";
   }
 
   static double NanMin(double a, double b) {
@@ -324,10 +337,11 @@ class CaveAero : public gzs::System,
   // config
   std::string model_name_, base_link_name_;
   int rotor_count_ = 4;
-  static constexpr size_t kStrikeRays = 8;
   double kf_ = 8.54858e-06, slowdown_ = 10.0, ray_range_ = 4.0, mass_ = 0;
   bool en_strike_ = true;
   std::vector<bool> broken_;
+  std::vector<gzs::Entity> rotor_collisions_;
+  gzs::Entity model_ = gzs::kNullEntity;
   std::atomic<bool> repair_{false};
   double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.40;
   bool en_ground_ = true, en_ceiling_ = true, en_wall_ = true, en_turb_ = true;

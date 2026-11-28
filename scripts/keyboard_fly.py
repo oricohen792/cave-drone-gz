@@ -82,6 +82,7 @@ class Sim:
         self.mode = "?"
         self.alt = float("nan")
         self.status = []            # recent STATUSTEXT
+        self.att = (float("nan"),) * 3   # roll, pitch, yaw (deg) from PX4
         if Node:
             self.node = Node()
             self.node.subscribe(Pose_V, f"/world/{world}/dynamic_pose/info", self._pose)
@@ -121,6 +122,8 @@ class Sim:
                 self.status = (self.status + [msg.text])[-4:]
             elif t == "LOCAL_POSITION_NED":
                 self.alt = -msg.z
+            elif t == "ATTITUDE":
+                self.att = (math.degrees(msg.roll), math.degrees(msg.pitch), math.degrees(msg.yaw))
 
     # commands
     def cmd(self, command, *p):
@@ -134,7 +137,14 @@ class Sim:
     def arm(self, on, force=False):
         self.cmd(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1 if on else 0, 21196 if force else 0)
 
+    def repair(self):
+        """New props (CaveAero marks props broken after a strike)."""
+        subprocess.run(["gz", "topic", "-t", "/cave_aero/repair", "-m", "gz.msgs.Empty", "-p", ""],
+                       capture_output=True)
+
     def takeoff(self):
+        if not self.armed and self.aero.get("props_broken", 0) > 0:
+            self.repair()        # on the ground: fit new props before the flight
         self.set_mode(MODES["POSITION"])
         self.arm(True)
         self.set_mode(4, 2)   # AUTO.TAKEOFF to MIS_TAKEOFF_ALT
@@ -149,13 +159,20 @@ class Sim:
 
     def reset(self, spawn):
         """Teleport the model back to the start (Gazebo set_pose service)."""
-        subprocess.run(["gz", "topic", "-t", "/cave_aero/repair", "-m", "gz.msgs.Empty", "-p", ""],
-                       capture_output=True)   # fix broken props
+        self.repair()
         x, y, z = spawn
         req = f'name: "{MODEL}", position: {{x: {x}, y: {y}, z: {z}}}, orientation: {{w: 1}}'
         subprocess.run(["gz", "service", "-s", f"/world/{self.world}/set_pose", "--reqtype", "gz.msgs.Pose",
                         "--reptype", "gz.msgs.Boolean", "--timeout", "2000", "--req", req],
                        capture_output=True)
+        # A teleport is a position jump the estimator would fight (offsets, "position unstable",
+        # drift into walls). Restart PX4's EKF so it starts fresh at the new spot, like power-on.
+        time.sleep(0.5)
+        ekf = Path(os.environ.get("PX4_DIR", str(Path.home() / "PX4-Autopilot"))) / "build/px4_sitl_default/bin/px4-ekf2"
+        if ekf.exists():
+            subprocess.run([str(ekf), "--instance", "0", "stop"], capture_output=True)
+            time.sleep(0.3)
+            subprocess.run([str(ekf), "--instance", "0", "start"], capture_output=True)
 
 
 # ------------------------------------------------------------------ score
@@ -214,13 +231,98 @@ class Score:
         return s
 
 
+class _Keys(dict):
+    def __getitem__(self, k):
+        return self.get(k, 0)
+
+
+def selftest_keys(t, sim, test):
+    """Scripted 'keyboard' for --selftest (a small state machine). Returns (keys, finished)."""
+    keys = _Keys()
+    st = test.setdefault("state", {"step": "reset", "t0": 0.0, "tries": 0})
+
+    def note(msg):
+        p = sim.pose
+        pos = f"x {p[0]:5.2f} y {p[1]:5.2f} z {p[2]:4.2f}" if p else "no pose"
+        test["log"].append(f"t={t:5.1f}s  {msg:34s} {pos}  {sim.mode:10s} {'ARMED' if sim.armed else 'disarmed'}")
+
+    def go(step):
+        st["step"], st["t0"] = step, t
+
+    el = t - st["t0"]
+    if st["step"] == "reset" and t > 0.5:
+        note("R: back to start + new props")
+        sim.reset(test["spawn"])
+        go("takeoff")
+    elif st["step"] == "takeoff":
+        if sim.armed:
+            note(f"armed after {st['tries']} tries")
+            go("climb")
+        elif el > 3 * st["tries"]:          # Space every 3 s until PX4 accepts
+            st["tries"] += 1
+            sim.takeoff()
+        if el > 120:
+            note("FAILED: PX4 never armed")
+            return keys, True
+    elif st["step"] == "climb" and el > 10:
+        note("hovering after takeoff -> mode 1")
+        sim.set_mode(MODES["POSITION"])
+        go("fwd")
+    elif st["step"] == "fwd":
+        keys[pygame.K_w] = 1 if el < 3 else 0
+        if el > 3 and "fwd" not in test["done"]:
+            test["done"].add("fwd")
+            note("W held 3 s")
+        if el > 7:
+            note("released 4 s")
+            go("up")
+    elif st["step"] == "up":
+        keys[pygame.K_UP] = 1 if el < 1.0 else 0
+        keys[pygame.K_a] = 1 if el < 0.25 else 0     # a short tap sideways
+        if el > 5:
+            note("Up 1 s + A tap 0.25 s, 4 s later")
+            sim.set_mode(4, 6)
+            go("land")
+    elif st["step"] == "land":
+        if not sim.armed and el > 3:
+            note("landed + disarmed")
+            return keys, True
+        if el > 30:
+            note("FAILED: still armed 30 s after L")
+            return keys, True
+    return keys, False
+
+
+def ui_scale():
+    """Window size factor. WSLg doubles X11 windows on a 200 % Windows display, so shrink by
+    96/DPI there. Override with CAVE_UI_SCALE=1 (or any factor)."""
+    if os.environ.get("CAVE_UI_SCALE"):
+        return float(os.environ["CAVE_UI_SCALE"])
+    try:
+        if "microsoft" in open("/proc/version").read().lower():
+            cmd = r"(Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics').AppliedDPI"
+            out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", cmd],
+                                 capture_output=True, text=True, timeout=10).stdout.strip()
+            dpi = int(out.splitlines()[-1]) if out else 96
+            return 96.0 / dpi if dpi > 96 else 1.0
+    except Exception:
+        pass
+    return 1.0
+
+
 # ------------------------------------------------------------------ main loop
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--world", default=None)
     ap.add_argument("--url", default="udpin:127.0.0.1:14540")
     ap.add_argument("--spawn", default=os.environ.get("SPAWN", "0,0,0.25"))
+    ap.add_argument("--snapshot", default=None, help="save the window image to this PNG every 2 s")
+    ap.add_argument("--selftest", action="store_true",
+                    help="no keyboard: scripted take off / forward / stop / land, prints the result")
     args = ap.parse_args()
+    if args.selftest:
+        os.environ["SDL_VIDEODRIVER"] = "dummy"
+    os.environ.setdefault("SDL_VIDEO_WINDOW_POS", "20,20")
 
     world = args.world
     if world is None:
@@ -234,8 +336,13 @@ def main():
     score = Score()
 
     pygame.init()
-    W, H = 1200, 700
-    scr = pygame.display.set_mode((W, H))
+    info = pygame.display.Info()
+    # fit the screen (WSLg + Windows display scaling can make a fixed size spill off-screen)
+    W = max(800, min(1200, int(info.current_w * 0.8))) if info.current_w > 0 else 1000
+    H = max(520, min(700, int(info.current_h * 0.8))) if info.current_h > 0 else 620
+    ui_k = ui_scale()
+    win = pygame.display.set_mode((int(W * ui_k), int(H * ui_k)), pygame.RESIZABLE)
+    scr = pygame.Surface((W, H))         # draw at design size, scale to the window
     pygame.display.set_caption(f"cave drone: {world}  (keyboard)")
     font = pygame.font.SysFont("dejavusansmono", 15)
     big = pygame.font.SysFont("dejavusansmono", 20, bold=True)
@@ -244,13 +351,22 @@ def main():
     # world -> screen: top view (upper) and side view (lower), x along the tunnel
     xs = [b[0] for b in boxes] + [b[1] for b in boxes] or [-3, 30]
     x_min, x_max = min(xs) - 1, max(xs) + 1
-    scale = (W - 40) / (x_max - x_min)
-    TOP_Y, SIDE_Y = 200, 520             # screen y of world y=0 (top) and z=0 (side)
-    sx = lambda x: 20 + (x - x_min) * scale
-    sy_top = lambda y: TOP_Y - y * scale
-    sy_side = lambda z: SIDE_Y - z * scale
+    geo = {}
+
+    def layout(w, h):
+        geo["scale"] = (w - 40) / (x_max - x_min)
+        geo["top_y"] = int(h * 0.27)       # screen y of world y=0 in the top view
+        geo["side_y"] = int(h * 0.80)      # screen y of world z=0 in the side view
+        geo["mid"] = int(h * 0.47)         # divider between the two views
+    layout(W, H)
+    sx = lambda x: 20 + (x - x_min) * geo["scale"]
+    sy_top = lambda y: geo["top_y"] - y * geo["scale"]
+    sy_side = lambda z: geo["side_y"] - z * geo["scale"]
 
     stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
+    t_start = time.time()
+    last_snap = 0
+    test = {"done": set(), "log": [], "spawn": spawn}
     trail = []
     last_hb = 0
     running = True
@@ -259,6 +375,8 @@ def main():
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
                 running = False
+            elif ev.type == pygame.VIDEORESIZE:
+                win = pygame.display.set_mode((ev.w, ev.h), pygame.RESIZABLE)
             elif ev.type == pygame.KEYDOWN:
                 k = ev.key
                 if k == pygame.K_ESCAPE:
@@ -284,6 +402,10 @@ def main():
                     trail.clear()
 
         keys = pygame.key.get_pressed()
+        if args.selftest:
+            keys, finished = selftest_keys(time.time() - t_start, sim, test)
+            if finished:
+                running = False
         gain = 0.5 if (keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]) else 1.0
         target = {
             "x": gain * (keys[pygame.K_w] - keys[pygame.K_s]),
@@ -302,15 +424,22 @@ def main():
             sim.heartbeat()
             last_hb = time.time()
         score.update(sim)
+        if args.selftest and sim.pose:
+            test.setdefault("rows", []).append(
+                [round(time.time() - t_start, 3), *[round(v, 4) for v in sim.pose], sim.mode, int(sim.armed),
+                 *[round(stick[k], 3) for k in ("x", "y", "z", "r")],
+                 *[round(sim.aero[k], 4) for k in ("wall_dist", "wall_force", "turb_force", "floor_dist", "thrust", "props_broken")],
+                 *[round(v, 3) for v in sim.att]])
 
         # ---------------------------------------------------------- draw
         scr.fill((18, 18, 22))
-        pygame.draw.line(scr, (60, 60, 70), (0, 360), (W, 360))
+        scale = geo["scale"]
+        pygame.draw.line(scr, (60, 60, 70), (0, geo["mid"]), (W, geo["mid"]))
         scr.blit(font.render("TOP VIEW  (x along the tunnel, y left)", True, (150, 150, 160)), (20, 8))
-        scr.blit(font.render("SIDE VIEW (x along the tunnel, z up)", True, (150, 150, 160)), (20, 368))
+        scr.blit(font.render("SIDE VIEW (x along the tunnel, z up)", True, (150, 150, 160)), (20, geo["mid"] + 6))
         for (x0, x1, y0, y1, z0, z1) in boxes:
-            # top view: boxes that reach into the flying height band
-            if z0 < 2.5:
+            # top view: walls only = boxes standing on the floor (not ceilings)
+            if z0 <= 0.3:
                 pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_top(y1), (x1 - x0) * scale, (y1 - y0) * scale))
             # side view: the ceiling / anything spanning the tunnel centre line
             if y0 <= 0 <= y1:
@@ -350,23 +479,45 @@ def main():
             f"ground x{f(a['ground_ratio'], 3)}  ceiling x{f(a['ceiling_ratio'], 3)}  "
             f"wall pull {f(a['wall_force'])} N  turbulence {f(a['turb_force'])} N  dust {f(a['dust'])}",
         ]
-        y0 = 600
+        y0 = H - 92
         for line in hud:
             scr.blit(font.render(line, True, (220, 220, 220)), (20, y0))
             y0 += 20
-        scr.blit(big.render(score.text(), True, (120, 220, 140)), (20, 330))
+        scr.blit(big.render(score.text(), True, (120, 220, 140)), (20, geo["mid"] - 30))
         help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  1/2/3 mode  R reset"
-        scr.blit(font.render(help_, True, (130, 130, 140)), (20, 676))
+        scr.blit(font.render(help_, True, (130, 130, 140)), (20, H - 24))
+        if not sim.armed and any("position unstable" in m or "Drift" in m for m in sim.status[-2:]):
+            scr.blit(font.render("estimator settling after reset: Space works in ~1 min", True, (230, 170, 90)),
+                     (20, geo["mid"] - 52))
         for i, s in enumerate(sim.status[-3:]):
             scr.blit(font.render(s[:70], True, (230, 170, 90)), (W - 560, 8 + 18 * i))
         # stick indicators
         for i, (lx, ly, label) in enumerate([(stick["r"], 1 - 2 * stick["z"], "L"), (stick["y"], -stick["x"], "R")]):
-            cx, cy = W - 150 + i * 80, 610
+            cx, cy = W - 150 + i * 80, H - 70
             pygame.draw.rect(scr, (70, 70, 80), pygame.Rect(cx - 30, cy - 30, 60, 60), 1)
             pygame.draw.circle(scr, (250, 210, 80), (int(cx + lx * 28), int(cy + ly * 28)), 5)
+        if win.get_size() == scr.get_size():
+            win.blit(scr, (0, 0))
+        else:
+            win.blit(pygame.transform.smoothscale(scr, win.get_size()), (0, 0))
         pygame.display.flip()
+        if args.snapshot and time.time() - last_snap > 2:
+            pygame.image.save(scr, args.snapshot)
+            last_snap = time.time()
 
     pygame.quit()
+    if args.selftest:
+        for line in test["log"]:
+            print(line)
+        import csv
+        out = REPO / "logs" / "kbd_selftest.csv"
+        with open(out, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["t", "x", "y", "z", "yaw", "mode", "armed", "st_x", "st_y", "st_z", "st_r",
+                        "wall_dist", "wall_force", "turb_force", "floor_dist", "thrust", "props_broken",
+                        "roll", "pitch", "yaw_px4"])
+            w.writerows(test.get("rows", []))
+        print("wrote", out)
     return 0
 
 

@@ -48,6 +48,9 @@ CAVE_AERO = """
 
 COMMON = """
     <gravity>0 0 -9.8</gravity>
+    <!-- PX4's default world field + location (Zurich), the pair PX4 is tested with. Changing either
+         one alone gave PX4 a heading error of 10-12 deg (its declination lookup vs the simulated
+         magnetometer). The location has no effect on the tunnel physics. -->
     <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
     <atmosphere type="adiabatic"/>
     <scene>
@@ -65,9 +68,9 @@ COMMON = """
     <spherical_coordinates>
       <surface_model>EARTH_WGS84</surface_model>
       <world_frame_orientation>ENU</world_frame_orientation>
-      <latitude_deg>31.771959</latitude_deg>
-      <longitude_deg>35.217018</longitude_deg>
-      <elevation>750</elevation>
+      <latitude_deg>47.397971057728974</latitude_deg>
+      <longitude_deg>8.546163739800146</longitude_deg>
+      <elevation>488</elevation>
     </spherical_coordinates>"""
 
 GROUND = """

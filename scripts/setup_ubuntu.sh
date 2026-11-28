@@ -6,7 +6,7 @@
 #   - ROS 2 (ros-base + ros_gz bridge + PlotJuggler)
 #   - PX4-Autopilot (SITL build, gz_x500 target)
 #   - Micro XRCE-DDS Agent (PX4 <-> ROS 2 over uXRCE-DDS)
-#   - px4_msgs + px4_ros_com in a colcon workspace (optional)
+#   - px4_msgs in a colcon workspace (optional; ROS 2 types for PX4's uORB topics)
 #
 # Idempotent: safe to run again. Works headless (EC2) and in WSL2.
 #
@@ -107,12 +107,13 @@ fi
 
 # ---------------------------------------------------------------- px4_msgs workspace
 if [ "$SKIP_ROS_WS" != 1 ]; then
-  log "ROS 2 workspace with px4_msgs + px4_ros_com -> $ROS_WS"
+  log "ROS 2 workspace with px4_msgs -> $ROS_WS"
   mkdir -p "$ROS_WS/src"
   [ -d "$ROS_WS/src/px4_msgs" ]    || git clone --depth 1 --branch "release/${PX4_TAG#v}" https://github.com/PX4/px4_msgs.git "$ROS_WS/src/px4_msgs" \
                                    || git clone --depth 1 https://github.com/PX4/px4_msgs.git "$ROS_WS/src/px4_msgs"
-  [ -d "$ROS_WS/src/px4_ros_com" ] || git clone --depth 1 https://github.com/PX4/px4_ros_com.git "$ROS_WS/src/px4_ros_com"
-  ( set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; cd "$ROS_WS" && colcon build --symlink-install )
+  # (px4_ros_com is only examples and its main branch does not build against release px4_msgs)
+  rm -rf "$ROS_WS/src/px4_ros_com"
+  ( set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; cd "$ROS_WS" && colcon build --symlink-install --packages-select px4_msgs ) || die "px4_msgs build failed"
 fi
 
 # ---------------------------------------------------------------- python tools (fly_test / keyboard_fly)

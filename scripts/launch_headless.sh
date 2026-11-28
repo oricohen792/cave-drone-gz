@@ -41,7 +41,7 @@ set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
 [ -f "$REPO_DIR/build/cave_aero/libCaveAero.so" ] || bash "$REPO_DIR/scripts/build_plugin.sh"
 
 # ---- Gazebo environment: PX4's models/plugins + ours
-. "$PX4_BUILD/rootfs/gz_env.sh"
+set +u; . "$PX4_BUILD/rootfs/gz_env.sh"; set -u
 export GZ_SIM_RESOURCE_PATH="$REPO_DIR/worlds:${GZ_SIM_RESOURCE_PATH:-}"
 export GZ_SIM_SYSTEM_PLUGIN_PATH="$REPO_DIR/build/cave_aero:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
 export GZ_IP=127.0.0.1           # keep gz-transport on loopback (no multicast on EC2 / WSL)
@@ -87,12 +87,30 @@ echo "[3/4] PX4 SITL gz_x500 at $SPAWN  (log: $LOG_DIR/px4.log)"
 PIDS+=($!)
 echo "${PIDS[*]}" > "$REPO_DIR/logs/run.pids"
 
+# Ready = estimator up and only waiting for a ground station (QGC / keyboard_fly / fly_test
+# connect next), or already "Ready for takeoff".
+READY_RE="Ready for takeoff|No connection to the ground control station"
 for _ in $(seq 90); do
-  grep -q "Ready for takeoff" "$LOG_DIR/px4.log" 2>/dev/null && break
+  grep -qE "$READY_RE" "$LOG_DIR/px4.log" 2>/dev/null && break
   sleep 1
 done
-grep -q "Ready for takeoff" "$LOG_DIR/px4.log" || { echo "PX4 not ready; see $LOG_DIR/px4.log"; tail -20 "$LOG_DIR/px4.log"; exit 1; }
+grep -qE "$READY_RE" "$LOG_DIR/px4.log" || { echo "PX4 not ready; see $LOG_DIR/px4.log"; grep -v uxrce "$LOG_DIR/px4.log" | tail -20; exit 1; }
 echo "      PX4 ready"
+# take off to 1 m, not PX4's default 2.5 m (above the 2.2 m tunnel ceiling)
+"$PX4_BUILD/bin/px4-param" --instance 0 set MIS_TAKEOFF_ALT "${TAKEOFF_ALT:-1.0}" >/dev/null 2>&1 || true
+# indoor / tunnel flying limits for manual (keyboard / RC) Position mode: PX4's defaults
+# (10 m/s horizontal) put the drone into the first wall in a 2 m tunnel
+# failure detector: tilt > 60 deg (a flip after a prop strike) -> flight termination = motors off,
+# as on a real PX4 drone with the termination circuit breaker cleared. Without it the broken
+# props keep spinning against the floor and throw the drone around.
+for kv in "CBRK_FLIGHTTERM 0" "FD_FAIL_P 60" "FD_FAIL_R 60"; do
+  "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
+done
+# MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
+# the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
+for kv in "MPC_POS_MODE 0" "MPC_VEL_MANUAL ${MAN_VEL:-1.5}" "MPC_Z_VEL_MAX_UP 1.0" "MPC_Z_VEL_MAX_DN 0.8" "MPC_MAN_Y_MAX 90" "MPC_ACC_HOR_MAX 4.0"; do
+  "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
+done
 
 # ---- 4. MAVLink to QGroundControl
 PX4CMD="$PX4_BUILD/bin/px4-mavlink"

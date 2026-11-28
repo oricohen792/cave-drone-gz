@@ -80,7 +80,10 @@ def main():
     log_dir.mkdir(parents=True, exist_ok=True)
 
     aero = AeroTopics()
-    m = mavutil.mavlink_connection(args.url, source_system=245)
+    # new props before the flight (a previous crash may have broken them)
+    import subprocess
+    subprocess.run(["gz", "topic", "-t", "/cave_aero/repair", "-m", "gz.msgs.Empty", "-p", ""], capture_output=True)
+    m = mavutil.mavlink_connection(args.url, source_system=255, source_component=190)
     print("waiting for PX4 heartbeat on", args.url)
     m.wait_heartbeat(timeout=30)
     print("connected: sys", m.target_system)
@@ -104,7 +107,11 @@ def main():
 
     def tx():
         mask = 0b0000_1111_1111_1000  # position only
+        last_hb = 0
         while not stop.is_set():
+            if time.time() - last_hb > 1:  # PX4 wants a ground station before it arms
+                m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+                last_hb = time.time()
             n, e, d = state["sp"]
             m.mav.set_position_target_local_ned_send(0, m.target_system, m.target_component,
                                                      mavutil.mavlink.MAV_FRAME_LOCAL_NED, mask,
@@ -165,11 +172,14 @@ def main():
         print("wrote", out)
         plot(rows, log_dir / f"{name}.png", name)
 
-    # land where we are and disarm
-    state["sp"] = (state["sp"][0], state["sp"][1], -0.05)
-    time.sleep(6)
-    m.mav.command_long_send(m.target_system, m.target_component,
-                            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 21196, 0, 0, 0, 0, 0)
+    # land with PX4's land mode and wait for touchdown + auto-disarm
+    # (never kill the motors in the air: the drone flips and CaveAero breaks the props)
+    m.mav.command_long_send(m.target_system, m.target_component, mavutil.mavlink.MAV_CMD_DO_SET_MODE, 0,
+                            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 4, 6, 0, 0, 0, 0)
+    t0 = time.time()
+    while state["armed"] and time.time() - t0 < 40:
+        time.sleep(0.2)
+    print("landed" if not state["armed"] else "still armed after 40 s (check px4.log)")
     stop.set()
     return 0
 
