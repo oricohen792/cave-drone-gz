@@ -46,10 +46,10 @@ except ImportError:
     Node = None
 
 MODEL = "x500_0"
-PROP_TIP = 0.42           # m from body centre to the prop tip (x500): closer = touching
+PROP_TIP = 0.386          # m from body centre to the prop tip (x500: 0.246 arm + 0.14 prop)
 AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
         "wall_force", "turb_force", "dust", "thrust", "props_broken",
-        "dist_front", "dist_left", "dist_right"]
+        "dist_front", "dist_left", "dist_right", "dist_back"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 
@@ -87,6 +87,9 @@ class Sim:
         self.status = []            # recent STATUSTEXT
         self.ap_stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
         self.ned = (float("nan"),) * 3
+        self.imu = {}               # HIGHRES_IMU: the raw IMU / mag / baro PX4 receives
+        self.gps = {}               # GPS_RAW_INT
+        self.t_req = 0.0
         self.ap_time = 0.0
         self.att = (float("nan"),) * 3   # roll, pitch, yaw (deg) from PX4
         if Node:
@@ -141,6 +144,15 @@ class Sim:
             elif t == "LOCAL_POSITION_NED":
                 self.alt = -msg.z
                 self.ned = (msg.x, msg.y, msg.z)
+            elif t == "HIGHRES_IMU":
+                self.imu = {"ax": msg.xacc, "ay": msg.yacc, "az": msg.zacc,
+                            "gx": msg.xgyro, "gy": msg.ygyro, "gz": msg.zgyro,
+                            "mx": msg.xmag, "my": msg.ymag, "mz": msg.zmag,
+                            "p": msg.abs_pressure / 100.0 if msg.abs_pressure > 2000 else msg.abs_pressure,  # PX4 sends Pa
+                            "palt": msg.pressure_alt, "temp": msg.temperature}
+            elif t == "GPS_RAW_INT":
+                self.gps = {"fix": msg.fix_type, "sats": msg.satellites_visible,
+                            "eph": msg.eph / 100.0 if msg.eph != 65535 else float("nan")}
             elif t == "ATTITUDE":
                 self.att = (math.degrees(msg.roll), math.degrees(msg.pitch), math.degrees(msg.yaw))
 
@@ -178,6 +190,11 @@ class Sim:
         self.m.mav.set_position_target_local_ned_send(
             0, self.m.target_system or 1, 1, mavutil.mavlink.MAV_FRAME_BODY_NED,
             0b0000_0101_1100_0111, 0, 0, 0, vx, vy, vz, 0, 0, 0, 0, yaw_rate)
+
+    def request_sensor_streams(self):
+        """Ask PX4 for the raw sensor messages: HIGHRES_IMU 50 Hz, GPS_RAW_INT 5 Hz."""
+        for msg_id, us in ((105, 20000), (24, 200000)):
+            self.cmd(mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, msg_id, us)
 
     def heartbeat(self):
         self.m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
@@ -400,7 +417,9 @@ def main():
     x_min, x_max = min(xs) - 1, max(xs) + 1
     geo = {}
 
-    ZOOM_SPAN = 12.5                       # metres of tunnel shown in zoom (follows the drone)
+    PANEL_W = 360                          # sensor panel on the right
+    VIEW_W = W - PANEL_W                   # top / side views on the left
+    ZOOM_SPAN = 9.0                       # metres of tunnel shown in zoom (follows the drone)
     geo["zoom"] = True
 
     def layout(w, h, drone_x=0.0):
@@ -410,7 +429,7 @@ def main():
         else:
             span = x_max - x_min
             geo["x0"] = x_min
-        geo["scale"] = (w - 40) / span
+        geo["scale"] = (w - PANEL_W - 40) / span
         geo["top_y"] = int(h * 0.235)      # screen y of world y=0 in the top view
         geo["side_y"] = int(h * 0.82)      # screen y of world z=0 in the side view
         geo["mid"] = int(h * 0.47)         # divider between the two views
@@ -423,7 +442,22 @@ def main():
     auto = {"phase": None, "t": 0.0, "tries": 0, "msg": ""}   # auto restart after a crash
     pilot = TunnelPilot(min_dist=15.0)
     ctl = {"ap": False, "start": (0.0, 0.0), "t_cmd": 0.0, "cmd": (0.0, 0.0, 0.0), "phase": ""}
-    BUTTON = pygame.Rect(W - 300, 64, 280, 40)
+    BUTTON = pygame.Rect(VIEW_W + 15, 10, PANEL_W - 30, 40)
+    SENSORS = [   # name, unit, series labels, getter -> list of values
+        ("IMU accel", "m/s2", ["x", "y", "z"], lambda: [sim.imu.get(k) for k in ("ax", "ay", "az")]),
+        ("IMU gyro", "deg/s", ["x", "y", "z"],
+         lambda: [math.degrees(sim.imu[k]) if k in sim.imu else None for k in ("gx", "gy", "gz")]),
+        ("Magnetometer", "gauss", ["x", "y", "z"], lambda: [sim.imu.get(k) for k in ("mx", "my", "mz")]),
+        ("Barometer", "hPa", ["pressure"], lambda: [sim.imu.get("p")]),
+        ("GPS", "m, sats", ["accuracy", "sats"], lambda: [sim.gps.get("eph"), sim.gps.get("sats")]),
+        ("Range front/back", "m", ["front", "back"], lambda: [sim.aero["dist_front"], sim.aero["dist_back"]]),
+        ("Range left/right", "m", ["left", "right"], lambda: [sim.aero["dist_left"], sim.aero["dist_right"]]),
+        ("Range floor/ceil", "m", ["floor", "ceiling"], lambda: [sim.aero["floor_dist"], sim.aero["ceil_dist"]]),
+    ]
+    sel = {"i": 6}                          # graphed sensor (default: left/right range)
+    hist = {n: [] for n, *_ in SENSORS}     # name -> [(t, values)] last 10 s
+    ROW_Y0, ROW_H = 84, 24
+    GRAPH = pygame.Rect(VIEW_W + 15, ROW_Y0 + len(SENSORS) * ROW_H + 14, PANEL_W - 30, 170)
     MOVE_KEYS = (pygame.KSCAN_W, pygame.KSCAN_A, pygame.KSCAN_S, pygame.KSCAN_D,
                  pygame.KSCAN_UP, pygame.KSCAN_DOWN, pygame.KSCAN_LEFT, pygame.KSCAN_RIGHT)
 
@@ -465,6 +499,8 @@ def main():
                 mx, my = ev.pos[0] * W / ww, ev.pos[1] * H / wh      # window -> design pixels
                 if BUTTON.collidepoint(mx, my):
                     release() if ctl["ap"] else take_control()
+                elif mx > VIEW_W and ROW_Y0 <= my < ROW_Y0 + len(SENSORS) * ROW_H:
+                    sel["i"] = int((my - ROW_Y0) // ROW_H)
             elif ev.type == pygame.KEYDOWN:
                 # physical key position (scancode), so a Hebrew (or any) layout still works
                 k = ev.scancode
@@ -483,6 +519,8 @@ def main():
                     sim.set_mode(MODES["ALTITUDE"])
                 elif k == pygame.KSCAN_3:
                     sim.set_mode(MODES["STABILIZED"])
+                elif k == pygame.KSCAN_TAB:
+                    sel["i"] = (sel["i"] + 1) % len(SENSORS)
                 elif k == pygame.KSCAN_T:
                     release() if ctl["ap"] else take_control()
                 elif k in MOVE_KEYS and ctl["ap"]:
@@ -595,12 +633,22 @@ def main():
                  *[round(sim.aero[k], 4) for k in ("wall_dist", "wall_force", "turb_force", "floor_dist", "thrust", "props_broken")],
                  *[round(v, 3) for v in sim.att]])
 
+        if time.time() - sim.t_req > 5:
+            sim.request_sensor_streams()
+            sim.t_req = time.time()
+        now_s = time.time()
+        for name, _u, _l, get in SENSORS:
+            h = hist[name]
+            h.append((now_s, get()))
+            while h and now_s - h[0][0] > 10:
+                h.pop(0)
+
         # ---------------------------------------------------------- draw
         scr.fill((18, 18, 22))
         layout(W, H, sim.pose[0] if sim.pose else 0.0)
         scale = geo["scale"]
-        scr.set_clip(pygame.Rect(0, 0, W, geo["mid"]))
-        pygame.draw.line(scr, (60, 60, 70), (0, geo["mid"]), (W, geo["mid"]))
+        scr.set_clip(pygame.Rect(0, 0, VIEW_W, geo["mid"]))
+        pygame.draw.line(scr, (60, 60, 70), (0, geo["mid"]), (VIEW_W, geo["mid"]))
         scr.blit(font.render("TOP VIEW  (x along the tunnel, y left)", True, (150, 150, 160)), (20, 8))
         scr.blit(font.render("SIDE VIEW (x along the tunnel, z up)", True, (150, 150, 160)), (20, geo["mid"] + 6))
         for (x0, x1, y0, y1, z0, z1) in boxes:
@@ -609,11 +657,11 @@ def main():
                 pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_top(y1), (x1 - x0) * scale, (y1 - y0) * scale))
             # side view: the ceiling / anything spanning the tunnel centre line
             if y0 <= 0 <= y1:
-                scr.set_clip(pygame.Rect(0, geo["mid"], W, H - geo["mid"]))
+                scr.set_clip(pygame.Rect(0, geo["mid"], VIEW_W, H - geo["mid"]))
                 pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_side(z1), (x1 - x0) * scale, (z1 - z0) * scale))
-            scr.set_clip(pygame.Rect(0, 0, W, geo["mid"]))
-        scr.set_clip(None)
-        pygame.draw.line(scr, (120, 108, 90), (0, sy_side(0)), (W, sy_side(0)), 3)
+            scr.set_clip(pygame.Rect(0, 0, VIEW_W, geo["mid"]))
+        scr.set_clip(pygame.Rect(0, 0, VIEW_W, H))
+        pygame.draw.line(scr, (120, 108, 90), (0, sy_side(0)), (VIEW_W, sy_side(0)), 3)
         # metre ticks along the floor (zoom) so speed and distance are readable
         if geo["zoom"]:
             for xm in range(int(geo["x0"]) - 1, int(geo["x0"] + ZOOM_SPAN) + 2):
@@ -661,13 +709,12 @@ def main():
         a = sim.aero
         f = lambda v, n=2: "  -  " if (v is None or (isinstance(v, float) and math.isnan(v)) or v < 0) else f"{v:.{n}f}"
         hud = [
-            f"{'ARMED' if sim.armed else 'disarmed':8s}  mode {sim.mode:10s}  "
-            + (f"x {sim.pose[0]:6.2f}  y {sim.pose[1]:5.2f}  z {sim.pose[2]:4.2f} m" if sim.pose else "no pose yet"),
-            f"floor {f(a['floor_dist'])}  ceiling {f(a['ceil_dist'])}  wall {f(a['wall_dist'])} m   "
-            f"thrust {f(a['thrust'], 1)} N"
-            + (f"   PROPS BROKEN: {int(a['props_broken'])}  (R = repair + reset)" if a["props_broken"] > 0 else ""),
-            f"ground x{f(a['ground_ratio'], 3)}  ceiling x{f(a['ceiling_ratio'], 3)}  "
-            f"wall pull {f(a['wall_force'])} N  turbulence {f(a['turb_force'])} N  dust {f(a['dust'])}",
+            f"{'ARMED' if sim.armed else 'disarmed':8s} {sim.mode:10s} "
+            + (f"x {sim.pose[0]:5.2f} y {sim.pose[1]:5.2f} z {sim.pose[2]:4.2f} m" if sim.pose else "no pose yet")
+            + f"  thrust {f(a['thrust'], 1)} N",
+            f"aero: ground x{f(a['ground_ratio'], 3)} ceil x{f(a['ceiling_ratio'], 3)} "
+            f"wall {f(a['wall_force'])}N turb {f(a['turb_force'])}N dust {f(a['dust'])}",
+            (f"PROPS BROKEN: {int(a['props_broken'])}" if a["props_broken"] > 0 else ""),
         ]
         y0 = H - 92
         for line in hud:
@@ -676,15 +723,16 @@ def main():
         scr.blit(big.render(score.text(), True, (120, 220, 140)), (20, geo["mid"] - 30))
         if auto["msg"]:
             m_ = big.render(auto["msg"], True, (255, 120, 90))
-            scr.blit(m_, (W - m_.get_width() - 20, geo["mid"] - 30))
-        help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  R reset  T autopilot  Z zoom"
+            scr.blit(m_, (VIEW_W - m_.get_width() - 20, geo["mid"] - 60))
+        help_ = "WASD move  arrows yaw/climb  Shift gentle | Space takeoff L land K kill R reset T auto Z zoom Tab sensor"
         scr.blit(font.render(help_, True, (130, 130, 140)), (20, H - 24))
         if not sim.armed and any("position unstable" in m or "Drift" in m for m in sim.status[-2:]):
             scr.blit(font.render("estimator settling after reset: Space works in ~1 min", True, (230, 170, 90)),
                      (20, geo["mid"] - 52))
-        for i, s in enumerate(sim.status[-3:]):
-            scr.blit(font.render(s[:70], True, (230, 170, 90)), (W - 560, 8 + 18 * i))
-        # stick indicators
+        scr.set_clip(None)
+        # ---------------------------------------------------------- right panel
+        pygame.draw.rect(scr, (26, 26, 32), pygame.Rect(VIEW_W, 0, PANEL_W, H))
+        pygame.draw.line(scr, (60, 60, 70), (VIEW_W, 0), (VIEW_W, H))
         # TAKE CONTROL button
         if ctl["ap"]:
             pygame.draw.rect(scr, (30, 90, 140), BUTTON, border_radius=8)
@@ -695,15 +743,68 @@ def main():
         pygame.draw.rect(scr, (200, 220, 200), BUTTON, 2, border_radius=8)
         t_ = font.render(label, True, (255, 255, 255))
         scr.blit(t_, (BUTTON.centerx - t_.get_width() // 2, BUTTON.centery - t_.get_height() // 2))
+        # sensor list with live values
+        scr.blit(font.render("SENSORS  (click / Tab = graph)", True, (150, 150, 160)), (VIEW_W + 15, 60))
+
+        def _valid(v, unit):
+            return v is not None and v == v and not (unit == "m" and v < 0)
+
+        for i, (name, unit, labels, get) in enumerate(SENSORS):
+            y_ = ROW_Y0 + i * ROW_H
+            if i == sel["i"]:
+                pygame.draw.rect(scr, (45, 55, 75), pygame.Rect(VIEW_W + 8, y_ - 2, PANEL_W - 16, ROW_H - 2), border_radius=4)
+            vals = get()
+            vtxt = " ".join(f"{v:6.2f}" if _valid(v, unit) else "   -  " for v in vals)
+            scr.blit(font.render(f"{name:17s}", True, (210, 210, 220)), (VIEW_W + 14, y_))
+            scr.blit(font.render(vtxt, True, (150, 220, 255) if i == sel["i"] else (170, 170, 180)), (VIEW_W + 165, y_))
+        # live graph of the selected sensor (last 10 s)
+        name, unit, labels, _g = SENSORS[sel["i"]]
+        pygame.draw.rect(scr, (14, 14, 18), GRAPH)
+        pygame.draw.rect(scr, (70, 70, 80), GRAPH, 1)
+        scr.blit(font.render(f"{name} ({unit}) - last 10 s", True, (200, 200, 210)), (GRAPH.x + 6, GRAPH.y + 4))
+        series_cols = [(255, 120, 100), (120, 230, 140), (110, 170, 255)]
+        pts = [(t_, [v if _valid(v, unit) else None for v in vals_]) for t_, vals_ in hist[name]]
+        allv = [v for _t, vs in pts for v in vs if v is not None]
+        if len(allv) > 1:
+            lo, hi = min(allv), max(allv)
+            if hi - lo < 1e-6:
+                lo, hi = lo - 0.5, hi + 0.5
+            pad = (hi - lo) * 0.1
+            lo, hi = lo - pad, hi + pad
+            gx0, gx1, gy0, gy1 = GRAPH.x + 52, GRAPH.right - 6, GRAPH.y + 24, GRAPH.bottom - 20
+            tx = lambda t_: gx1 - (now_s - t_) / 10.0 * (gx1 - gx0)
+            ty = lambda v: gy1 - (v - lo) / (hi - lo) * (gy1 - gy0)
+            for frac in (0, 0.5, 1):
+                vv = lo + frac * (hi - lo)
+                pygame.draw.line(scr, (40, 40, 48), (gx0, ty(vv)), (gx1, ty(vv)))
+                scr.blit(font.render(f"{vv:7.2f}", True, (120, 120, 130)), (GRAPH.x + 2, ty(vv) - 8))
+            for si, lab in enumerate(labels):
+                line = [(tx(t_), ty(vs[si])) for t_, vs in pts if si < len(vs) and vs[si] is not None]
+                if len(line) > 1:
+                    pygame.draw.lines(scr, series_cols[si % 3], False, line, 2)
+                last = next((vs[si] for _t, vs in reversed(pts) if si < len(vs) and vs[si] is not None), None)
+                txt = f"{lab} {last:.2f}" if last is not None else f"{lab} -"
+                scr.blit(font.render(txt, True, series_cols[si % 3]), (gx0 + si * 100, GRAPH.bottom - 18))
+        else:
+            scr.blit(font.render("no data yet", True, (120, 120, 130)), (GRAPH.x + 10, GRAPH.centery))
+        # PX4 status messages (wrapped)
+        sy_ = GRAPH.bottom + 10
+        for s_ in sim.status[-3:]:
+            for k_ in range(0, min(len(s_), 80), 40):
+                if sy_ > H - 140:
+                    break
+                scr.blit(font.render(s_[k_:k_ + 40], True, (230, 170, 90)), (VIEW_W + 14, sy_))
+                sy_ += 17
+        # stick indicators
         scol = (90, 200, 255) if ap else (250, 210, 80)
+        scr.blit(font.render("AUTOPILOT" if ap else "keyboard", True, scol), (VIEW_W + 15, H - 118))
         for i, (lx, ly, label) in enumerate([(shown["r"], 1 - 2 * shown["z"], "L"), (shown["y"], -shown["x"], "R")]):
-            cx, cy = W - 150 + i * 80, H - 70
+            cx, cy = VIEW_W + 60 + i * 90, H - 60
             pygame.draw.rect(scr, (70, 70, 80), pygame.Rect(cx - 30, cy - 30, 60, 60), 1)
             pygame.draw.line(scr, (50, 50, 60), (cx - 30, cy), (cx + 30, cy))
             pygame.draw.line(scr, (50, 50, 60), (cx, cy - 30), (cx, cy + 30))
             pygame.draw.line(scr, scol, (cx, cy), (int(cx + lx * 28), int(cy + ly * 28)), 2)
             pygame.draw.circle(scr, scol, (int(cx + lx * 28), int(cy + ly * 28)), 6)
-        scr.blit(font.render("AUTOPILOT" if ap else "keyboard", True, scol), (W - 175, H - 120))
         if win.get_size() == scr.get_size():
             win.blit(scr, (0, 0))
         else:
