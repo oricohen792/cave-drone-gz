@@ -3,3 +3,7 @@
 *.sdf text eol=lf
 *.cc text eol=lf
 *.hh text eol=lf
+*.py text eol=lf
+*.txt text eol=lf
+CMakeLists.txt text eol=lf
+*.md text eol=lf
