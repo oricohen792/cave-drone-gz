@@ -452,6 +452,11 @@ def main():
             sim.heartbeat()
             last_hb = time.time()
         score.update(sim)
+        # crash reflex: a broken prop -> kill the motors (force disarm), like a pilot would.
+        # Otherwise PX4 keeps spinning the broken props against the floor.
+        if sim.armed and a_broken(sim) and time.time() - getattr(sim, "_last_kill", 0) > 1.0:
+            sim.arm(False, force=True)
+            sim._last_kill = time.time()
         if args.selftest and sim.pose:
             test.setdefault("rows", []).append(
                 [round(time.time() - t_start, 3), *[round(v, 4) for v in sim.pose], sim.mode, int(sim.armed),

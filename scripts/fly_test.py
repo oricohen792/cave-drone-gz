@@ -37,7 +37,7 @@ except ImportError:  # still fly, just without the plugin topics
     Node = None
 
 TOPICS = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
-          "wall_force", "turb_force", "confinement", "dust", "thrust"]
+          "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken"]
 
 # Segments: (name, gz_x, gz_y, gz_z, hold_seconds). gz world frame (ENU), metres.
 TESTS = {
@@ -160,6 +160,9 @@ def main():
                        "sp_x": gx, "sp_y": gy, "sp_z": gz,
                        "x": e, "y": n, "z": -d, "thrust_sp": state["thrust_sp"]}
                 row.update({t: aero.v[t] for t in TOPICS})
+                if aero.v.get("props_broken", 0) and aero.v["props_broken"] > 0 and state["armed"]:
+                    m.mav.command_long_send(m.target_system, m.target_component,   # crash: kill motors
+                                            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 21196, 0, 0, 0, 0, 0)
                 rows.append(row)
                 time.sleep(0.05)
             meas = [r for r in rows if r["segment"] == seg and r["measuring"]]

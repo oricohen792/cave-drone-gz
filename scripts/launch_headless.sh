@@ -100,12 +100,10 @@ echo "      PX4 ready"
 "$PX4_BUILD/bin/px4-param" --instance 0 set MIS_TAKEOFF_ALT "${TAKEOFF_ALT:-1.0}" >/dev/null 2>&1 || true
 # indoor / tunnel flying limits for manual (keyboard / RC) Position mode: PX4's defaults
 # (10 m/s horizontal) put the drone into the first wall in a 2 m tunnel
-# failure detector: tilt > 60 deg (a flip after a prop strike) -> flight termination = motors off,
-# as on a real PX4 drone with the termination circuit breaker cleared. Without it the broken
-# props keep spinning against the floor and throw the drone around.
-for kv in "CBRK_FLIGHTTERM 0" "FD_FAIL_P 60" "FD_FAIL_R 60"; do
-  "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
-done
+# NOTE: PX4 flight termination (CBRK_FLIGHTTERM 0) is NOT used: it latches until a PX4 reboot,
+# so after one crash nothing could take off again. keyboard_fly / fly_test kill the motors
+# (force disarm) the moment CaveAero reports a broken prop instead, like a pilot's kill switch.
+"$PX4_BUILD/bin/px4-param" --instance 0 set CBRK_FLIGHTTERM 121212 >/dev/null 2>&1 || true
 # MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
 # the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
 for kv in "MPC_POS_MODE 0" "MPC_VEL_MANUAL ${MAN_VEL:-1.5}" "MPC_Z_VEL_MAX_UP 1.0" "MPC_Z_VEL_MAX_DN 0.8" "MPC_MAN_Y_MAX 90" "MPC_ACC_HOR_MAX 4.0"; do
