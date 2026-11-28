@@ -231,6 +231,11 @@ class Score:
         return s
 
 
+def a_broken(sim):
+    v = sim.aero.get("props_broken", 0)
+    return v == v and v > 0
+
+
 class _Scan:
     """Pressed state by physical key (scancode), independent of the keyboard layout.
     pygame's get_pressed() maps K_* letter codes through the current layout, so with a
@@ -364,13 +369,22 @@ def main():
     x_min, x_max = min(xs) - 1, max(xs) + 1
     geo = {}
 
-    def layout(w, h):
-        geo["scale"] = (w - 40) / (x_max - x_min)
-        geo["top_y"] = int(h * 0.27)       # screen y of world y=0 in the top view
-        geo["side_y"] = int(h * 0.80)      # screen y of world z=0 in the side view
+    ZOOM_SPAN = 12.5                       # metres of tunnel shown in zoom (follows the drone)
+    geo["zoom"] = True
+
+    def layout(w, h, drone_x=0.0):
+        if geo["zoom"]:
+            span = ZOOM_SPAN
+            geo["x0"] = drone_x - span * 0.35   # see more ahead than behind
+        else:
+            span = x_max - x_min
+            geo["x0"] = x_min
+        geo["scale"] = (w - 40) / span
+        geo["top_y"] = int(h * 0.235)      # screen y of world y=0 in the top view
+        geo["side_y"] = int(h * 0.82)      # screen y of world z=0 in the side view
         geo["mid"] = int(h * 0.47)         # divider between the two views
     layout(W, H)
-    sx = lambda x: 20 + (x - x_min) * geo["scale"]
+    sx = lambda x: 20 + (x - geo["x0"]) * geo["scale"]
     sy_top = lambda y: geo["top_y"] - y * geo["scale"]
     sy_side = lambda z: geo["side_y"] - z * geo["scale"]
 
@@ -406,6 +420,8 @@ def main():
                     sim.set_mode(MODES["ALTITUDE"])
                 elif k == pygame.KSCAN_3:
                     sim.set_mode(MODES["STABILIZED"])
+                elif k == pygame.KSCAN_Z:
+                    geo["zoom"] = not geo["zoom"]
                 elif k == pygame.KSCAN_R:
                     sim.arm(False, force=True)
                     time.sleep(0.2)
@@ -445,7 +461,9 @@ def main():
 
         # ---------------------------------------------------------- draw
         scr.fill((18, 18, 22))
+        layout(W, H, sim.pose[0] if sim.pose else 0.0)
         scale = geo["scale"]
+        scr.set_clip(pygame.Rect(0, 0, W, geo["mid"]))
         pygame.draw.line(scr, (60, 60, 70), (0, geo["mid"]), (W, geo["mid"]))
         scr.blit(font.render("TOP VIEW  (x along the tunnel, y left)", True, (150, 150, 160)), (20, 8))
         scr.blit(font.render("SIDE VIEW (x along the tunnel, z up)", True, (150, 150, 160)), (20, geo["mid"] + 6))
@@ -455,8 +473,17 @@ def main():
                 pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_top(y1), (x1 - x0) * scale, (y1 - y0) * scale))
             # side view: the ceiling / anything spanning the tunnel centre line
             if y0 <= 0 <= y1:
+                scr.set_clip(pygame.Rect(0, geo["mid"], W, H - geo["mid"]))
                 pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_side(z1), (x1 - x0) * scale, (z1 - z0) * scale))
-        pygame.draw.line(scr, (120, 108, 90), (sx(x_min), sy_side(0)), (sx(x_max), sy_side(0)), 3)
+            scr.set_clip(pygame.Rect(0, 0, W, geo["mid"]))
+        scr.set_clip(None)
+        pygame.draw.line(scr, (120, 108, 90), (0, sy_side(0)), (W, sy_side(0)), 3)
+        # metre ticks along the floor (zoom) so speed and distance are readable
+        if geo["zoom"]:
+            for xm in range(int(geo["x0"]) - 1, int(geo["x0"] + ZOOM_SPAN) + 2):
+                pygame.draw.line(scr, (80, 76, 70), (sx(xm), sy_side(0)), (sx(xm), sy_side(0) + 6), 1)
+                if xm % 2 == 0:
+                    scr.blit(font.render(f"{xm}m", True, (100, 96, 90)), (sx(xm) - 8, sy_side(0) + 8))
 
         if sim.pose:
             x, y, z, yaw = sim.pose
@@ -465,13 +492,28 @@ def main():
             if len(trail) > 1:
                 pygame.draw.lines(scr, (60, 110, 160), False, [(sx(a), sy_top(b)) for a, b, _ in trail], 1)
                 pygame.draw.lines(scr, (60, 110, 160), False, [(sx(a), sy_side(c)) for a, _, c in trail], 1)
-            # drone: prop-tip circle + heading
-            col = (240, 80, 70) if score.touching else (250, 210, 80)
-            r = max(3, int(PROP_TIP * scale))
-            pygame.draw.circle(scr, col, (int(sx(x)), int(sy_top(y))), r, 2)
-            pygame.draw.line(scr, col, (sx(x), sy_top(y)),
-                             (sx(x + PROP_TIP * 1.5 * math.cos(yaw)), sy_top(y + PROP_TIP * 1.5 * math.sin(yaw))), 2)
-            pygame.draw.rect(scr, col, pygame.Rect(sx(x) - r, sy_side(z) - 3, 2 * r, 6), 2)
+            # drone (top view): X frame, 4 prop discs, nose arrow, prop-tip circle
+            col = (240, 80, 70) if score.touching or a_broken(sim) else (255, 215, 60)
+            r = max(10, int(PROP_TIP * scale))
+            cx, cy = sx(x), sy_top(y)
+            arm = 0.246 * scale              # x500 hub distance from centre
+            prop = max(4, int(0.14 * scale))
+            for k in range(4):
+                ang = yaw + math.pi / 4 + k * math.pi / 2
+                hx, hy = cx + arm * math.cos(ang), cy - arm * math.sin(ang)
+                pygame.draw.line(scr, col, (cx, cy), (hx, hy), 3)
+                pygame.draw.circle(scr, col, (int(hx), int(hy)), prop, 2)
+            nose = (cx + 1.6 * r * math.cos(yaw), cy - 1.6 * r * math.sin(yaw))
+            pygame.draw.line(scr, (255, 255, 255), (cx, cy), nose, 3)
+            pygame.draw.circle(scr, (255, 255, 255), (int(nose[0]), int(nose[1])), 4)
+            pygame.draw.circle(scr, (120, 100, 40), (int(cx), int(cy)), r, 1)   # prop-tip reach
+            scr.blit(font.render("DRONE", True, col), (cx - 22, cy - r - 22))
+            # side view: body + prop line + legs
+            bz = sy_side(z + 0.24)           # base_link sits 0.24 m above the model origin
+            pygame.draw.rect(scr, col, pygame.Rect(cx - 0.18 * scale, bz - 0.03 * scale, 0.36 * scale, 0.05 * scale))
+            pygame.draw.line(scr, col, (cx - r, bz - 0.06 * scale), (cx + r, bz - 0.06 * scale), 3)
+            pygame.draw.line(scr, col, (cx - 0.1 * scale, bz), (cx - 0.13 * scale, bz + 0.22 * scale), 2)
+            pygame.draw.line(scr, col, (cx + 0.1 * scale, bz), (cx + 0.13 * scale, bz + 0.22 * scale), 2)
             # dust cloud under the drone (side view)
             dust = sim.aero["dust"]
             if dust > 0.02:
@@ -496,7 +538,7 @@ def main():
             scr.blit(font.render(line, True, (220, 220, 220)), (20, y0))
             y0 += 20
         scr.blit(big.render(score.text(), True, (120, 220, 140)), (20, geo["mid"] - 30))
-        help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  1/2/3 mode  R reset"
+        help_ = "W/S fwd  A/D side  <-/-> yaw  Up/Dn climb  Shift gentle | Space takeoff  L land  K kill  R reset  Z zoom"
         scr.blit(font.render(help_, True, (130, 130, 140)), (20, H - 24))
         if not sim.armed and any("position unstable" in m or "Drift" in m for m in sim.status[-2:]):
             scr.blit(font.render("estimator settling after reset: Space works in ~1 min", True, (230, 170, 90)),
