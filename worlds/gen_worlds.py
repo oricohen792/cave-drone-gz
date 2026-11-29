@@ -421,12 +421,11 @@ def tests():
     return T
 
 
-def blind_3pillars(seed=2911):
+def blind_3pillars(seed=2911, w=2.6, title="מבחן 3 העמודים (בהתחלה עיוור)"):
     """Blind test: one 30 m cave (2.6 m wide) with THREE pillars at random spots Rob1 has never
     seen: one left of the centre line, one right, one near the middle, in random order and
     distance. Each leaves at least one gap >= 0.95 m (the drone is 0.63 m wide at the props)."""
     rnd = random.Random(seed)
-    w = 2.6
     slots = [(-0.55, -0.25), (0.25, 0.55), (-0.12, 0.12)]          # right of, left of, middle
     rnd.shuffle(slots)
     xs = sorted(rnd.uniform(a, a + 3.0) for a in (5.0, 13.0, 21.0))
@@ -438,8 +437,8 @@ def blind_3pillars(seed=2911):
         assert max(w / 2 - (y_ + r_), (y_ - r_) + w / 2) >= 0.95
         pillars.append((round(x_, 2), round(y_, 2), round(r_, 2)))
     body, meta = winding_tunnel([(-1.5, 0), (26, 0)], [w], [2.2], pillars=pillars)
-    meta.update(title="מבחן 3 העמודים (בהתחלה עיוור)", pillars=pillars,
-                desc="מערה של 27.5 מ׳ ברוחב 2.6 מ׳ עם שלושה עמודים במקומות אקראיים "
+    meta.update(title=title, pillars=pillars,
+                desc=f"מערה של 27.5 מ׳ ברוחב {w:g} מ׳ עם שלושה עמודים במקומות אקראיים "
                      "(אחד משמאל למרכז, אחד מימין ואחד באמצע). Rob1 לא ראה אותה ולא שונה לפניה.")
     return body, meta
 
@@ -449,6 +448,10 @@ def main():
     bb, bm = blind_3pillars()
     (HERE / "blind_3pillars.json").write_text(json.dumps(bm, indent=1, ensure_ascii=False), encoding="utf-8", newline=chr(10))
     (HERE / "blind_3pillars.sdf").write_text(world("blind_3pillars", bb), encoding="utf-8", newline=chr(10))
+    # a NEW blind route: other seed, other width; Rob1 is not changed for it
+    bb2, bm2 = blind_3pillars(seed=7342, w=2.4, title="מבחן עיוור חדש: 3 עמודים אחרים")
+    (HERE / "blind_b.json").write_text(json.dumps(bm2, indent=1, ensure_ascii=False), encoding="utf-8", newline=chr(10))
+    (HERE / "blind_b.sdf").write_text(world("blind_b", bb2), encoding="utf-8", newline=chr(10))
     hard_body, hard_meta = tunnel_hard()
     (HERE / "tunnel_hard.json").write_text(json.dumps(hard_meta, indent=1), encoding="utf-8", newline="\n")
     test_worlds = {}
