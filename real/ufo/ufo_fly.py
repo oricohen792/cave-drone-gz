@@ -245,6 +245,9 @@ def main():
         from tv_check import TVCheck
         tvc = TVCheck()
     tv_last, tv_seen_t, tv_w0, tv_ratio = None, 0.0, None, 1.0
+    if tvc is not None:
+        # it lunges at the TV/dresser every flight: start leaning back hard, before any feedback
+        vh.trim[1] = min(vh.trim[1], -30.0)
     fence_on = False
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
@@ -396,7 +399,7 @@ def main():
             back = -int(min(25, max(0.0, (tv_ratio - 1.0) * 120)))     # only away from the TV, never toward it
             dc = (dc[0], max(-40, min(dc[1], 0) + back) if back else dc[1], dc[2])
             lost = time.time() - tv_seen_t > 2.0
-            if (tv_ratio > 1.35 or lost) and plan and fence_on:
+            if (tv_ratio > 1.15 or lost) and plan and fence_on:   # 1.35 was too late: it still hit the dresser
                 print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")
                 plan.clear(); hold_on = fence_on = False
                 tl = time.time(); drone.press(LAND, 1.0)
@@ -408,7 +411,7 @@ def main():
         # fence (down camera): the camera cannot see furniture, so keep it near the spot it locked on; if the floor
         # moved more than FENCE_PX since the lock (~40 cm at hover height), land at once (Ori: stay away from the dresser)
         # front camera fence: the picture grew 30 % since the lock = it got much closer to what it faces (the TV)
-        too_close = cam == "front" and vh.last.get("ok") and vh.last.get("s", 1.0) > 1.3
+        too_close = cam == "front" and vh.last.get("ok") and vh.last.get("s", 1.0) > 1.15
         if fence_on and hold_on and plan and (too_close or (cam == "down" and np.hypot(*vh.odo) > FENCE_PX)):
             print(f"FENCE: moved {np.hypot(*vh.odo):.0f} px from the lock point -> land")
             plan.clear(); hold_on = fence_on = False
