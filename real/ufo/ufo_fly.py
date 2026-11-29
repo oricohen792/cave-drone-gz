@@ -1,0 +1,259 @@
+"""Fly the WIFI-UFO toy drone (E88/E99 family) from the keyboard, with live video and a black box.
+
+The PC's WiFi must be on the drone's network (ufo_join.py) while internet comes from the iPhone cable.
+Protocol (github Juliii-p/e88-drone-pc-control PROTOCOL.md):
+  video  rtsp://192.168.1.1:7070/webcam (MJPEG 240x320), alive only while UDP 7099 sees traffic
+  control UDP 192.168.1.1:7099: 03 66 roll pitch throttle yaw flags xor 99 every 50 ms, heartbeat 01 01 every 1 s,
+          08 01 = control off (video alive, motors off). Flags: 01 takeoff, 02 land, 04 emergency stop.
+
+Keys:
+  T takeoff | L land | SPACE emergency stop (motors off at once) | ESC land + quit
+  W/S forward/back | A/D left/right | arrows up/down climb/descend | arrows left/right turn
+  1/2/3 stick amount (gentle / medium / strong) | R rotate the picture | V start/stop recording
+Black box: flights/<time>/video.mp4 (picture + overlay) and log.csv (every 50 ms: what was sent, link, ping).
+"""
+import csv, os, socket, subprocess, threading, time
+os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp|fflags;nobuffer|flags;low_delay"
+import cv2
+import numpy as np
+os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
+import pygame
+
+IP, PORT = "192.168.1.1", 7099
+RTSP = f"rtsp://{IP}:7070/webcam"
+TAKEOFF, LAND, EMERG = 0x01, 0x02, 0x04
+AMOUNTS = {1: 35, 2: 70, 3: 120}
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def ctl(roll=128, pitch=128, thr=128, yaw=128, flags=0):
+    r, p, t, y = (max(1, min(255, int(v))) for v in (roll, pitch, thr, yaw))
+    if thr == 0:
+        t = 0
+    return bytes([0x03, 0x66, r, p, t, y, flags, r ^ p ^ t ^ y ^ flags, 0x99])
+
+
+assert ctl() == bytes.fromhex("036680808080000099") and ctl(flags=TAKEOFF) == bytes.fromhex("036680808080010199")
+
+
+class Drone:
+    """Sends a packet every 50 ms from its own thread; the UI only changes the state."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.settimeout(0.01)
+        self.lock = threading.Lock()
+        self.active = False                     # False: 08 01 (motors off), True: stick packets
+        self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
+        self.flag, self.flag_until = 0, 0.0     # a flag is held for a while, like the app does
+        self.last_reply, self.reply = 0.0, ""
+        self.ping_ms = None
+        self.sent = b""
+        self.stop = threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._pinger, daemon=True).start()
+
+    def press(self, flag, secs):
+        with self.lock:
+            self.flag, self.flag_until = flag, time.time() + secs
+            if flag in (TAKEOFF,):
+                self.active = True
+
+    def emergency(self):
+        with self.lock:
+            self.active = True
+            self.flag, self.flag_until = EMERG, time.time() + 1.5
+            self.sticks.update(thr=0)
+
+    def _loop(self):
+        hb = 0
+        while not self.stop.is_set():
+            with self.lock:
+                now = time.time()
+                flag = self.flag if now < self.flag_until else 0
+                if not flag and self.flag == EMERG:      # emergency done -> back to standby, motors off
+                    self.active, self.flag = False, 0
+                    self.sticks.update(thr=128)
+                pkt = ctl(**self.sticks, flags=flag) if self.active else b"\x08\x01"
+            try:
+                self.sock.sendto(pkt, (IP, PORT))
+                if now - hb > 1:
+                    self.sock.sendto(b"\x01\x01", (IP, PORT))
+                    hb = now
+            except OSError:
+                pass
+            self.sent = pkt
+            try:
+                d, _ = self.sock.recvfrom(64)
+                self.last_reply, self.reply = time.time(), d.hex(" ")
+            except (socket.timeout, OSError):
+                pass
+            time.sleep(0.05)
+
+    def _pinger(self):
+        while not self.stop.is_set():
+            out = subprocess.run(["ping", "-n", "1", "-w", "800", IP], capture_output=True, text=True,
+                                 creationflags=0x08000000).stdout
+            ms = None
+            for tok in out.replace("<", "=").split():
+                if tok.startswith(("time=", "זמן=")) and tok.endswith("ms"):
+                    try:
+                        ms = int(tok.split("=")[1][:-2])
+                    except ValueError:
+                        pass
+            self.ping_ms = ms
+            time.sleep(1)
+
+    def land_and_stop(self):
+        """Used on quit: land, throttle 0, then motors off."""
+        self.press(LAND, 1.0); time.sleep(1.0)
+        with self.lock:
+            self.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+        time.sleep(2.5)
+        self.emergency(); time.sleep(1.6)
+        self.stop.set()
+        try:
+            self.sock.sendto(b"\x08\x01", (IP, PORT))
+        except OSError:
+            pass
+
+
+class Video:
+    def __init__(self):
+        self.frame, self.fps, self.stop = None, 0.0, threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while not self.stop.is_set():
+            cap = cv2.VideoCapture(RTSP, cv2.CAP_FFMPEG)
+            n, t0 = 0, time.time()
+            while cap.isOpened() and not self.stop.is_set():
+                ok, f = cap.read()
+                if not ok:
+                    break
+                self.frame = f
+                n += 1
+                if time.time() - t0 > 1:
+                    self.fps, n, t0 = n / (time.time() - t0), 0, time.time()
+            cap.release()
+            time.sleep(0.5)
+
+
+def main():
+    pygame.init()
+    W, H = 720, 820
+    screen = pygame.display.set_mode((W, H))
+    pygame.display.set_caption("Drone flight (WIFI-UFO): T takeoff, L land, SPACE STOP, ESC quit")
+    font, big = pygame.font.SysFont("consolas", 18), pygame.font.SysFont("consolas", 34, bold=True)
+    drone, video = Drone(), Video()
+    amount, rot = 1, 0
+    rec_dir, writer, logf, logw = None, None, None, None
+    t_start = time.time()
+
+    def start_rec():
+        nonlocal rec_dir, writer, logf, logw
+        rec_dir = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(rec_dir, exist_ok=True)
+        writer = cv2.VideoWriter(os.path.join(rec_dir, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (W, 640))
+        logf = open(os.path.join(rec_dir, "log.csv"), "w", newline="", encoding="utf-8")
+        logw = csv.writer(logf)
+        logw.writerow(["t", "mode", "roll", "pitch", "throttle", "yaw", "flag", "packet", "reply_age_s", "ping_ms", "video_fps"])
+
+    def stop_rec():
+        nonlocal writer, logf
+        if writer: writer.release(); writer = None
+        if logf: logf.close(); logf = None
+
+    start_rec()
+    clock, running = pygame.time.Clock(), True
+    while running:
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                running = False
+            elif e.type == pygame.KEYDOWN:
+                k = e.key
+                if k == pygame.K_SPACE:
+                    drone.emergency()
+                elif k == pygame.K_t:
+                    drone.press(TAKEOFF, 1.0)
+                elif k == pygame.K_l:
+                    drone.press(LAND, 1.0)
+                elif k == pygame.K_ESCAPE:
+                    running = False
+                elif k in (pygame.K_1, pygame.K_2, pygame.K_3):
+                    amount = int(pygame.key.name(k))
+                elif k == pygame.K_r:
+                    rot = (rot + 1) % 4
+                elif k == pygame.K_v:
+                    stop_rec() if writer else start_rec()
+
+        keys = pygame.key.get_pressed()
+        a = AMOUNTS[amount]
+        ax = lambda pos, neg: 128 + (a if keys[pos] else 0) - (a if keys[neg] else 0)
+        with drone.lock:
+            if drone.flag != EMERG:
+                drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a), pitch=ax(pygame.K_w, pygame.K_s),
+                                    thr=ax(pygame.K_UP, pygame.K_DOWN), yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
+            st, active = dict(drone.sticks), drone.active
+            flag = drone.flag if time.time() < drone.flag_until else 0
+
+        # picture
+        screen.fill((15, 15, 20))
+        f = video.frame
+        if f is not None:
+            g = np.rot90(f, rot) if rot else f
+            g = cv2.cvtColor(g, cv2.COLOR_BGR2RGB)
+            h, w = g.shape[:2]
+            s = min(W / w, 640 / h)
+            g = cv2.resize(g, (int(w * s), int(h * s)))
+            surf = pygame.image.frombuffer(g.tobytes(), (g.shape[1], g.shape[0]), "RGB")
+            screen.blit(surf, ((W - g.shape[1]) // 2, (640 - g.shape[0]) // 2))
+        else:
+            screen.blit(big.render("waiting for video...", True, (200, 200, 200)), (180, 300))
+
+        # overlay
+        age = time.time() - drone.last_reply if drone.last_reply else 99
+        link_ok = age < 2.5
+        mode = {TAKEOFF: "TAKEOFF", LAND: "LAND", EMERG: "STOP"}.get(flag, "FLYING" if active else "STANDBY (motors off)")
+        col = (255, 80, 80) if flag == EMERG else (255, 210, 60) if flag else (90, 230, 120) if active else (170, 170, 170)
+        screen.blit(big.render(mode, True, col), (12, 8))
+        screen.blit(font.render(f"link {'OK' if link_ok else 'LOST'}  ping {drone.ping_ms} ms  video {video.fps:4.1f} fps"
+                                f"{'  REC' if writer else ''}", True, (90, 230, 120) if link_ok else (255, 80, 80)), (12, 48))
+        y0 = 650
+        bars = [("roll", st["roll"]), ("pitch", st["pitch"]), ("throttle", st["thr"]), ("yaw", st["yaw"])]
+        for i, (n, v) in enumerate(bars):
+            x = 12 + i * 178
+            pygame.draw.rect(screen, (60, 60, 70), (x, y0, 160, 14))
+            pygame.draw.rect(screen, (90, 170, 255), (x + 80, y0, int((v - 128) / 127 * 80), 14) if v >= 128
+                             else (x + 80 + int((v - 128) / 127 * 80), y0, int((128 - v) / 127 * 80), 14))
+            screen.blit(font.render(f"{n} {v}", True, (220, 220, 220)), (x, y0 + 18))
+        help_ = ["T takeoff   L land   SPACE = STOP (motors off)   ESC land+quit",
+                 "W/S fwd/back  A/D left/right  arrows: climb/descend, turn",
+                 f"1/2/3 stick amount (now {amount}: {AMOUNTS[amount]})   R rotate   V record on/off",
+                 f"sent: {drone.sent.hex(' ')}   reply: {drone.reply}"]
+        for i, line in enumerate(help_):
+            screen.blit(font.render(line, True, (200, 200, 200)), (12, 700 + i * 26))
+        pygame.display.flip()
+
+        # black box
+        if writer:
+            frame = pygame.surfarray.array3d(screen).swapaxes(0, 1)[:640]
+            writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+            logw.writerow([f"{time.time() - t_start:.2f}", mode, st["roll"], st["pitch"], st["thr"], st["yaw"], flag,
+                           drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}"])
+        clock.tick(20)
+
+    # quit: if the motors may be on, land and stop them first
+    pygame.display.set_caption("landing and stopping motors...")
+    if drone.active:
+        drone.land_and_stop()
+    else:
+        drone.stop.set()
+    video.stop.set()
+    stop_rec()
+    pygame.quit()
+    print("saved:", rec_dir)
+
+
+if __name__ == "__main__":
+    main()
