@@ -148,7 +148,10 @@ class Video:
                 ok, f = cap.read()
                 if not ok:
                     break
-                self.frame = f
+                # the camera sensor is mounted on its side: the raw 240x320 picture is the scene turned 90 degrees
+                # counter-clockwise (a TV standing on a cabinet shows up left of it). Turn it upright ONCE here, so
+                # the display, the recording and the vision hold all use true up/down/left/right.
+                self.frame = cv2.rotate(f, cv2.ROTATE_90_CLOCKWISE)
                 n += 1
                 if time.time() - t0 > 1:
                     self.fps, n, t0 = n / (time.time() - t0), 0, time.time()
