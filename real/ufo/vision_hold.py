@@ -15,8 +15,8 @@ import numpy as np
 
 
 class VisionHold:
-    def __init__(self, kp=0.6, kv=0.15, ks=250.0, kvs=25.0, dead_px=3, limit=35, thr_limit=60, lost_descend=20,
-                 kp_y=None, kv_y=None):
+    def __init__(self, kp=0.6, kv=0.2, ks=250.0, kvs=12.0, dead_px=3, limit=45, thr_limit=60, lost_descend=20,
+                 kp_y=None, kv_y=None, ki=0.08, trim_limit=30, trim=(0.0, 0.0)):
         self.orb = cv2.ORB_create(500, fastThreshold=10)
         self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         self.kp, self.kv, self.ks, self.kvs, self.dead, self.limit = kp, kv, ks, kvs, dead_px, limit
@@ -24,6 +24,11 @@ class VisionHold:
         self.kv_y = kv if kv_y is None else kv_y
         self.thr_limit = thr_limit        # throttle may cut harder: after takeoff the drone climbs on its own
         self.lost_descend = lost_descend  # blind (plain ceiling/wall): sink slowly rather than hold or climb
+        # trim = the drone's own steady lean (in 20261129-183608 it accelerated to the right at a constant ~150
+        # camera-px/s^2 = a fixed tilt). Learned by integrating the drift velocity; kept across re-locks and between
+        # flights (trim.json), so each flight starts already leaning against the drift.
+        self.ki, self.trim_limit = ki, trim_limit
+        self.trim = np.array(trim, dtype=float)       # (roll, pitch) offsets
         self.ref = self.prev = None
         self.vel = np.zeros(3)                  # px/s, px/s, scale/s (smoothed)
         self.relocks = 0
@@ -80,11 +85,14 @@ class VisionHold:
         ex, ey, es = dz(tx), dz(ty), (s - 1.0) if abs(s - 1.0) > 0.02 else 0.0
         vx, vy, vs = self.vel
         clamp = lambda x: int(max(-self.limit, min(self.limit, x)))
-        roll = clamp(self.kp * ex + self.kv * vx)
+        if dt > 0:   # learn the trim from the drift that remains (velocity), anti-windup by clamping
+            self.trim += self.ki * np.array([vx, -20 * vs]) * dt
+            self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
+        roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
         thr = int(max(-self.thr_limit, min(self.limit, -(self.kp_y * ey + self.kv_y * vy))))
-        pitch = clamp(-(self.ks * es + self.kvs * vs))
+        pitch = clamp(-(self.ks * es + self.kvs * vs) + self.trim[1])
         self.last = dict(ok=True, tx=tx, ty=ty, s=s, n=n, vx=float(vx), vy=float(vy), vs=float(vs),
-                         relocks=self.relocks)
+                         relocks=self.relocks, trim_r=float(self.trim[0]), trim_p=float(self.trim[1]))
         return (roll, pitch, thr), self.last
 
 

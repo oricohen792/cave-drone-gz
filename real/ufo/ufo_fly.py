@@ -178,7 +178,7 @@ def main():
         logf = open(os.path.join(rec_dir, "log.csv"), "w", newline="", encoding="utf-8")
         logw = csv.writer(logf)
         logw.writerow(["t", "mode", "roll", "pitch", "throttle", "yaw", "flag", "packet", "reply_age_s", "ping_ms", "video_fps",
-                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "img_vx", "img_vy", "relocks", "corr_roll", "corr_pitch", "corr_thr"])
+                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "img_vx", "img_vy", "relocks", "corr_roll", "corr_pitch", "corr_thr", "trim_roll", "trim_pitch"])
 
     def stop_rec():
         nonlocal writer, logf
@@ -203,7 +203,14 @@ def main():
         # on the floor with the props spinning (20261129-182015, -182105). The vision hold cuts throttle only when it
         # SEES a climb (stronger vertical gains, see VisionHold(kp_y, kv_y)).
         plan = [(t, "takeoff"), (h, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
-    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35), False, (0, 0, 0)
+    import json
+    trim_path = os.path.join(HERE, "trim.json")
+    try:
+        trim0 = tuple(json.load(open(trim_path))["trim"])
+    except Exception:
+        trim0 = (0.0, 0.0)
+    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35, trim=trim0), False, (0, 0, 0)
+    print("starting trim (roll, pitch):", trim0)
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
@@ -319,7 +326,7 @@ def main():
         if hold_on:
             screen.blit(font.render(f"VISION HOLD {'OK' if hm['ok'] else 'LOST'}  shift x {hm['tx']:+.0f} y {hm['ty']:+.0f} px"
                                     f" vel {hm.get('vx', 0):+.0f},{hm.get('vy', 0):+.0f}/s scale {hm['s']:.2f} pts {hm['n']} relock {hm.get('relocks', 0)}"
-                                    f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}",
+                                    f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}  trim r{vh.trim[0]:+.0f} p{vh.trim[1]:+.0f}",
                                     True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
         y0 = 650
         bars = [("roll", st["roll"]), ("pitch", st["pitch"]), ("throttle", st["thr"]), ("yaw", st["yaw"])]
@@ -344,7 +351,7 @@ def main():
             logw.writerow([f"{time.time() - t_start:.2f}", mode, st["roll"], st["pitch"], st["thr"], st["yaw"], flag,
                            drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}", int(hold_on),
                            f"{hm['tx']:.1f}", f"{hm['ty']:.1f}", f"{hm['s']:.3f}", hm["n"], f"{hm.get('vx', 0):.0f}",
-                           f"{hm.get('vy', 0):.0f}", hm.get("relocks", 0), *corr])
+                           f"{hm.get('vy', 0):.0f}", hm.get("relocks", 0), *corr, f"{vh.trim[0]:.1f}", f"{vh.trim[1]:.1f}"])
             logf.flush()   # a black box must survive a crash of this program
         clock.tick(20)
 
@@ -356,6 +363,9 @@ def main():
         drone.stop.set()
     video.stop.set()
     stop_rec()
+    if any(abs(x) > 0.5 for x in vh.trim):   # remember the learned lean for the next flight
+        json.dump({"trim": [round(float(x), 1) for x in vh.trim], "from": rec_dir}, open(trim_path, "w"))
+        print("saved trim:", vh.trim)
     pygame.quit()
     print("saved:", rec_dir)
 
