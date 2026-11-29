@@ -230,8 +230,16 @@ def main():
               "yaw_sign:", yaw_sign)
     print("starting trim (roll, pitch):", trim0)
     last_frame, last_frame_t = None, time.time()
-    th = TargetHold() if "--yellow" in sys.argv else None     # stay over the yellow mark (down camera)
+    th = TargetHold() if "--yellow" in sys.argv else None
+    tv_frame = None     # stay over the yellow mark (down camera)
     tcorr = None
+    # --tv: YOLO looks for the TV. No TV in the picture -> no takeoff. In the hover: the TV must not grow (= we got
+    # closer): it pushes back in proportion, lands if it grew 35 %, and lands if the TV is lost for 2 s.
+    tvc = None
+    if "--tv" in sys.argv:
+        from tv_check import TVCheck
+        tvc = TVCheck()
+    tv_last, tv_seen_t, tv_w0, tv_ratio = None, 0.0, None, 1.0
     fence_on = False
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
@@ -271,6 +279,8 @@ def main():
     while running:
         while plan and time.time() >= plan[0][0]:
             _, step = plan.pop(0)
+            if step.startswith("takeoff") and tvc is not None and time.time() - tv_seen_t > 1.0:
+                print("ABORT: the TV is not in the picture -> no takeoff"); plan.clear(); running = False; break
             if step.startswith("takeoff") and (not drone.last_reply or time.time() - drone.last_reply > 2):
                 # no answer from the drone (PC not on its WiFi, drone off): do not run a flight script blind
                 print("ABORT: no reply from the drone before takeoff"); plan.clear(); running = False; break
@@ -358,6 +368,24 @@ def main():
                 if tcorr is not None:          # the yellow mark wins for roll/pitch; height still from the hold
                     corr = (tcorr[0], tcorr[1], corr[2])
             last_frame, last_frame_t = video.frame, now_t
+        if tvc is not None and video.frame is not None and video.frame is not tv_frame:
+            tv_frame = video.frame
+            tv_last = tvc.check(tv_frame)
+            if tv_last[0]:
+                tv_seen_t = time.time()
+                if hold_on and tv_w0 is None:
+                    tv_w0 = tv_last[3][2]            # TV width when the hold started = the distance to keep
+                if tv_w0:
+                    tv_ratio = tv_last[3][2] / tv_w0
+        if tvc is not None and hold_on and tv_w0:
+            back = -int(min(40, max(0.0, (tv_ratio - 1.0) * 150)))     # only backward, never toward the TV
+            corr = (corr[0], min(corr[1], 0) + back if back else corr[1], corr[2])
+            lost = time.time() - tv_seen_t > 2.0
+            if (tv_ratio > 1.35 or lost) and plan and fence_on:
+                print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")
+                plan.clear(); hold_on = fence_on = False
+                tl = time.time(); drone.press(LAND, 1.0)
+                plan = [(tl + 1.0, "thr0"), (tl + 3.5, "stop"), (tl + 6.0, "quit")]
         elif not hold_on:
             corr = (0, 0, 0)
         # fence (down camera): the camera cannot see furniture, so keep it near the spot it locked on; if the floor
@@ -398,7 +426,11 @@ def main():
             s = min(W / w, 640 / h)
             g = cv2.resize(g, (int(w * s), int(h * s)))
             surf = pygame.image.frombuffer(g.tobytes(), (g.shape[1], g.shape[0]), "RGB")
-            screen.blit(surf, ((W - g.shape[1]) // 2, (640 - g.shape[0]) // 2))
+            ox, oy = (W - g.shape[1]) // 2, (640 - g.shape[0]) // 2
+            screen.blit(surf, (ox, oy))
+            if tvc is not None and tv_last and tv_last[0] and rot == 0:
+                bx, by, bw_, bh_ = tv_last[3]
+                pygame.draw.rect(screen, (60, 255, 120), (ox + bx * s, oy + by * s, bw_ * s, bh_ * s), 3)
         else:
             screen.blit(big.render("waiting for video...", True, (200, 200, 200)), (180, 300))
 
@@ -416,6 +448,11 @@ def main():
                                     f" vel {hm.get('vx', 0):+.0f},{hm.get('vy', 0):+.0f}/s scale {hm['s']:.2f} pts {hm['n']} relock {hm.get('relocks', 0)}"
                                     f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}  rot {hm.get('ang', 0):+.0f}deg  trim r{vh.trim[0]:+.0f} p{vh.trim[1]:+.0f}",
                                     True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
+        if tvc is not None:
+            ok_ = tv_last is not None and tv_last[0]
+            screen.blit(font.render(f"TV {'seen %.2f' % tv_last[1] if ok_ else 'NOT SEEN'}  size x{tv_ratio:.2f}"
+                                    f"{'  (keep distance)' if tv_w0 else ''}", True, (60, 255, 120) if ok_ else (255, 90, 90)),
+                        (12, 120))
         if th is not None and f is not None:
             tl = th.last
             screen.blit(font.render(f"YELLOW {'seen' if tl['seen'] else 'not seen'}  x {tl['x']:+.0f} y {tl['y']:+.0f}"

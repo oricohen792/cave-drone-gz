@@ -2,3 +2,4 @@
 build/
 logs/
 real/ufo/flights/
+yolov8n.pt
