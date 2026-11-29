@@ -206,13 +206,14 @@ def main():
         # SEES a climb (stronger vertical gains, see VisionHold(kp_y, kv_y)).
         plan = [(t, "takeoff"), (h, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
     import json
-    trim_path = os.path.join(HERE, "trim.json")
+    cam = "down" if "--down" in sys.argv else "front"     # --down: the lens is tilted to the floor
+    # one trim file per camera: the down flights saved a pitch trim of -25 that the next front flight then used
+    trim_path = os.path.join(HERE, "trim.json" if cam == "front" else "trim_down.json")
     try:
         trim0 = tuple(json.load(open(trim_path))["trim"])
     except Exception:
         trim0 = (0.0, 0.0)
-    cam = "down" if "--down" in sys.argv else "front"     # --down: the lens is tilted to the floor
-    if cam == "down":
+    if cam == "down" and not os.path.exists(trim_path):
         trim0 = (0.0, -6.0)         # down camera: start leaning slightly BACK (away from the dresser ahead, Ori)
     ht_path = os.path.join(HERE, "handtest.json")
     yaw_sign = 0
