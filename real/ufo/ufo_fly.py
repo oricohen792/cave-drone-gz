@@ -247,7 +247,9 @@ def main():
     tv_last, tv_seen_t, tv_w0, tv_ratio = None, 0.0, None, 1.0
     if tvc is not None:
         # it lunges at the TV/dresser every flight: start leaning back hard, before any feedback
-        vh.trim[1] = min(vh.trim[1], -50.0)     # -30 was better but it still lunged (Ori: more back)
+        vh.trim[1] = min(vh.trim[1], -50.0)
+        if "--rollright" in sys.argv:          # it drifted a little left (Ori)
+            vh.trim[0] = max(vh.trim[0], float(sys.argv[sys.argv.index("--rollright") + 1]))     # -30 was better but it still lunged (Ori: more back)
         vh.trim_limit = 60
     fence_on = False
     thr_bias = 0
@@ -270,7 +272,10 @@ def main():
         # the fence (and the odometry it reads) starts 1 s after the hold, once the takeoff lurch is over: in
         # 20261129-192502 the lurch alone (170 px) tripped it
         up = float(sys.argv[sys.argv.index("--up") + 1]) if "--up" in sys.argv else 0.0   # Ori: higher
-        plan = [(t, "takeoff1"), (t + 3.0, "land"), (t + 3.3, "hold_xy"), (t + 4.3, "fence_on")]
+        # LAND 1 s right after the takeoff kept it low but it then sat down after ~1 s (Ori: "flew for a second, stayed
+        # on the sofa"); --landpulse S shortens it so it only stops the climb and keeps flying
+        lp = float(sys.argv[sys.argv.index("--landpulse") + 1]) if "--landpulse" in sys.argv else 1.0
+        plan = [(t, "takeoff1"), (t + 3.0, f"landp:{lp}"), (t + 3.3, "hold_xy"), (t + 4.3, "fence_on")]
         if up:
             plan += [(t + 4.3, "climb"), (t + 4.3 + up, "climb_off")]
         plan += [(e, "land"), (e + 1.0, "thr0"),
@@ -303,6 +308,7 @@ def main():
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "brake": thr_bias = -35   # starts 0.4 s after takeoff, when it is already in the air
             elif step == "brake_off": thr_bias = 0
+            elif step.startswith("landp:"): drone.press(LAND, float(step.split(":")[1]))
             elif step == "land" and ("--hop" in sys.argv or "--hophover" in sys.argv): drone.press(LAND, 1.0)
             elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
             elif step == "hold_xy":
