@@ -245,6 +245,7 @@ def main():
             writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
             logw.writerow([f"{time.time() - t_start:.2f}", mode, st["roll"], st["pitch"], st["thr"], st["yaw"], flag,
                            drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}"])
+            logf.flush()   # a black box must survive a crash of this program
         clock.tick(20)
 
     # quit: if the motors may be on, land and stop them first
