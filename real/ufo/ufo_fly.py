@@ -28,7 +28,7 @@ IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
 TAKEOFF, LAND, EMERG, CALIB = 0x01, 0x02, 0x04, 0x80
 AMOUNTS = {1: 35, 2: 70, 3: 120}
-TAKEOFF_S = 0.3   # 0.5 s still reached the ceiling (20261129-181727); 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
+TAKEOFF_S = 0.5   # 0.3 s + an instant brake did not lift at all (20261129-182015); 0.5 s lifts; 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -200,7 +200,7 @@ def main():
         u = t + 1.5 + TAKEOFF_S + auto     # takeoff = 1.5 s neutral sticks + takeoff flag, then hover
         h = t + 1.5 + TAKEOFF_S
         # stay low: the drone climbs by itself after a takeoff -> push throttle down for 1.5 s right after it
-        plan = [(t, "takeoff"), (h, "hold"), (h, "brake"), (h + 1.5, "brake_off"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
+        plan = [(t, "takeoff"), (h, "hold"), (h + 0.4, "brake"), (h + 1.6, "brake_off"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
     vh, hold_on, corr = VisionHold(), False, (0, 0, 0)
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
@@ -214,7 +214,7 @@ def main():
             if step == "calib": drone.press(CALIB, 2.0)
             elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
-            elif step == "brake": thr_bias = -45
+            elif step == "brake": thr_bias = -35   # starts 0.4 s after takeoff, when it is already in the air
             elif step == "brake_off": thr_bias = 0
             elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
             elif step == "thr0":
