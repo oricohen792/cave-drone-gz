@@ -11,6 +11,9 @@
 #   MAV_LISTEN=14555  PX4 also listens here: in QGC add a UDP link to <server-ip>:14555
 #                     (the way to connect from home to EC2: open UDP 14555 to your IP only)
 #   SPAWN="0,0,0.25"  spawn position x,y,z (m)
+#   DRONE=flow        (default) x500_flow WITHOUT GPS: PX4's EKF2 navigates on optical flow
+#                     (downward camera) + downward lidar + IMU/baro/mag, as in a real tunnel
+#   DRONE=gps         plain x500 with simulated GPS (the old, easy mode)
 #   BRIDGE=1          bridge /cave_aero/* to ROS 2 (std_msgs/Float64) for PlotJuggler
 #   GZ_VERBOSE=1..4   Gazebo log level
 #   LOG_DIR           default ./logs/<timestamp>
@@ -26,6 +29,7 @@ PX4_BUILD="$PX4_DIR/build/px4_sitl_default"
 SPAWN="${SPAWN:-0,0,0.25}"
 MAV_LISTEN="${MAV_LISTEN:-14555}"
 BRIDGE="${BRIDGE:-0}"
+DRONE="${DRONE:-flow}"       # flow = x500_flow without GPS (default) | gps = plain x500 with GPS
 LOG_DIR="${LOG_DIR:-$REPO_DIR/logs/$(date +%Y%m%d-%H%M%S)-$WORLD}"
 mkdir -p "$LOG_DIR"
 ln -sfn "$LOG_DIR" "$REPO_DIR/logs/latest"
@@ -77,13 +81,28 @@ echo "[2/4] MicroXRCEAgent udp4 :8888"
 MicroXRCEAgent udp4 -p 8888 > "$LOG_DIR/xrce.log" 2>&1 &
 PIDS+=($!)
 
-# ---- 3. PX4 SITL with the x500 airframe
-echo "[3/4] PX4 SITL gz_x500 at $SPAWN  (log: $LOG_DIR/px4.log)"
-(
-  cd "$PX4_BUILD/rootfs"
-  PX4_SYS_AUTOSTART=4001 PX4_SIM_MODEL=gz_x500 PX4_GZ_WORLD="$WORLD" PX4_GZ_MODEL_POSE="$SPAWN" \
-    exec "$PX4_BUILD/bin/px4" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
-) &
+# ---- 3. PX4 SITL
+# The drone is always named x500_0 (CaveAero, keyboard_fly, autopilot look for that name).
+if [ "$DRONE" = flow ]; then
+  # x500_flow: we spawn it ourselves under the name x500_0, then PX4 (airframe 4021: GPS off,
+  # EKF2 on optical flow + range finder) attaches to it.
+  IFS=, read -r SX SY SZ <<<"$SPAWN"
+  echo "[3/4] PX4 SITL x500_flow (no GPS) at $SPAWN  (log: $LOG_DIR/px4.log)"
+  gz service -s "/world/$WORLD/create" --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean \
+    --timeout 10000 --req "sdf_filename: \"$PX4_DIR/Tools/simulation/gz/models/x500_flow/model.sdf\", name: \"x500_0\", allow_renaming: false, pose: {position: {x: $SX, y: $SY, z: $SZ}}" >/dev/null
+  (
+    cd "$PX4_BUILD/rootfs"
+    PX4_SYS_AUTOSTART=4021 PX4_GZ_MODEL_NAME=x500_0 PX4_GZ_WORLD="$WORLD" \
+      exec "$PX4_BUILD/bin/px4" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
+  ) &
+else
+  echo "[3/4] PX4 SITL gz_x500 (GPS) at $SPAWN  (log: $LOG_DIR/px4.log)"
+  (
+    cd "$PX4_BUILD/rootfs"
+    PX4_SYS_AUTOSTART=4001 PX4_SIM_MODEL=gz_x500 PX4_GZ_WORLD="$WORLD" PX4_GZ_MODEL_POSE="$SPAWN" \
+      exec "$PX4_BUILD/bin/px4" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
+  ) &
+fi
 PIDS+=($!)
 echo "${PIDS[*]}" > "$REPO_DIR/logs/run.pids"
 
@@ -109,6 +128,17 @@ echo "      PX4 ready"
 "$PX4_BUILD/bin/px4-param" --instance 0 set FD_ESCS_EN 0 >/dev/null 2>&1 || true
 # MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
 # the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
+if [ "$DRONE" = flow ]; then
+  # EKF2 without GPS: optical flow for horizontal velocity, range finder for height above the
+  # floor (baro stays the height reference: the lidar also sees steps, not one flat ground)
+  for kv in "EKF2_GPS_CTRL 0" "EKF2_OF_CTRL 1" "EKF2_RNG_CTRL 1" "COM_ARM_WO_GPS 1"; do
+    "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
+  done
+fi
+echo "$DRONE" > "$LOG_DIR/drone"
+# RC loss does not stop an offboard (autopilot) flight: keyboard_fly streams MANUAL_CONTROL while
+# you fly by keyboard and stops when the autopilot takes over, which PX4 read as "RC lost" -> land.
+"$PX4_BUILD/bin/px4-param" --instance 0 set COM_RCL_EXCEPT 4 >/dev/null 2>&1 || true
 for kv in "MPC_POS_MODE 0" "MPC_VEL_MANUAL ${MAN_VEL:-1.5}" "MPC_Z_VEL_MAX_UP 1.0" "MPC_Z_VEL_MAX_DN 0.8" "MPC_MAN_Y_MAX 90" "MPC_ACC_HOR_MAX 4.0"; do
   "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
 done

@@ -40,6 +40,13 @@
 //     <enable_ground>true</enable_ground> <enable_ceiling>true</enable_ceiling>
 //     <enable_wall>true</enable_wall> <enable_turbulence>true</enable_turbulence>
 //     <seed>1</seed>  <topic_prefix>/cave_aero</topic_prefix>
+//     Range-sensor noise (only on the published distances; the physics uses the true ones):
+//     <range_noise_std>0.015</range_noise_std>   gaussian, m
+//     <range_noise_frac>0.01</range_noise_frac>  + this fraction of the distance (ToF / lidar spec)
+//     <range_dropout>0.02</range_dropout>        chance a reading has no return (published -1)
+//     <range_outlier>0.005</range_outlier>       chance of a spurious short reading
+//     <range_dust_dropout>0.3</range_dust_dropout>  extra dropout at full dust (brownout blinds it)
+//     The true distances are also published as <name>_true (for scoring / plots, not for pilots).
 //   </plugin>
 
 #include <gz/plugin/Register.hh>
@@ -57,6 +64,7 @@
 #include <gz/msgs/empty.pb.h>
 #include <gz/transport/Node.hh>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <atomic>
@@ -98,6 +106,12 @@ class CaveAero : public gzs::System,
     en_wall_ = getB("enable_wall", true);
     en_turb_ = getB("enable_turbulence", true);
     rng_.seed(sdf->Get<unsigned>("seed", 1u).first);
+    sensor_rng_.seed(sdf->Get<unsigned>("seed", 1u).first + 1000);
+    rn_std_ = getD("range_noise_std", 0.0);
+    rn_frac_ = getD("range_noise_frac", 0.0);
+    rn_drop_ = getD("range_dropout", 0.0);
+    rn_out_ = getD("range_outlier", 0.0);
+    rn_dust_ = getD("range_dust_dropout", 0.0);
 
     // every AeroParams field can be overridden from SDF by its name
     p_.rotor_radius = getD("rotor_radius", p_.rotor_radius);
@@ -112,6 +126,9 @@ class CaveAero : public gzs::System,
                           "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken",
                           "dist_front", "dist_left", "dist_back", "dist_right"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
+    for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "dist_front", "dist_left",
+                          "dist_back", "dist_right"})
+      pubs_[std::string(t) + "_true"] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t + "_true");
     node_.Subscribe(prefix + "/repair", &CaveAero::OnRepair, this);
 
     gzmsg << "[CaveAero] waiting for model '" << model_name_ << "' (R=" << p_.rotor_radius
@@ -213,14 +230,15 @@ class CaveAero : public gzs::System,
     // ---- publish (~50 Hz)
     if (info.simTime - last_pub_ >= std::chrono::milliseconds(20)) {
       last_pub_ = info.simTime;
-      Pub("floor_dist", floor_min);
-      Pub("ceil_dist", ceil_min);
-      Pub("wall_dist", wall_min);
+      // range sensors: noisy reading + the true value (_true)
+      PubRange("floor_dist", floor_min, dust);
+      PubRange("ceil_dist", ceil_min, dust);
+      PubRange("wall_dist", wall_min, dust);
       // per-direction body distances (what a 4-way range sensor would see): rays 0/2/4/6
-      Pub("dist_front", RayDist(ecm, base_, 0));
-      Pub("dist_left", RayDist(ecm, base_, 2));
-      Pub("dist_back", RayDist(ecm, base_, 4));
-      Pub("dist_right", RayDist(ecm, base_, 6));
+      PubRange("dist_front", RayDist(ecm, base_, 0), dust);
+      PubRange("dist_left", RayDist(ecm, base_, 2), dust);
+      PubRange("dist_back", RayDist(ecm, base_, 4), dust);
+      PubRange("dist_right", RayDist(ecm, base_, 6), dust);
       Pub("ground_ratio", ge_sum / rotor_count_);
       Pub("ceiling_ratio", ce_sum / rotor_count_);
       Pub("wall_force", wall_f_w.Length());
@@ -342,7 +360,24 @@ class CaveAero : public gzs::System,
     pubs_[t].Publish(m);
   }
 
+  // What a real ToF / lidar range sensor reports for true distance d (NaN = no return).
+  double RangeReading(double d, double dust) {
+    if (!std::isfinite(d)) return NAN;
+    if (uni_(sensor_rng_) < rn_drop_ + rn_dust_ * std::clamp(dust, 0.0, 1.0)) return NAN;
+    if (uni_(sensor_rng_) < rn_out_) return 0.05 + uni_(sensor_rng_) * std::max(0.0, d - 0.05);
+    const double r = d + gauss_(sensor_rng_) * (rn_std_ + rn_frac_ * d);
+    return std::max(0.02, r);
+  }
+
+  void PubRange(const std::string &t, double d, double dust) {
+    Pub(t, RangeReading(d, dust));
+    Pub(t + "_true", d);
+  }
+
   // config
+  double rn_std_ = 0, rn_frac_ = 0, rn_drop_ = 0, rn_out_ = 0, rn_dust_ = 0;
+  std::mt19937 sensor_rng_;
+  std::uniform_real_distribution<double> uni_{0.0, 1.0};
   std::string model_name_, base_link_name_;
   int rotor_count_ = 4;
   double kf_ = 8.54858e-06, slowdown_ = 10.0, ray_range_ = 4.0, mass_ = 0;

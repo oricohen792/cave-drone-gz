@@ -21,6 +21,8 @@
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
+    <!-- PX4's optical-flow system: turns the x500_flow downward camera into flow messages -->
+    <plugin filename="libOpticalFlowSystem.so" name="custom::OpticalFlowSystem"/>
     <!-- the drone's own near-surface aerodynamics (plugins/cave_aero) -->
     <plugin filename="CaveAero" name="cave_aero::CaveAero">
       <model_name>x500_0</model_name>
@@ -38,6 +40,12 @@
       <enable_wall>true</enable_wall>
       <enable_turbulence>true</enable_turbulence>
       <seed>1</seed>
+      <!-- range-sensor noise on the published distances (ToF / small lidar class) -->
+      <range_noise_std>0.015</range_noise_std>
+      <range_noise_frac>0.01</range_noise_frac>
+      <range_dropout>0.02</range_dropout>
+      <range_outlier>0.005</range_outlier>
+      <range_dust_dropout>0.3</range_dust_dropout>
     </plugin>
 
     <gravity>0 0 -9.8</gravity>

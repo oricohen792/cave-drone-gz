@@ -8,6 +8,9 @@ aerodynamic effect switched off (same sensors and prop-strike), as the A/B contr
 
     python3 worlds/gen_worlds.py      # rewrites worlds/*.sdf
 """
+import random
+import struct
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,7 +29,9 @@ SYSTEMS = """
     <plugin filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer"/>
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
-    </plugin>"""
+    </plugin>
+    <!-- PX4's optical-flow system: turns the x500_flow downward camera into flow messages -->
+    <plugin filename="libOpticalFlowSystem.so" name="custom::OpticalFlowSystem"/>"""
 
 def cave_aero(effects=True):
     """CaveAero plugin block. effects=False keeps the sensors (rays), prop-strike and topics
@@ -50,6 +55,12 @@ def cave_aero(effects=True):
       <enable_wall>{on}</enable_wall>
       <enable_turbulence>{on}</enable_turbulence>
       <seed>1</seed>
+      <!-- range-sensor noise on the published distances (ToF / small lidar class) -->
+      <range_noise_std>0.015</range_noise_std>
+      <range_noise_frac>0.01</range_noise_frac>
+      <range_dropout>0.02</range_dropout>
+      <range_outlier>0.005</range_outlier>
+      <range_dust_dropout>0.3</range_dust_dropout>
     </plugin>"""
 
 COMMON = """
@@ -152,7 +163,58 @@ def tunnel_box():
         parts.append(box(f"step_r_{i}", xs - 0.15, xs + 0.15, -1.3, -0.5, 0, 1.2))
     parts.append(box("end_back", -3.3, -3.0, -1.3, 1.3, 0, 2.5))
     parts.append(box("end_front", 30.0, 30.3, -1.3, 1.3, 0, 2.5))
+    parts.append(floor_tiles(-3, 31, -1, 1))
     return "".join(parts)
+
+
+def rock_texture(path, n=512, seed=7):
+    """Grey speckled 'rock' PNG (pure python): optical flow needs texture to track; a flat
+    colour gives it nothing, like a real flow sensor over a featureless floor."""
+    rnd = random.Random(seed)
+    img = [[0.5] * n for _ in range(n)]
+    for _ in range(1800):                            # blobs of different sizes and shades
+        cx, cy, r = rnd.randrange(n), rnd.randrange(n), rnd.choice([2, 3, 4, 6, 9, 14])
+        shade = rnd.choice([0.05, 0.2, 0.8, 0.95])     # dark or light rock, sharp-edged
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                if dx * dx + dy * dy <= r * r:
+                    row = img[(cy + dy) % n]                # wraps: the texture tiles seamlessly
+                    row[(cx + dx) % n] = shade
+    raw = b"".join(bytes([0]) + bytes(
+        max(0, min(255, int(v * 255 + rnd.uniform(-12, 12)))) for v in row) for row in img)
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    png = (bytes([137, 80, 78, 71, 13, 10, 26, 10]) + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 0, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(png)
+
+
+def floor_tiles(x0, x1, y0, y1, size=2.0):
+    """Visual-only textured floor (1 mm above the ground) in size x size tiles: one texture
+    per tile keeps ~4 mm per pixel, enough detail for the flow camera at 0.2..2 m."""
+    vis = []
+    x = x0
+    while x < x1 - 1e-6:
+        y = y0
+        while y < y1 - 1e-6:
+            vis.append(f"""
+        <visual name="t_{len(vis)}">
+          <pose>{x + size / 2:.3f} {y + size / 2:.3f} 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>{size} {size}</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>""")
+            y += size
+        x += size
+    return f"""
+    <model name="floor_texture">
+      <static>true</static>
+      <link name="link">{"".join(vis)}
+      </link>
+    </model>"""
 
 
 def fuel(name, model, x, y, z=0.0, yaw=0.0):
@@ -178,6 +240,7 @@ def subt_cave():
 
 
 def main():
+    rock_texture(HERE / "textures" / "rock.png")
     out = {
         "tunnel_box": world("tunnel_box", tunnel_box()),
         "subt_cave": world("subt_cave", subt_cave()),

@@ -21,6 +21,8 @@
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
+    <!-- PX4's optical-flow system: turns the x500_flow downward camera into flow messages -->
+    <plugin filename="libOpticalFlowSystem.so" name="custom::OpticalFlowSystem"/>
     <!-- the drone's own near-surface aerodynamics (plugins/cave_aero) -->
     <plugin filename="CaveAero" name="cave_aero::CaveAero">
       <model_name>x500_0</model_name>
@@ -38,6 +40,12 @@
       <enable_wall>true</enable_wall>
       <enable_turbulence>true</enable_turbulence>
       <seed>1</seed>
+      <!-- range-sensor noise on the published distances (ToF / small lidar class) -->
+      <range_noise_std>0.015</range_noise_std>
+      <range_noise_frac>0.01</range_noise_frac>
+      <range_dropout>0.02</range_dropout>
+      <range_outlier>0.005</range_outlier>
+      <range_dust_dropout>0.3</range_dust_dropout>
     </plugin>
 
     <gravity>0 0 -9.8</gravity>
@@ -214,6 +222,147 @@
       <link name="link">
         <collision name="c"><geometry><box><size>0.300 2.600 2.500</size></box></geometry></collision>
         <visual name="v"><geometry><box><size>0.300 2.600 2.500</size></box></geometry><material><diffuse>0.45 0.42 0.4 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="floor_texture">
+      <static>true</static>
+      <link name="link">
+        <visual name="t_0">
+          <pose>-2.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_1">
+          <pose>0.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_2">
+          <pose>2.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_3">
+          <pose>4.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_4">
+          <pose>6.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_5">
+          <pose>8.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_6">
+          <pose>10.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_7">
+          <pose>12.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_8">
+          <pose>14.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_9">
+          <pose>16.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_10">
+          <pose>18.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_11">
+          <pose>20.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_12">
+          <pose>22.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_13">
+          <pose>24.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_14">
+          <pose>26.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_15">
+          <pose>28.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="t_16">
+          <pose>30.000 0.000 0.001 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>2.0 2.0</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
       </link>
     </model>
   </world>
