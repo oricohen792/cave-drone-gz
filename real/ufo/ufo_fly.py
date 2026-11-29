@@ -207,6 +207,11 @@ def main():
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
+    if "--hop" in sys.argv:
+        # the very first flight (ufo_hop.py, 17:17) that went up ~1 s and came down low: 1.5 s neutral sticks,
+        # TAKEOFF 1 s, neutral 0.5 s, LAND 1 s, throttle 0 for 3 s, STOP
+        t = time.time() + 3
+        plan = [(t, "takeoff1"), (t + 1.5 + 1.0 + 0.5, "land"), (t + 4.0, "thr0"), (t + 7.0, "stop"), (t + 9.0, "quit")]
     if plan_cal:
         t = time.time() + 2
         plan = [(t, "calib"), (t + 4.0, "quit")]
@@ -216,6 +221,7 @@ def main():
             _, step = plan.pop(0)
             if step == "calib": drone.press(CALIB, 2.0)
             elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
+            elif step == "takeoff1": drone.press(TAKEOFF, 1.0)
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "brake": thr_bias = -35   # starts 0.4 s after takeoff, when it is already in the air
             elif step == "brake_off": thr_bias = 0
