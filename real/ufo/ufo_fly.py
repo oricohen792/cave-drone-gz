@@ -247,7 +247,8 @@ def main():
     tv_last, tv_seen_t, tv_w0, tv_ratio = None, 0.0, None, 1.0
     if tvc is not None:
         # it lunges at the TV/dresser every flight: start leaning back hard, before any feedback
-        vh.trim[1] = min(vh.trim[1], -50.0)
+        if "--selfhold" not in sys.argv:
+            vh.trim[1] = min(vh.trim[1], -50.0)
         if "--rollright" in sys.argv:          # it drifted a little left (Ori)
             vh.trim[0] = max(vh.trim[0], float(sys.argv[sys.argv.index("--rollright") + 1]))     # -30 was better but it still lunged (Ori: more back)
         vh.trim_limit = 60
@@ -309,6 +310,15 @@ def main():
             plan += [(t, f"arm:{i}"), (t + 2.0, "arm_off")]
             t += 4.0
         plan += [(t, "stop"), (t + 2.5, "quit")]
+    self_hold = "--selfhold" in sys.argv
+    if self_hold:
+        # Ori: flown by hand with its remote it is very stable: it holds itself with its belly camera (optical flow).
+        # Our corrections (trim -50, saturated sticks) fought that. So: takeoff like the remote (1 s), then NEUTRAL
+        # sticks only; the computer just watches the TV (land if it grows 15 %, shrinks to 75 % or is lost).
+        n = float(sys.argv[sys.argv.index("--selfhold") + 1])
+        t = time.time() + 3
+        plan = [(t, "takeoff1"), (t + 3.2, "watch_on"), (t + 3.2 + n, "land"), (t + 4.2 + n, "thr0"),
+                (t + 6.7 + n, "stop"), (t + 9.0 + n, "quit")]
     HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
                 ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
     ht_prompt, ht_res = "", {}
@@ -359,6 +369,8 @@ def main():
                 hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "hold_off": hold_on = False
             elif step == "fence_on": vh.odo[:] = 0; fence_on = True
+            elif step == "watch_on":       # self-hold: no corrections; only the TV watch
+                hold_on, fence_on, hold_xy_only = True, True, True
             elif step == "climb": thr_bias = 30
             elif step == "climb_off": thr_bias = 0; tv_w0 = None     # new height: keep the TV size from here
             elif step.startswith("ht_ready"):
@@ -444,13 +456,13 @@ def main():
         # the camera looks out of the drone's BACK: every "pitch back" in camera terms flew it forward into the
         # dresser (Ori: "reverse it with the motors"). The hold works in camera terms; flip roll and pitch for the
         # drone (front camera only; the tilted-down camera has the same mount -> flip too).
-        dc = corr if hold_on else (0, 0, 0)        # what goes to the sticks this loop (corr itself is not changed)
+        dc = corr if (hold_on and not self_hold) else (0, 0, 0)   # self-hold: the drone steers itself
         if tvc is not None and hold_on and tv_w0:
             # Ori: "it starts fairly straight, then picks up speed toward the dresser -> make it go back". As soon as
             # the TV grows (or the picture zooms in), pull back HARD, well past the hold's normal limit.
             approaching = tv_ratio > 1.04 or vh.last.get("vs", 0) > 0.08
-            back = -int(min(100, max(0.0, (tv_ratio - 1.0) * 500)))
-            if approaching:
+            back = 0 if self_hold else -int(min(100, max(0.0, (tv_ratio - 1.0) * 500)))
+            if approaching and not self_hold:
                 back = min(back, -70)
             dc = (dc[0], max(-120, min(dc[1], 0) + back) if back else dc[1], dc[2])
             lost = time.time() - tv_seen_t > 2.0
