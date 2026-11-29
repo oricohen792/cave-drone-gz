@@ -311,6 +311,9 @@ def main():
             t += 4.0
         plan += [(t, "stop"), (t + 2.5, "quit")]
     self_hold = "--selfhold" in sys.argv
+    # the remote keeps its own trims; over WiFi there are none. In self-hold it turned right right after takeoff
+    # (20261129-203455): --yawtrim N adds a fixed yaw offset (negative = turn left)
+    yaw_trim = int(sys.argv[sys.argv.index("--yawtrim") + 1]) if "--yawtrim" in sys.argv else 0
     if self_hold:
         # Ori: flown by hand with its remote it is very stable: it holds itself with its belly camera (optical flow).
         # Our corrections (trim -50, saturated sticks) fought that. So: takeoff like the remote (1 s), then NEUTRAL
@@ -501,7 +504,8 @@ def main():
                 drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + dc[0], pitch=ax(pygame.K_w, pygame.K_s) + dc[1],
                                     thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + thr_bias
                                     + (0 if hold_xy_only else dc[2]),
-                                    yaw=ax(pygame.K_RIGHT, pygame.K_LEFT) + (vh.yaw_corr if hold_on else 0))
+                                    yaw=ax(pygame.K_RIGHT, pygame.K_LEFT) + (vh.yaw_corr if hold_on else 0)
+                                    + (yaw_trim if drone.active else 0))
             if arm_stick is not None and drone.flag != EMERG:
                 drone.sticks.update(arm_stick)
             st, active = dict(drone.sticks), drone.active
