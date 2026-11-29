@@ -206,6 +206,7 @@ def main():
     vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35), False, (0, 0, 0)
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
+    pulses, last_pulse = 0, 0.0
     if plan_cal:
         t = time.time() + 2
         plan = [(t, "calib"), (t + 4.0, "quit")]
@@ -259,6 +260,14 @@ def main():
             last_frame, last_frame_t = video.frame, now_t
         elif not hold_on:
             corr = (0, 0, 0)
+        # break the drone's built-in takeoff climb (it ignores the throttle stick, 20261129-182238): when the camera
+        # SEES the climb, send a short LAND pulse, at most 2, 0.6 s apart; then the hold keeps it there
+        hm0 = vh.last
+        if (hold_on and auto and pulses < 2 and hm0.get("ok") and time.time() - last_pulse > 0.6
+                and (hm0.get("vy", 0) > 200 or hm0.get("ty", 0) > 25)):
+            drone.press(LAND, 0.25)
+            pulses, last_pulse = pulses + 1, time.time()
+            print(f"climb break pulse {pulses}: vy {hm0.get('vy', 0):.0f} px/s ty {hm0.get('ty', 0):.0f} px")
         ax = lambda pos, neg: 128 + (a if keys[pos] else 0) - (a if keys[neg] else 0)
         with drone.lock:
             if drone.flag != EMERG:
