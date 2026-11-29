@@ -232,9 +232,10 @@ def main():
     last_frame, last_frame_t = None, time.time()
     th = TargetHold() if "--yellow" in sys.argv else None
     tv_frame = None
-    # the camera looks out of the drone's BACK: every "pitch back" in camera terms flew it forward into the dresser
-    # (Ori: "reverse it with the motors"). The hold works in camera terms; roll and pitch are flipped for the drone.
-    CAM_ON_BACK = "--cam-front" not in sys.argv
+    # Ori asked to try the motors reversed (maybe the camera looks out of the back): roll/pitch flipped for the drone.
+    # TESTED 20261129-194048: flipped, the TV grew x1.51 in 1 s (it flew at the TV even faster) -> the camera IS on
+    # the front and the original signs were right; the drone just leans forward strongly. Flip only with --cam-back.
+    CAM_ON_BACK = "--cam-back" in sys.argv
     dc = (0, 0, 0)     # stay over the yellow mark (down camera)
     tcorr = None
     # --tv: YOLO looks for the TV. No TV in the picture -> no takeoff. In the hover: the TV must not grow (= we got
