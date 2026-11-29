@@ -39,6 +39,7 @@ class VisionHold:
         self.vel = np.zeros(3)                  # px/s, px/s, scale/s (smoothed)
         self.relocks = 0
         self.yaw_rate, self.yaw_corr = 0.0, 0
+        self.odo = np.zeros(2)
         self.last = dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=0, vx=0.0, vy=0.0, vs=0.0, relocks=0)
 
     def _feat(self, frame):
@@ -69,6 +70,7 @@ class VisionHold:
         f = self._feat(frame)
         self.ref = self.prev = f
         self.vel[:] = 0
+        self.odo = np.zeros(2)
         self.relocks = 0
         return f is not None
 
@@ -83,6 +85,7 @@ class VisionHold:
         if v is not None and dt > 0:
             raw = np.array([v[0] / dt, v[1] / dt, (v[2] - 1.0) / dt])
             self.yaw_rate = v[4] / dt
+            self.odo += np.array([v[0], v[1]])     # chained shifts = how far the picture moved since the lock
             self.vel = 0.5 * self.vel + 0.5 * raw
         else:
             self.vel *= 0.5
@@ -99,13 +102,19 @@ class VisionHold:
         clamp = lambda x: int(max(-self.limit, min(self.limit, x)))
         yaw = 0
         if self.camera == "down":
+            # position = chained frame-to-frame shifts (odometry), not the match to the lock frame: over the shaggy
+            # rug the lock frame was lost every few frames (20261129-192139, 78 re-locks in 6 s), which reset the
+            # position to 0 and left only damping -> it drifted off the rug
+            ex, ey = dz(float(self.odo[0])), dz(float(self.odo[1]))
+            tx, ty = float(self.odo[0]), float(self.odo[1])
             # picture moves right = drone slid left -> roll right; picture moves down = drone moved ahead -> pitch
             # back; floor shrinks (s < 1) = climbing -> throttle down; picture rotates = yaw (gain 0 until tested)
             if dt > 0:
                 self.trim += self.ki * np.array([vx, -vy]) * dt
                 self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
-            roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
-            pitch = clamp(-(self.kp * ey + self.kv * vy) + self.trim[1])
+            kp = 0.35   # odometry keeps growing while it drifts: a softer pull than the lock-frame position
+            roll = clamp(kp * ex + self.kv * vx + self.trim[0])
+            pitch = clamp(-(kp * ey + self.kv * vy) + self.trim[1])
             thr = int(max(-self.thr_limit, min(self.limit, self.k_alt * es + self.kv_alt * vs)))
             yaw = clamp(self.yaw_sign * self.k_yaw * ang)   # yaw_sign from the hand test (handtest.json)
         else:
