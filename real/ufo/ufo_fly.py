@@ -238,6 +238,14 @@ def main():
         #   right into the cabinet in 20261129-183608 without it)
         plan = [(t, "takeoff1"), (t + 1.5 + 1.0 + 0.5, "land"), (t + 3.3, "hold_xy"), (t + 4.0, "thr0"),
                 (t + 7.0, "hold_off"), (t + 7.0, "stop"), (t + 9.0, "quit")]
+    if "--hophover" in sys.argv:
+        # like --hop (takeoff 1 s + LAND 1 s keeps it low), but then HOVER N s with the hold on all axes instead of
+        # cutting the throttle: stay over the spot where the hold locked (the centre of the rug)
+        n = float(sys.argv[sys.argv.index("--hophover") + 1])
+        t = time.time() + 3
+        e = t + 4.0 + n
+        plan = [(t, "takeoff1"), (t + 3.0, "land"), (t + 3.3, "hold_xy"), (e, "land"), (e + 1.0, "thr0"),
+                (e + 1.0, "hold_off"), (e + 3.5, "stop"), (e + 6.0, "quit")]
     HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
                 ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
     ht_prompt, ht_res = "", {}
@@ -261,7 +269,7 @@ def main():
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "brake": thr_bias = -35   # starts 0.4 s after takeoff, when it is already in the air
             elif step == "brake_off": thr_bias = 0
-            elif step == "land" and "--hop" in sys.argv: drone.press(LAND, 1.0)
+            elif step == "land" and ("--hop" in sys.argv or "--hophover" in sys.argv): drone.press(LAND, 1.0)
             elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
             elif step == "hold_xy":
                 hold_xy_only = cam != "down"     # down camera: height from the floor's size, so throttle too
