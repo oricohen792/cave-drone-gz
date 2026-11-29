@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
+from vision_hold import VisionHold
 
 IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
@@ -164,7 +165,8 @@ def main():
         writer = cv2.VideoWriter(os.path.join(rec_dir, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (W, 640))
         logf = open(os.path.join(rec_dir, "log.csv"), "w", newline="", encoding="utf-8")
         logw = csv.writer(logf)
-        logw.writerow(["t", "mode", "roll", "pitch", "throttle", "yaw", "flag", "packet", "reply_age_s", "ping_ms", "video_fps"])
+        logw.writerow(["t", "mode", "roll", "pitch", "throttle", "yaw", "flag", "packet", "reply_age_s", "ping_ms", "video_fps",
+                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "corr_roll", "corr_pitch", "corr_thr"])
 
     def stop_rec():
         nonlocal writer, logf
@@ -180,13 +182,15 @@ def main():
     if auto:
         t = time.time() + 3
         u = t + 1.5 + 1.0 + auto          # takeoff = 1.5 s neutral sticks + 1 s takeoff flag, then hover
-        plan = [(t, "takeoff"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
+        plan = [(t, "takeoff"), (t + 3.5, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
+    vh, hold_on, corr = VisionHold(), False, (0, 0, 0)
     clock, running = pygame.time.Clock(), True
     while running:
         while plan and time.time() >= plan[0][0]:
             _, step = plan.pop(0)
             if step == "takeoff": drone.press(TAKEOFF, 1.0)
-            elif step == "land": drone.press(LAND, 1.0)
+            elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
+            elif step == "land": hold_on = False; drone.press(LAND, 1.0)
             elif step == "thr0":
                 with drone.lock: drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
             elif step == "stop": drone.emergency()
@@ -199,6 +203,7 @@ def main():
                 k = e.key
                 if k in (pygame.K_SPACE, pygame.K_l, pygame.K_ESCAPE):
                     plan.clear()            # the pilot takes over from the script
+                    hold_on = False
                 if k == pygame.K_SPACE:
                     drone.emergency()
                 elif k == pygame.K_t:
@@ -211,16 +216,19 @@ def main():
                     amount = int(pygame.key.name(k))
                 elif k == pygame.K_r:
                     rot = (rot + 1) % 4
+                elif k == pygame.K_h:      # vision hold: keep the picture where it is now
+                    hold_on = (not hold_on) and video.frame is not None and vh.set_ref(video.frame)
                 elif k == pygame.K_v:
                     stop_rec() if writer else start_rec()
 
         keys = pygame.key.get_pressed()
         a = AMOUNTS[amount]
+        corr = vh.correction(video.frame)[0] if hold_on and video.frame is not None else (0, 0, 0)
         ax = lambda pos, neg: 128 + (a if keys[pos] else 0) - (a if keys[neg] else 0)
         with drone.lock:
             if drone.flag != EMERG:
-                drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a), pitch=ax(pygame.K_w, pygame.K_s),
-                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN),
+                drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + corr[0], pitch=ax(pygame.K_w, pygame.K_s) + corr[1],
+                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + corr[2],
                                     yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
             st, active = dict(drone.sticks), drone.active
             flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
@@ -247,6 +255,11 @@ def main():
         screen.blit(big.render(mode, True, col), (12, 8))
         screen.blit(font.render(f"link {'OK' if link_ok else 'LOST'}  ping {drone.ping_ms} ms  video {video.fps:4.1f} fps"
                                 f"{'  REC' if writer else ''}", True, (90, 230, 120) if link_ok else (255, 80, 80)), (12, 48))
+        hm = vh.last
+        if hold_on:
+            screen.blit(font.render(f"VISION HOLD {'OK' if hm['ok'] else 'LOST'}  shift x {hm['tx']:+.0f} y {hm['ty']:+.0f} px"
+                                    f"  scale {hm['s']:.2f}  pts {hm['n']}  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}",
+                                    True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
         y0 = 650
         bars = [("roll", st["roll"]), ("pitch", st["pitch"]), ("throttle", st["thr"]), ("yaw", st["yaw"])]
         for i, (n, v) in enumerate(bars):
@@ -257,7 +270,7 @@ def main():
             screen.blit(font.render(f"{n} {v}", True, (220, 220, 220)), (x, y0 + 18))
         help_ = ["T takeoff   L land   SPACE = STOP (motors off)   ESC land+quit",
                  "W/S fwd/back  A/D left/right  arrows: climb/descend, turn",
-                 f"1/2/3 stick amount (now {amount}: {AMOUNTS[amount]})   R rotate   V record on/off",
+                 f"1/2/3 amount ({AMOUNTS[amount]})  H vision hold {'ON' if hold_on else 'off'}  R rotate  V rec",
                  f"sent: {drone.sent.hex(' ')}   reply: {drone.reply}"]
         for i, line in enumerate(help_):
             screen.blit(font.render(line, True, (200, 200, 200)), (12, 700 + i * 26))
@@ -268,7 +281,8 @@ def main():
             frame = pygame.surfarray.array3d(screen).swapaxes(0, 1)[:640]
             writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
             logw.writerow([f"{time.time() - t_start:.2f}", mode, st["roll"], st["pitch"], st["thr"], st["yaw"], flag,
-                           drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}"])
+                           drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}", int(hold_on),
+                           f"{hm['tx']:.1f}", f"{hm['ty']:.1f}", f"{hm['s']:.3f}", hm["n"], *corr])
             logf.flush()   # a black box must survive a crash of this program
         clock.tick(20)
 
