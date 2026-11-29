@@ -45,6 +45,11 @@ video{display:block;width:100%;height:auto;background:#000;aspect-ratio:1152/700
 .what{padding:12px 20px 16px;color:var(--muted);font-size:15.5px;margin:0}
 .what b{color:var(--ink)}
 footer{margin-top:22px;color:var(--muted);font-size:14px}
+.speed{display:flex;align-items:center;gap:6px;margin-top:14px;color:#c8d3ee;font-size:15px}
+.speed button{font:inherit;font-weight:700;font-size:15px;min-width:52px;padding:5px 12px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.06);color:#fff;cursor:pointer}
+.speed button.on{background:#e2b24c;border-color:#e2b24c;color:#14234a}
+.speed button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 </style>
 </head>
 <body>
@@ -53,6 +58,10 @@ footer{margin-top:22px;color:var(--muted);font-size:14px}
     <h1><span class="g">רחפן למנהרות</span> · סרטוני הטייס האוטומטי</h1>
     <p class="lede">סימולציה של PX4 ו־Gazebo, בלי GPS: הרחפן מנווט לפי מצלמה כלפי מטה, לייזר כלפי מטה ו־8 חיישני מרחק, וכולם עם רעש. החדש למעלה.</p>
     <a class="back" href="./">→ לתפריט הרחפנים</a>
+    <div class="speed" role="group" aria-label="מהירות ניגון">
+      <span>מהירות:</span>
+      <button data-rate="1">×1</button><button data-rate="2" class="on">×2</button><button data-rate="3">×3</button>
+    </div>
   </div>
 </header>
 <div class="wrap">
@@ -106,6 +115,26 @@ footer{margin-top:22px;color:var(--muted);font-size:14px}
 <footer>הקוד בריפו הפרטי cave-drone-gz.</footer>
 </div>
 <script>
+// playback speed ×1 / ×2 / ×3 for every video on the page (also the ones opened later); remembered
+var rate = 2;
+try { rate = +localStorage.getItem('cave-rate') || 2; } catch (e) {}
+function applyRate() {
+  document.querySelectorAll('video').forEach(function (v) { v.defaultPlaybackRate = rate; v.playbackRate = rate; });
+  document.querySelectorAll('.speed button').forEach(function (b) { b.classList.toggle('on', +b.dataset.rate === rate); });
+}
+document.querySelectorAll('.speed button').forEach(function (b) {
+  b.addEventListener('click', function () {
+    rate = +b.dataset.rate;
+    try { localStorage.setItem('cave-rate', rate); } catch (e) {}
+    applyRate();
+  });
+});
+// a video keeps its rate when it (re)starts or loads
+['play', 'loadedmetadata'].forEach(function (ev) {
+  document.addEventListener(ev, function (e) { if (e.target.tagName === 'VIDEO') e.target.playbackRate = rate; }, true);
+});
+applyRate();
+
 // every recording on the server (videos/list.json, written at deploy): a row per video, click to play
 fetch('videos/list.json', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (items) {
   var ul = document.getElementById('all-list');
