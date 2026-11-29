@@ -28,6 +28,8 @@ What it does, in order of priority:
                  drift away from it before it is alongside
   9. finish    : a wall ahead (front and both front diagonals short) for 1 s, after flying
                  most of the way -> land
+  0. keep-off  : above everything: a wall closer than 0.55 m pushes it away, by the range sensors
+                 only (dust fools the flow camera, so PX4's own velocity can be wrong)
 """
 import math
 import time
@@ -60,7 +62,7 @@ class Filtered:
         return s[len(s) // 2]
 
 
-KEYS = ["dist_front", "dist_left", "dist_right", "dist_front_left", "dist_back_left",
+KEYS = ["dist_front", "dist_back", "dist_left", "dist_right", "dist_front_left", "dist_back_left",
         "dist_back_right", "dist_front_right", "floor_dist", "ceil_dist"]
 
 
@@ -88,6 +90,7 @@ class Rob1:
         self.slide_target = float("nan")
         self.pass_from, self.pass_len = 0.0, float("nan")
         self.t_turn = 0.0
+        self.t_asym = None
 
     @staticmethod
     def _psi(front, back):
@@ -176,7 +179,7 @@ class Rob1:
             self.t_close = (self.t_close or now) if close else None
             if (self.peek is None and not self.turn_dir and self.avoid_until <= now and close
                     and now - self.t_close > 0.4 and not self.peeked):
-                self.peek = {"step": 0, "t_step": now, "df0": df, "best": {1: 0.0, -1: 0.0},
+                self.peek = {"step": 0, "t_step": now, "df0": df, "best": {1: 0.0, -1: 0.0}, "db0": r["dist_back"],
                              "a": 0.0, "yaw0": yaw_m, "clear_at": {1: None, -1: None}}
             if self.peek is not None:
                 pk = self.peek
@@ -202,7 +205,15 @@ class Rob1:
                 self.yaw_rate = 0.6 * d_
                 if not (pk["yaw0"] == pk["yaw0"] and yaw_m == yaw_m):
                     pk["a"] += 0.6 * dt * d_
+                # hold position by the REAR range (corrected for the turned nose): PX4's own velocity
+                # is fooled by dust under the flow camera, and "stand still" drifted 1 m into the
+                # pillar during a peek
                 vx, vy = 0.0, 0.0
+                db = r["dist_back"]
+                if ok(pk["db0"]) and ok(db):
+                    vx = clip(1.2 * (pk["db0"] - db * math.cos(pk["a"])), -0.3, 0.3)
+                if ok(df) and df < 0.9:
+                    vx = min(vx, -0.1)                 # never closer than 0.9 m to it
                 self.mode = "peek " + ("right" if d_ > 0 else "left")
                 if abs(tgt - pk["a"]) < 0.05 or now - pk["t_step"] > 4.0:
                     pk["step"] += 1
@@ -302,9 +313,16 @@ class Rob1:
                             or (self.turn_done > 0.3 and agree and abs(self.psi) < 0.08 and dfe > 2.0))
                 if straight or self.turn_done > 1.9:
                     self.turn_dir, self.turn_done = 0, 0.0
-            elif dfe < 2.5 and abs(dfl - dfr) > 0.6 and not wall_ahead:
-                self.turn_dir, self.turn_done = (-1 if dfl > dfr else 1), 0.0      # + = right
-                self.t_turn = now
+            elif dfe < 2.5 and abs(dfl - dfr) > 0.6 and not wall_ahead and self.peek is None:
+                # only when it holds for 0.5 s: one noisy diagonal reading near the pillar once
+                # started a "turn" and the drone swung around the pillar, touching it
+                self.t_asym = self.t_asym or now
+                if now - self.t_asym > 0.5:
+                    self.turn_dir, self.turn_done = (-1 if dfl > dfr else 1), 0.0      # + = right
+                    self.t_turn = now
+                    self.t_asym = None
+            else:
+                self.t_asym = None
             if self.turn_dir:
                 self.mode = "turn " + ("right" if self.turn_dir > 0 else "left")
                 # first go on to ~1 m from the wall ahead (about the middle of the new corridor)
@@ -342,6 +360,19 @@ class Rob1:
                     self.phase = "land"
             else:
                 self.t_wall_ahead = None
+        # (0) keep-off reflex, in every mode: a wall closer than 0.55 m (centre -> wall; the props
+        # reach 0.31 m to a side) pushes the drone away, by the RANGE sensors only. Dust under the
+        # drone fools the optical-flow camera, so PX4's velocity is wrong and a "stop" still drifts:
+        # in the pillar test the drone drifted into the wall after it had "stopped" sliding.
+        if self.phase != "land":
+            for d_, sgn in ((dl, 1.0), (dr, -1.0)):          # wall on the left -> push right (+vy)
+                if ok(d_) and d_ < 0.55:
+                    vy += sgn * clip(2.5 * (0.55 - d_), 0.0, 0.5)
+            for d_, sgn in ((r["dist_front_left"], 1.0), (r["dist_front_right"], -1.0)):
+                if ok(d_) and d_ < 0.6:                      # something close on a front diagonal
+                    vy += sgn * clip(1.5 * (0.6 - d_), 0.0, 0.3)
+                    vx = min(vx, 0.1)
+            vy = clip(vy, -0.5, 0.5)
         if self.phase == "land":
             vx, vy, vz, self.yaw_rate = 0.0, 0.0, 0.0, 0.0
         self.t_last = now

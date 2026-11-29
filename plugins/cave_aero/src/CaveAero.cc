@@ -142,7 +142,7 @@ class CaveAero : public gzs::System,
     const std::string prefix = getS("topic_prefix", "/cave_aero");
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
                           "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken",
-                          "wake", "flow_dust_drift",
+                          "wake", "flow_dust_drift", "wall_fx", "wall_fy", "turb_fx", "turb_fy", "prop_gap",
                           "dist_front", "dist_left", "dist_back", "dist_right",
                           "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
@@ -184,7 +184,8 @@ class CaveAero : public gzs::System,
 
       // prop strike: the prop's own collision touched something that is not this drone
       if (en_strike_ && !broken_[i]) {
-        const std::string hit = PropContact(ecm, rotor_collisions_[i]);
+        std::string hit = PropContact(ecm, rotor_collisions_[i]);
+        if (hit.empty() && PropGap(ecm, i) < 0.0) hit = "something inside the prop disk";
         if (!hit.empty()) {
           broken_[i] = true;
           gzwarn << "[CaveAero] PROP STRIKE on rotor " << i << " (touched '" << hit
@@ -209,6 +210,10 @@ class CaveAero : public gzs::System,
       const double extra = T * (ge * ce - 1.0);
       if (extra > 0) gzs::Link(rotor_links_[i]).AddWorldForce(ecm, up_b * extra);
     }
+
+    // gap between the prop tips and the nearest obstacle (min over rotors), NaN if > 15 cm
+    double prop_gap = NAN;
+    for (int i = 0; i < rotor_count_; ++i) prop_gap = NanMin(prop_gap, PropGap(ecm, i));
 
     // ---- wall suction from 8 horizontal body rays
     Vector3d wall_f_w = Vector3d::Zero;
@@ -275,6 +280,9 @@ class CaveAero : public gzs::System,
       Pub("ground_ratio", ge_sum / rotor_count_);
       Pub("ceiling_ratio", ce_sum / rotor_count_);
       Pub("wall_force", wall_f_w.Length());
+      Pub("prop_gap", prop_gap);       // prop tip -> nearest obstacle (m), -1 = more than 15 cm
+      Pub("wall_fx", wall_f_w.X());  Pub("wall_fy", wall_f_w.Y());     // world frame (N)
+      Pub("turb_fx", turb_f.X());    Pub("turb_fy", turb_f.Y());
       Pub("turb_force", turb_f.Length());
       Pub("confinement", conf);
       Pub("dust", dust);
@@ -318,6 +326,15 @@ class CaveAero : public gzs::System,
       // start just outside the prop / motor so the ray does not hit the drone itself
       r.rays.push_back({Vector3d(0, 0, -rotor_ray_offset_), Vector3d(0, 0, -ray_range_)});
       r.rays.push_back({Vector3d(0, 0, rotor_ray_offset_), Vector3d(0, 0, ray_range_)});
+      // the prop DISK: 8 short rays from the hub out to the tip, 2 cm above the prop plane. The
+      // prop's collision is a thin bar that turns 10x slower than the real prop (slowdown), so it
+      // can slip past a pillar a real spinning prop would hit; a hit on any of these = strike.
+      for (int k = 0; k < 8; ++k) {
+        const double a = k * M_PI / 4;
+        const Vector3d dir(std::cos(a), std::sin(a), 0);
+        // out to 15 cm past the tip, so the gap tip -> obstacle can be measured too
+        r.rays.push_back({dir * 0.02 + Vector3d(0, 0, 0.02), dir * (p_.rotor_radius + 0.15) + Vector3d(0, 0, 0.02)});
+      }
       ecm.CreateComponent(l, comps::RaycastData(r));
 
       // prop strike detection: ask Physics to report contacts of the prop's collision
@@ -413,6 +430,17 @@ class CaveAero : public gzs::System,
       gzs::Model(dust_models_[i]).SetWorldPoseCmd(ecm, pose);
     }
     return shown ? std::hypot(dust_v_[0], dust_v_[1]) : 0.0;
+  }
+
+  // Gap (m) between rotor i's prop tip and the nearest thing in its plane (disk rays 2..9):
+  // < 0 = inside the disk (a strike), NaN = nothing within 15 cm past the tip.
+  double PropGap(const gzs::EntityComponentManager &ecm, int i) const {
+    double g = NAN;
+    for (size_t k = 2; k < 10; ++k) {
+      const double d = RayDist(ecm, rotor_links_[i], k);
+      if (std::isfinite(d)) g = NanMin(g, d - p_.rotor_radius);
+    }
+    return g;
   }
 
   // Distance (m) along ray `idx` of `entity`, NaN when nothing is hit in range.

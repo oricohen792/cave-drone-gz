@@ -130,8 +130,15 @@ footer{margin-top:22px;color:var(--muted);font-size:14px}
   <section class="logic" id="panel">
     <h2>מה רואים בסרטון</h2>
     <ol>
-      <li><b>מבט מלמעלה:</b> המפה עוקבת אחרי הרחפן. הריבועים הכחולים השקופים הם האוויר שהרחפן ערבל בדרך (השובל). ככל שהם בהירים יותר, האוויר סוער יותר. הם דועכים לאט, בערך תוך 20 שניות.</li>
-      <li><b>מבט מהצד:</b> הגובה לאורך הדרך. הענן מתחת לרחפן הוא האבק.</li>
+      <li><b>מבט מלמעלה:</b> המפה עוקבת אחרי הרחפן.
+        <ul>
+          <li><b>נקודות בצבע חול:</b> האבק שהרוח מעלה ומפזרת החוצה.</li>
+          <li><b>ריבועים כחולים:</b> האוויר שהרחפן ערבל בדרך (השובל), דועך לאט, בערך תוך 20 שניות.</li>
+          <li><b>חץ סגול:</b> הכוח מהמערבולות.</li>
+          <li><b>חץ כתום:</b> המשיכה לקיר. אורך החץ: חצי מטר לכל ניוטון.</li>
+        </ul></li>
+      <li><b>מבט מהצד:</b> קווים כחולים זזים הם הרוח מהמדחפים (downwash). היא יורדת לרצפה ומתפזרת לאורכה, ואיתה האבק.</li>
+      <li><b>השיפוט:</b> "closest prop gap" הוא המרחק מקצה המדחף הקרוב ביותר למכשול, נמדד מכל מדחף. פחות מ־2 ס״מ נחשב נגיעה, ומבחן עם נגיעה לא עובר. מדחף שנכנס למכשול נשבר והרחפן נופל.</li>
       <li><b>פאנל AIR &amp; PHYSICS</b> מימין, בזמן אמת:
         <ul>
           <li><b>dust:</b> כמה אבק באוויר: מה שהרוח מעלה עכשיו, ועוד אבק שעדיין מרחף בשובל. מעל 15% חלקיקי אבק מרחפים מתחת לרחפן, ומצלמת ה־Flow רואה אותם.</li>
@@ -195,12 +202,13 @@ fetch('tests/results.json', {cache: 'no-store'}).then(function (r) { return r.js
     var hd = el('div'); hd.appendChild(el('h2', null, t.title)); hd.appendChild(el('p', null, t.desc));
     var ch = el('div', 'chips');
     if (t.error) ch.appendChild(el('span', 'chip bad', 'הסימולציה לא עלתה'));
-    else if (t.finished) ch.appendChild(el('span', 'chip ok', 'עבר'));
+    else if (t.finished) ch.appendChild(el('span', 'chip ok', 'עבר בלי לגעת'));
     else if (t.crashed) ch.appendChild(el('span', 'chip bad', 'התרסק'));
+    else if (t.reached_end) ch.appendChild(el('span', 'chip bad', 'הגיע לסוף, אבל נגע'));
     else ch.appendChild(el('span', 'chip mid', 'לא סיים'));
     if (t.time_s != null) ch.appendChild(el('span', 'chip', t.time_s + ' שניות'));
     if (t.progress_m != null) ch.appendChild(el('span', 'chip', 'הגיע ל־' + t.progress_m + ' מתוך ' + t.length_m + ' מ׳'));
-    if (t.closest_wall_m != null) ch.appendChild(el('span', 'chip', 'הכי קרוב לקיר: ' + Math.round(t.closest_wall_m * 100) + ' ס״מ'));
+    if (t.closest_prop_gap_m != null) ch.appendChild(el('span', 'chip', 'הכי קרוב: קצה מדחף ' + Math.round(t.closest_prop_gap_m * 100) + ' ס״מ ממכשול'));
     if (t.touches) ch.appendChild(el('span', 'chip', t.touches + ' נגיעות'));
     hd.appendChild(ch); h.appendChild(hd); c.appendChild(h);
     if (t.video) { var v = el('video'); v.controls = true; v.preload = 'metadata'; v.src = 'tests/' + t.video; c.appendChild(v); }

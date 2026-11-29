@@ -52,7 +52,7 @@ AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
         "wall_force", "turb_force", "dust", "thrust", "props_broken",
         "dist_front", "dist_left", "dist_right", "dist_back",
         "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true", "ceil_dist_true",
-        "wake", "flow_dust_drift", "confinement"]
+        "wake", "flow_dust_drift", "confinement", "wall_fx", "wall_fy", "turb_fx", "turb_fy", "prop_gap"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 
@@ -284,13 +284,18 @@ class Score:
             self.crashed = True      # prop strike = crash, like in reality
             self.t_end = now
         if self.t0 and self.t_end is None:
-            w = sim.aero["wall_dist_true"]   # the judge uses the true distance, not the noisy sensor
-            if w >= 0:
+            # the judge: gap between the prop tips and the nearest obstacle, measured from each prop
+            # hub (CaveAero, true distances). A touch = less than 2 cm. (A circle of the prop-tip
+            # radius around the centre called 6 cm of real clearance on a side a "touch".)
+            w = sim.aero.get("prop_gap", -1)
+            if w == w and w >= 0:
                 self.min_wall = min(self.min_wall, w)
-                t = w < PROP_TIP
+                t = w < 0.02
                 if t and not self.touching:
                     self.touches += 1
                 self.touching = t
+            else:
+                self.touching = False
             if x >= self.x_end:
                 self.t_end = now
                 if not self.crashed and (self.best is None or self.t_end - self.t0 < self.best):
@@ -304,7 +309,7 @@ class Score:
         if self.t0 is None:
             return f"fly {self.x_start:g} m into the tunnel to start the clock"
         t = (self.t_end or time.time()) - self.t0
-        s = f"time {t:5.1f}s  touches {self.touches}  closest wall {self.min_wall:.2f} m"
+        s = f"time {t:5.1f}s  touches {self.touches}  closest prop gap " + (f"{100 * self.min_wall:.0f} cm" if self.min_wall < 99 else "> 15 cm")
         if self.crashed:
             s += "  CRASHED"
         elif self.t_end:
@@ -558,7 +563,7 @@ def main():
     test = {"done": set(), "log": [], "spawn": spawn}
     trail = []
     path_s = {"s": 0.0}
-    air = {"last": None, "vt": (0.0, 0.0), "flow_err": float("nan"), "cells": {}}
+    air = {"last": None, "vt": (0.0, 0.0), "flow_err": float("nan"), "cells": {}, "parts": [], "t": time.time()}
     last_hb = 0
     running = True
     while running:
@@ -812,7 +817,7 @@ def main():
                 if lev > 0.03:
                     rr = pygame.Rect(sx(cx_ * 0.4), sy_top((cy_ + 1) * 0.4), 0.4 * scale + 1, 0.4 * scale + 1)
                     sf_ = pygame.Surface((rr.w, rr.h), pygame.SRCALPHA)
-                    sf_.fill((90, 150, 255, int(150 * min(1.0, lev))))
+                    sf_.fill((80, 140, 255, int(40 + 170 * min(1.0, lev))))
                     scr.blit(sf_, rr.topleft)
             trail = trail[-3000:]
             if len(trail) > 1:
@@ -853,6 +858,87 @@ def main():
                 s = pygame.Surface((int(6 * r), int(3 * r)), pygame.SRCALPHA)
                 pygame.draw.ellipse(s, (200, 180, 140, int(160 * min(1, dust))), s.get_rect())
                 scr.blit(s, (sx(x) - 3 * r, sy_side(0) - 2 * r))
+
+        # ---------------------------------------------------------- the drone's own wind
+        if sim.pose:
+            x, y, z, yaw = sim.pose
+            a_ = sim.aero
+            tnow = time.time()
+            dtp = min(0.1, tnow - air["t"])
+            air["t"] = tnow
+            cx, cy = sx(x), sy_top(y)
+            rz = z + 0.30                                   # rotor plane height (m)
+            thr = max(0.0, a_.get("thrust", 0) or 0)
+            dust_lv = a_.get("dust", 0) or 0
+            dust_lv = dust_lv if dust_lv == dust_lv and dust_lv > 0 else 0.0
+            # dust particles: kicked up under the drone, blown outward by the downwash, settling
+            if sim.armed and thr > 5:
+                want = int(140 * dust_lv)
+                rnd_ = __import__("random")
+                for _ in range(max(0, want - len(air["parts"])) // 4 + (1 if want > len(air["parts"]) else 0)):
+                    ang = rnd_.uniform(0, 2 * math.pi)
+                    r0 = rnd_.uniform(0.05, 0.35)
+                    sp = rnd_.uniform(0.6, 1.6) * (0.5 + dust_lv)
+                    air["parts"].append([x + r0 * math.cos(ang), y + r0 * math.sin(ang), rnd_.uniform(0.0, 0.08),
+                                         sp * math.cos(ang), sp * math.sin(ang), rnd_.uniform(0.2, 0.6), 0.0,
+                                         rnd_.uniform(1.0, 2.2)])
+            keep = []
+            for p_ in air["parts"]:
+                p_[0] += p_[3] * dtp; p_[1] += p_[4] * dtp; p_[2] += p_[5] * dtp
+                p_[3] *= 0.97; p_[4] *= 0.97; p_[5] -= 0.6 * dtp      # slows, settles
+                p_[2] = max(0.0, p_[2]); p_[6] += dtp
+                if p_[6] < p_[7]:
+                    keep.append(p_)
+            air["parts"] = keep[-400:]
+            dot = pygame.Surface((4, 4), pygame.SRCALPHA)
+            for p_ in air["parts"]:
+                al = int(200 * (1 - p_[6] / p_[7]))
+                dot.fill((215, 190, 140, al))
+                scr.set_clip(pygame.Rect(0, 0, VIEW_W, geo["mid"]))
+                scr.blit(dot, (sx(p_[0]) - 2, sy_top(p_[1]) - 2))
+                scr.set_clip(pygame.Rect(0, geo["mid"], VIEW_W, H - geo["mid"]))
+                # side view: along the path (winding) or along x
+                pxs = (sx(x) + (p_[0] - x) * math.cos(yaw) * scale + (p_[1] - y) * math.sin(yaw) * scale) if WIND else sx(p_[0])
+                scr.blit(dot, (pxs - 2, sy_side(p_[2]) - 2))
+            # downwash (side view): columns of air from each side of the props to the floor,
+            # spreading along the floor; length ~ thrust
+            scr.set_clip(pygame.Rect(0, geo["mid"], VIEW_W, H - geo["mid"]))
+            if sim.armed and thr > 2:
+                k_ = min(1.0, thr / 25.0)
+                col_w = (120, 190, 255)
+                for side in (-1, 1):
+                    xs_ = cx + side * 0.17 * scale
+                    for j in range(3):
+                        ph = (tnow * 2.5 + j / 3.0) % 1.0          # moving dashes = flowing air
+                        z_top = rz - 0.05
+                        z_a = z_top - ph * (z_top - 0.02)
+                        z_b = max(0.02, z_a - 0.10)
+                        pygame.draw.line(scr, col_w, (xs_, sy_side(z_a)), (xs_, sy_side(z_b)), 2)
+                    # along the floor, outward
+                    for j in range(2):
+                        ph = (tnow * 2.5 + j / 2.0) % 1.0
+                        x_a = xs_ + side * (0.05 + ph * 0.9 * k_) * scale
+                        pygame.draw.line(scr, col_w, (x_a, sy_side(0.03)), (x_a + side * 0.12 * scale, sy_side(0.03)), 2)
+                scr.blit(font.render("downwash", True, col_w), (cx + 0.5 * scale, sy_side(rz) - 6))
+            # forces (top view): wall pull and turbulence, 0.5 m per newton
+            scr.set_clip(pygame.Rect(0, 0, VIEW_W, geo["mid"]))
+            for (kx, ky, colf, name_) in (("wall_fx", "wall_fy", (255, 140, 60), "wall pull"),
+                                          ("turb_fx", "turb_fy", (200, 120, 255), "turbulence")):
+                fx_, fy_ = a_.get(kx, 0) or 0, a_.get(ky, 0) or 0
+                fx_ = fx_ if fx_ == fx_ else 0.0
+                fy_ = fy_ if fy_ == fy_ else 0.0
+                mag = math.hypot(fx_, fy_)
+                if mag > 0.05:
+                    L = min(1.5, 0.5 * mag) * scale
+                    ex, ey = cx + fx_ / mag * L, cy - fy_ / mag * L
+                    pygame.draw.line(scr, colf, (cx, cy), (ex, ey), 3)
+                    ang_ = math.atan2(cy - ey, ex - cx)
+                    for da in (2.6, -2.6):
+                        pygame.draw.line(scr, colf, (ex, ey), (ex + 9 * math.cos(ang_ + da), ey - 9 * math.sin(ang_ + da)), 3)
+                    scr.blit(font.render(f"{name_} {mag:.2f} N", True, colf), (ex + 6, ey - 8))
+            scr.set_clip(None)
+            scr.blit(font.render("blue squares = air the drone stirred (wake)   dots = dust   arrows = forces from its own air",
+                                 True, (130, 150, 190)), (20, geo["mid"] - 52))
 
         # ---------------------------------------------------------- HUD
         a = sim.aero
@@ -1013,10 +1099,12 @@ def main():
         prog = track.progress(p_[0], p_[1]) if p_ else 0.0
         t_ = ((score.t_end or time.time()) - score.t0) if score.t0 else None
         res = {"world": world, "title": track.meta.get("title", world), "desc": track.meta.get("desc", ""),
-               "finished": bool(score.t_end and not score.crashed), "crashed": bool(score.crashed),
+               # a pass = reached the end AND never touched (a prop closer than its tip = a touch)
+               "finished": bool(score.t_end and not score.crashed and score.touches == 0),
+               "reached_end": bool(score.t_end and not score.crashed), "crashed": bool(score.crashed),
                "landed_at_end": ctl.get("phase") == "land",
                "time_s": round(t_, 1) if t_ else None, "touches": score.touches,
-               "closest_wall_m": round(score.min_wall, 2) if score.min_wall < 99 else None,
+               "closest_prop_gap_m": round(score.min_wall, 3) if score.min_wall < 99 else None,
                "progress_m": round(prog, 1), "length_m": round(track.length, 1),
                "end_pose": [round(v, 2) for v in p_[:3]] if p_ else None}
         with open(args.result, "w", encoding="utf-8") as f_:
