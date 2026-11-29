@@ -207,11 +207,15 @@ def main():
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
+    hold_xy_only = False
     if "--hop" in sys.argv:
         # the very first flight (ufo_hop.py, 17:17) that went up ~1 s and came down low: 1.5 s neutral sticks,
         # TAKEOFF 1 s, neutral 0.5 s, LAND 1 s, throttle 0 for 3 s, STOP
         t = time.time() + 3
-        plan = [(t, "takeoff1"), (t + 1.5 + 1.0 + 0.5, "land"), (t + 4.0, "thr0"), (t + 7.0, "stop"), (t + 9.0, "quit")]
+        # + vision hold for drift only (roll + pitch, not throttle: the long LAND already keeps it low; it drifted
+        #   right into the cabinet in 20261129-183608 without it)
+        plan = [(t, "takeoff1"), (t + 1.5 + 1.0 + 0.5, "land"), (t + 3.3, "hold_xy"), (t + 4.0, "thr0"),
+                (t + 7.0, "hold_off"), (t + 7.0, "stop"), (t + 9.0, "quit")]
     if plan_cal:
         t = time.time() + 2
         plan = [(t, "calib"), (t + 4.0, "quit")]
@@ -225,7 +229,12 @@ def main():
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "brake": thr_bias = -35   # starts 0.4 s after takeoff, when it is already in the air
             elif step == "brake_off": thr_bias = 0
+            elif step == "land" and "--hop" in sys.argv: drone.press(LAND, 1.0)
             elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
+            elif step == "hold_xy":
+                hold_xy_only = True
+                hold_on = vh.set_ref(video.frame) if video.frame is not None else False
+            elif step == "hold_off": hold_on = False
             elif step == "thr0":
                 with drone.lock: drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
             elif step == "stop": drone.emergency()
@@ -278,7 +287,8 @@ def main():
         with drone.lock:
             if drone.flag != EMERG:
                 drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + corr[0], pitch=ax(pygame.K_w, pygame.K_s) + corr[1],
-                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + corr[2] + thr_bias,
+                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + thr_bias
+                                    + (0 if hold_xy_only else corr[2]),
                                     yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
             st, active = dict(drone.sticks), drone.active
             flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
