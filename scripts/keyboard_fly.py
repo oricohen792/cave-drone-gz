@@ -35,7 +35,8 @@ from pathlib import Path
 import pygame
 from pymavlink import mavutil
 
-from rob1 import Rob1 as TunnelPilot
+import importlib
+TunnelPilot = importlib.import_module(os.environ.get("ROB1", "rob1")).Rob1   # ROB1=rob1_v0: an older Rob1
 
 REPO = Path(__file__).resolve().parent.parent
 

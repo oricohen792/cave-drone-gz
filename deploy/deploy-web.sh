@@ -38,13 +38,16 @@ if os.path.exists("logs/final/tunnel_hard.json"):
     final["note"] = notes.get("tunnel_hard", "")
 # blind tests: caves Rob1 never saw, run without changing it (logs/tests/blind_*.json + .mp4)
 blind = []
-for f in sorted(glob.glob("logs/tests/blind_*.json")):
+titles = notes.get("_titles", {})
+order = lambda f: (os.path.basename(f).replace("_v0", "").replace(".json", ""), "_v0" not in f)  # v0 (before) first
+for f in sorted(glob.glob("logs/tests/blind_*.json"), key=order):
     t = json.load(open(f, encoding="utf-8"))
     name = os.path.basename(f)[:-5]
-    meta_p = f"worlds/{name}.json"
+    meta_p = f"worlds/{name}.json" if os.path.exists(f"worlds/{name}.json") else f"worlds/{t.get('world', name)}.json"
     if os.path.exists(meta_p):
         m = json.load(open(meta_p, encoding="utf-8"))
         t["title"], t["desc"], t["pillars"] = m.get("title", name), m.get("desc", ""), m.get("pillars")
+    t["title"] = titles.get(name, t.get("title", name))
     vp = os.path.join(d, name + ".mp4")
     t["video"] = f"{name}.mp4?v={int(os.path.getmtime(vp))}" if os.path.exists(vp) else None
     t["note"] = notes.get(name, "")
