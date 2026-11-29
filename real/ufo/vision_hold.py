@@ -15,10 +15,13 @@ import numpy as np
 
 
 class VisionHold:
-    def __init__(self, kp=0.6, kv=0.15, ks=250.0, kvs=25.0, dead_px=3, limit=35, thr_limit=60, lost_descend=20):
+    def __init__(self, kp=0.6, kv=0.15, ks=250.0, kvs=25.0, dead_px=3, limit=35, thr_limit=60, lost_descend=20,
+                 kp_y=None, kv_y=None):
         self.orb = cv2.ORB_create(500, fastThreshold=10)
         self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         self.kp, self.kv, self.ks, self.kvs, self.dead, self.limit = kp, kv, ks, kvs, dead_px, limit
+        self.kp_y = kp if kp_y is None else kp_y   # vertical gains (throttle) can be stronger than lateral
+        self.kv_y = kv if kv_y is None else kv_y
         self.thr_limit = thr_limit        # throttle may cut harder: after takeoff the drone climbs on its own
         self.lost_descend = lost_descend  # blind (plain ceiling/wall): sink slowly rather than hold or climb
         self.ref = self.prev = None
@@ -78,7 +81,7 @@ class VisionHold:
         vx, vy, vs = self.vel
         clamp = lambda x: int(max(-self.limit, min(self.limit, x)))
         roll = clamp(self.kp * ex + self.kv * vx)
-        thr = int(max(-self.thr_limit, min(self.limit, -(self.kp * ey + self.kv * vy))))
+        thr = int(max(-self.thr_limit, min(self.limit, -(self.kp_y * ey + self.kv_y * vy))))
         pitch = clamp(-(self.ks * es + self.kvs * vs))
         self.last = dict(ok=True, tx=tx, ty=ty, s=s, n=n, vx=float(vx), vy=float(vy), vs=float(vs),
                          relocks=self.relocks)

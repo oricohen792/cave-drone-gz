@@ -199,9 +199,11 @@ def main():
         t = time.time() + 3
         u = t + 1.5 + TAKEOFF_S + auto     # takeoff = 1.5 s neutral sticks + takeoff flag, then hover
         h = t + 1.5 + TAKEOFF_S
-        # stay low: the drone climbs by itself after a takeoff -> push throttle down for 1.5 s right after it
-        plan = [(t, "takeoff"), (h, "hold"), (h + 0.4, "brake"), (h + 1.6, "brake_off"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
-    vh, hold_on, corr = VisionHold(), False, (0, 0, 0)
+        # no fixed throttle brake: below 128 means "descend" to this drone, and a brake right after takeoff kept it
+        # on the floor with the props spinning (20261129-182015, -182105). The vision hold cuts throttle only when it
+        # SEES a climb (stronger vertical gains, see VisionHold(kp_y, kv_y)).
+        plan = [(t, "takeoff"), (h, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
+    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35), False, (0, 0, 0)
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
     if plan_cal:
