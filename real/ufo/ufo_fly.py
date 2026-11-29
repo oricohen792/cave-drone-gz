@@ -13,7 +13,11 @@ Keys:
 Black box: flights/<time>/video.mp4 (picture + overlay) and log.csv (every 50 ms: what was sent, link, ping).
 """
 import csv, os, socket, subprocess, threading, time
-os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp|fflags;nobuffer|flags;low_delay"
+# bigger UDP receive buffer = fewer "missing packets; dropping frame"; quiet ffmpeg's per-packet warnings
+os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|buffer_size;4194304"
+os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "-8"
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning)
 import cv2
 import numpy as np
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
