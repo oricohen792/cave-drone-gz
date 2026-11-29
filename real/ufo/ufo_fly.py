@@ -171,6 +171,9 @@ def main():
     font, big = pygame.font.SysFont("consolas", 18), pygame.font.SysFont("consolas", 34, bold=True)
     drone, video = Drone(), Video()
     import sys as _s
+    late_flag = 0
+    if "--holdflag-after" in _s.argv:   # 0x40 from the start blocked the takeoff (props did not spin, 204304):
+        late_flag = int(_s.argv[_s.argv.index("--holdflag-after") + 1], 0)   # set it only once airborne
     if "--holdflag" in _s.argv:
         drone.extra_flags = int(_s.argv[_s.argv.index("--holdflag") + 1], 0)
         print(f"holding flag bits 0x{drone.extra_flags:02x} in every stick packet")
@@ -372,7 +375,7 @@ def main():
             elif step == "brake_off": thr_bias = 0
             elif step.startswith("landp:"): drone.press(LAND, float(step.split(":")[1]))
             elif step == "land" and ("--hop" in sys.argv or "--hophover" in sys.argv): drone.press(LAND, 1.0)
-            elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
+            elif step == "land": hold_on = False; thr_bias = 0; drone.extra_flags = 0; drone.press(LAND, 1.0)
             elif step == "hold_xy":
                 hold_xy_only = cam != "down"     # down camera: height from the floor's size, so throttle too
                 hold_on = vh.set_ref(video.frame) if video.frame is not None else False
@@ -380,6 +383,8 @@ def main():
             elif step == "fence_on": vh.odo[:] = 0; fence_on = True
             elif step == "watch_on":       # self-hold: no corrections; only the TV watch
                 hold_on, fence_on, hold_xy_only = True, True, True
+                if late_flag:
+                    drone.extra_flags = late_flag; print(f"airborne: holding flag 0x{late_flag:02x}")
             elif step == "climb": thr_bias = 30
             elif step == "climb_off": thr_bias = 0; tv_w0 = None     # new height: keep the TV size from here
             elif step.startswith("ht_ready"):
