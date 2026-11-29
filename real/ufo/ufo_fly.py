@@ -231,7 +231,11 @@ def main():
     print("starting trim (roll, pitch):", trim0)
     last_frame, last_frame_t = None, time.time()
     th = TargetHold() if "--yellow" in sys.argv else None
-    tv_frame = None     # stay over the yellow mark (down camera)
+    tv_frame = None
+    # the camera looks out of the drone's BACK: every "pitch back" in camera terms flew it forward into the dresser
+    # (Ori: "reverse it with the motors"). The hold works in camera terms; roll and pitch are flipped for the drone.
+    CAM_ON_BACK = "--cam-front" not in sys.argv
+    dc = (0, 0, 0)     # stay over the yellow mark (down camera)
     tcorr = None
     # --tv: YOLO looks for the TV. No TV in the picture -> no takeoff. In the hover: the TV must not grow (= we got
     # closer): it pushes back in proportion, lands if it grew 35 %, and lands if the TV is lost for 2 s.
@@ -383,17 +387,23 @@ def main():
                     tv_w0 = tv_last[3][2]            # TV width when the hold started = the distance to keep
                 if tv_w0:
                     tv_ratio = tv_last[3][2] / tv_w0
+        # the camera looks out of the drone's BACK: every "pitch back" in camera terms flew it forward into the
+        # dresser (Ori: "reverse it with the motors"). The hold works in camera terms; flip roll and pitch for the
+        # drone (front camera only; the tilted-down camera has the same mount -> flip too).
+        dc = corr if hold_on else (0, 0, 0)        # what goes to the sticks this loop (corr itself is not changed)
         if tvc is not None and hold_on and tv_w0:
-            back = -int(min(25, max(0.0, (tv_ratio - 1.0) * 120)))     # only backward, never toward the TV
-            corr = (corr[0], max(-40, min(corr[1], 0) + back) if back else corr[1], corr[2])   # total back <= 40
+            back = -int(min(25, max(0.0, (tv_ratio - 1.0) * 120)))     # only away from the TV, never toward it
+            dc = (dc[0], max(-40, min(dc[1], 0) + back) if back else dc[1], dc[2])
             lost = time.time() - tv_seen_t > 2.0
             if (tv_ratio > 1.35 or lost) and plan and fence_on:
                 print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")
                 plan.clear(); hold_on = fence_on = False
                 tl = time.time(); drone.press(LAND, 1.0)
                 plan = [(tl + 1.0, "thr0"), (tl + 3.5, "stop"), (tl + 6.0, "quit")]
-        elif not hold_on:
+        if not hold_on:
             corr = (0, 0, 0)
+        if hold_on and CAM_ON_BACK:
+            dc = (-dc[0], -dc[1], dc[2])
         # fence (down camera): the camera cannot see furniture, so keep it near the spot it locked on; if the floor
         # moved more than FENCE_PX since the lock (~40 cm at hover height), land at once (Ori: stay away from the dresser)
         # front camera fence: the picture grew 30 % since the lock = it got much closer to what it faces (the TV)
@@ -415,9 +425,9 @@ def main():
         ax = lambda pos, neg: 128 + (a if keys[pos] else 0) - (a if keys[neg] else 0)
         with drone.lock:
             if drone.flag != EMERG:
-                drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + corr[0], pitch=ax(pygame.K_w, pygame.K_s) + corr[1],
+                drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + dc[0], pitch=ax(pygame.K_w, pygame.K_s) + dc[1],
                                     thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + thr_bias
-                                    + (0 if hold_xy_only else corr[2]),
+                                    + (0 if hold_xy_only else dc[2]),
                                     yaw=ax(pygame.K_RIGHT, pygame.K_LEFT) + (vh.yaw_corr if hold_on else 0))
             st, active = dict(drone.sticks), drone.active
             flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
