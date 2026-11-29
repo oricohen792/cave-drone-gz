@@ -454,7 +454,9 @@ def main():
                 back = min(back, -70)
             dc = (dc[0], max(-120, min(dc[1], 0) + back) if back else dc[1], dc[2])
             lost = time.time() - tv_seen_t > 2.0
-            if (tv_ratio > 1.15 or lost) and plan and fence_on:   # 1.35 was too late: it still hit the dresser
+            # also land if it backs off a lot (TV shrank to 75 %): with the strong back lean and a level takeoff it may
+            # fly backward instead
+            if (tv_ratio > 1.15 or tv_ratio < 0.75 or lost) and plan and fence_on:
                 print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")
                 plan.clear(); hold_on = fence_on = False
                 tl = time.time(); drone.press(LAND, 1.0)
