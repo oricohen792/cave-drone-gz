@@ -22,7 +22,8 @@ class VisionHold:
         picture = ahead of the drone). Down: shift = sideways/forward motion over the floor, zoom = height
         (floor shrinks = climbing), rotation = yaw. k_yaw stays 0 until a hand test has confirmed the sign."""
         self.camera, self.k_alt, self.kv_alt, self.k_yaw, self.yaw_sign = camera, k_alt, kv_alt, k_yaw, yaw_sign
-        self.orb = cv2.ORB_create(500, fastThreshold=10)
+        self.orb = cv2.ORB_create(500, fastThreshold=7)
+        self.clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
         self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         self.kp, self.kv, self.ks, self.kvs, self.dead, self.limit = kp, kv, ks, kvs, dead_px, limit
         self.kp_y = kp if kp_y is None else kp_y   # vertical gains (throttle) can be stronger than lateral
@@ -42,6 +43,9 @@ class VisionHold:
 
     def _feat(self, frame):
         g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        # a dark, low-contrast floor (camera tilted down, 20261129-191224) gave < 30 corners: stretch the local
+        # contrast first so faint tile edges and grain become trackable
+        g = self.clahe.apply(g)
         kp, des = self.orb.detectAndCompute(g, None)
         return (kp, des, g.shape) if des is not None and len(kp) >= 30 else None
 
