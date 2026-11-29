@@ -296,6 +296,19 @@ def main():
         plan = [(t, "unlock"), (t + 2.5, "thr_climb"), (t + 2.5 + cl, "thr_hold"), (t + 2.6 + cl, "hold_xy"),
                 (t + 3.6 + cl, "fence_on"), (t + 3.6 + cl + n, "land"), (t + 4.6 + cl + n, "thr0"),
                 (t + 4.6 + cl + n, "hold_off"), (t + 7.0 + cl + n, "stop"), (t + 9.0 + cl + n, "quit")]
+    ARM_COMBOS = [("1 inner corners", dict(thr=0, yaw=255, pitch=1, roll=1)),
+                  ("2 outer corners", dict(thr=0, yaw=1, pitch=1, roll=255)),
+                  ("3 both down-left", dict(thr=0, yaw=1, pitch=1, roll=1)),
+                  ("4 both down-right", dict(thr=0, yaw=255, pitch=1, roll=255))]
+    arm_stick = None
+    if "--armtest" in sys.argv:
+        # which stick combination starts the motors? (the UNLOCK flag did not). Each combo 2 s, then 2 s neutral at
+        # throttle 0; Ori watches the propellers. Ends with an emergency stop.
+        t = time.time() + 3
+        for i in range(len(ARM_COMBOS)):
+            plan += [(t, f"arm:{i}"), (t + 2.0, "arm_off")]
+            t += 4.0
+        plan += [(t, "stop"), (t + 2.5, "quit")]
     HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
                 ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
     ht_prompt, ht_res = "", {}
@@ -327,6 +340,12 @@ def main():
                 with drone.lock:
                     drone.active = True                       # stick packets, neutral, throttle 0
                 drone.press(UNLOCK, 1.0); thr_bias = -128
+            elif step.startswith("arm:"):
+                i = int(step.split(":")[1]); arm_stick = ARM_COMBOS[i][1]
+                with drone.lock: drone.active = True
+                ht_prompt = f"ARM TEST {ARM_COMBOS[i][0]}: props spinning?"; print(ht_prompt, time.strftime("%H:%M:%S"))
+            elif step == "arm_off":
+                arm_stick = dict(thr=0, yaw=128, pitch=128, roll=128); ht_prompt = "neutral, throttle 0"
             elif step == "thr_climb": thr_bias = 42          # 128 + 42 = 170: climb
             elif step == "thr_hold": thr_bias = 0
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
@@ -469,6 +488,8 @@ def main():
                                     thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + thr_bias
                                     + (0 if hold_xy_only else dc[2]),
                                     yaw=ax(pygame.K_RIGHT, pygame.K_LEFT) + (vh.yaw_corr if hold_on else 0))
+            if arm_stick is not None and drone.flag != EMERG:
+                drone.sticks.update(arm_stick)
             st, active = dict(drone.sticks), drone.active
             flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
 
