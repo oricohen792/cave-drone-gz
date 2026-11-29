@@ -20,6 +20,7 @@
 //   floor_dist, ceil_dist, wall_dist (nearest), ground_ratio (mean), ceiling_ratio (mean),
 //   wall_force, turb_force, confinement, dust, thrust, props_broken,
 //   dist_front, dist_left, dist_back, dist_right   (body-frame horizontal ranges from the centre)
+//   dist_front_left, dist_back_left, dist_back_right, dist_front_right   (the 45 deg diagonals)
 // Bridge them to ROS 2 with ros_gz_bridge and plot in PlotJuggler / Foxglove.
 //
 // SDF (inside <world>):
@@ -124,10 +125,12 @@ class CaveAero : public gzs::System,
     const std::string prefix = getS("topic_prefix", "/cave_aero");
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
                           "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken",
-                          "dist_front", "dist_left", "dist_back", "dist_right"})
+                          "dist_front", "dist_left", "dist_back", "dist_right",
+                          "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "dist_front", "dist_left",
-                          "dist_back", "dist_right"})
+                          "dist_back", "dist_right", "dist_front_left", "dist_back_left",
+                          "dist_back_right", "dist_front_right"})
       pubs_[std::string(t) + "_true"] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t + "_true");
     node_.Subscribe(prefix + "/repair", &CaveAero::OnRepair, this);
 
@@ -239,6 +242,11 @@ class CaveAero : public gzs::System,
       PubRange("dist_left", RayDist(ecm, base_, 2), dust);
       PubRange("dist_back", RayDist(ecm, base_, 4), dust);
       PubRange("dist_right", RayDist(ecm, base_, 6), dust);
+      // diagonals (45 deg): with the side rays they give the heading relative to a wall
+      PubRange("dist_front_left", RayDist(ecm, base_, 1), dust);
+      PubRange("dist_back_left", RayDist(ecm, base_, 3), dust);
+      PubRange("dist_back_right", RayDist(ecm, base_, 5), dust);
+      PubRange("dist_front_right", RayDist(ecm, base_, 7), dust);
       Pub("ground_ratio", ge_sum / rotor_count_);
       Pub("ceiling_ratio", ce_sum / rotor_count_);
       Pub("wall_force", wall_f_w.Length());

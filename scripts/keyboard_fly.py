@@ -49,7 +49,8 @@ MODEL = "x500_0"
 PROP_TIP = 0.386          # m from body centre to the prop tip (x500: 0.246 arm + 0.14 prop)
 AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
         "wall_force", "turb_force", "dust", "thrust", "props_broken",
-        "dist_front", "dist_left", "dist_right", "dist_back"]
+        "dist_front", "dist_left", "dist_right", "dist_back",
+        "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 
@@ -243,7 +244,7 @@ class Score:
             self.crashed = True      # prop strike = crash, like in reality
             self.t_end = now
         if self.t0 and self.t_end is None:
-            w = sim.aero["wall_dist"]
+            w = sim.aero["wall_dist_true"]   # the judge uses the true distance, not the noisy sensor
             if w >= 0:
                 self.min_wall = min(self.min_wall, w)
                 t = w < PROP_TIP
@@ -381,6 +382,9 @@ def main():
     ap.add_argument("--snapshot", default=None, help="save the window image to this PNG every 2 s")
     ap.add_argument("--take-control", action="store_true", help="press TAKE CONTROL 3 s after start")
     ap.add_argument("--hidden", action="store_true", help="no window (SDL dummy), for tests")
+    ap.add_argument("--reset", action="store_true", help="back to the start (R) right after connecting")
+    ap.add_argument("--record", default=None, help="save the window as JPEG frames into this folder (10 fps)")
+    ap.add_argument("--quit-after-land", action="store_true", help="close 3 s after the autopilot has landed")
     ap.add_argument("--selftest", action="store_true",
                     help="no keyboard: scripted take off / forward / stop / land, prints the result")
     args = ap.parse_args()
@@ -467,6 +471,15 @@ def main():
         n, e = sim.ned[0], sim.ned[1]
         ctl.update(ap=True, start=(n if n == n else 0.0, e if e == e else 0.0), t_cmd=0.0, phase="climb")
 
+    to = {"on": False, "t_cmd": 0.0}       # take-off by climbing in offboard (works without GPS)
+
+    def takeoff_start():
+        """Space / auto restart: climb to ~0.9 m and hold in POSITION. PX4's AUTO.TAKEOFF mode
+        needs a global (GPS) position, so without GPS it is refused; an offboard climb is not."""
+        if not sim.armed and a_broken(sim):
+            sim.repair()
+        to.update(on=True, t_cmd=0.0)
+
     def release(msg_mode=True):
         if ctl["ap"]:
             ctl["ap"] = False
@@ -483,6 +496,10 @@ def main():
         auto.update(phase="takeoff" if auto_takeoff else None, t=time.time(), tries=0)
     t_start = time.time()
     last_snap = 0
+    REC_FPS = 10
+    rec = {"n": 0, "next": time.time(), "landed": 0.0}
+    if args.record:
+        os.makedirs(args.record, exist_ok=True)
     test = {"done": set(), "log": [], "spawn": spawn}
     trail = []
     last_hb = 0
@@ -491,7 +508,7 @@ def main():
         dt = clock.tick(50) / 1000.0
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
-                running = False
+                running = False; print("exit: window closed (QUIT event)", flush=True)
             elif ev.type == pygame.VIDEORESIZE:
                 win = pygame.display.set_mode((ev.w, ev.h), pygame.RESIZABLE)
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
@@ -506,9 +523,9 @@ def main():
                 # physical key position (scancode), so a Hebrew (or any) layout still works
                 k = ev.scancode
                 if k == pygame.KSCAN_ESCAPE:
-                    running = False
+                    running = False; print("exit: Esc key", flush=True)
                 elif k == pygame.KSCAN_SPACE:
-                    sim.takeoff()
+                    takeoff_start()
                     score.reset()
                 elif k == pygame.KSCAN_L:
                     sim.set_mode(4, 6)
@@ -550,7 +567,12 @@ def main():
             d = target[a] - stick[a]
             step = 3.5 * dt
             stick[a] += max(-step, min(step, d))
-        if args.take_control and not ctl.get("auto_pressed") and time.time() - t_start > 3:
+        if args.reset and not ctl.get("reset_done") and time.time() - t_start > 1.5:
+            ctl["reset_done"] = True
+            print("reset to the start (--reset)", flush=True)
+            do_reset(auto_takeoff=False)
+        # after a reset give the fresh estimator time to settle before the autopilot arms
+        if args.take_control and not ctl.get("auto_pressed") and time.time() - t_start > (10 if args.reset else 3):
             ctl["auto_pressed"] = True
             print("TAKE CONTROL pressed (--take-control)", flush=True)
             take_control()
@@ -571,7 +593,7 @@ def main():
                 sim.set_mode(4, 6)
                 ctl["ap"] = False
             else:
-                sim.offboard_vel(vx, vy, vz)
+                sim.offboard_vel(vx, vy, vz, pilot.yaw_rate)
                 if time.time() - ctl["t_cmd"] > 1.0:          # get into offboard + armed
                     ctl["t_cmd"] = time.time()
                     if sim.mode != "OFFBOARD":
@@ -580,17 +602,31 @@ def main():
                         if a_broken(sim):
                             sim.repair()
                         sim.arm(True)
+        if to["on"] and not ctl["ap"]:
+            fl_ = sim.aero.get("floor_dist", -1)
+            if any(keys[k] for k in MOVE_KEYS) or (fl_ == fl_ and fl_ >= 0.8 and sim.armed):
+                to["on"] = False
+                sim.set_mode(MODES["POSITION"])      # at height (or the pilot took the sticks)
+            else:
+                sim.offboard_vel(0.0, 0.0, -0.5)
+                if time.time() - to["t_cmd"] > 1.0:
+                    to["t_cmd"] = time.time()
+                    if sim.mode != "OFFBOARD":
+                        sim.set_mode(6)
+                    if not sim.armed:
+                        sim.arm(True)
         # while an autopilot flies (the button, or autopilot.py), show its commands as sticks
         ext = sim.autopilot_active()
         ap = ctl["ap"] or ext
         if ctl["ap"]:
             vx, vy, vz = ctl["cmd"]
-            shown = {"x": clip1(vx / pilot.vmax), "y": clip1(vy / 0.5), "z": min(1, max(0, 0.5 - vz)), "r": 0.0}
+            shown = {"x": clip1(vx / pilot.vmax), "y": clip1(vy / 0.5), "z": min(1, max(0, 0.5 - vz)), "r": clip1(pilot.yaw_rate / 0.5)}
         elif ext:
             shown = sim.ap_stick
         else:
             shown = stick
-            sim.manual(stick["x"], stick["y"], stick["z"], stick["r"])
+            if not to["on"]:
+                sim.manual(stick["x"], stick["y"], stick["z"], stick["r"])
         if time.time() - last_hb > 1:
             sim.heartbeat()
             last_hb = time.time()
@@ -610,20 +646,21 @@ def main():
             sim.status.clear()
         if not args.selftest:
             if auto["phase"] is None and (score.crashed or (a_broken(sim) and not sim.armed)):
-                auto.update(phase="crashed", t=now)
+                auto.update(phase="crashed", t=now, ap=ctl["ap"])
+                release(msg_mode=False)              # stop commanding a crashed drone
+                to["on"] = False
             if auto["phase"] == "crashed":
                 auto["msg"] = f"CRASHED - back to the start in {max(0, 2 - (now - auto['t'])):.0f} s"
                 if now - auto["t"] > 2:
                     do_reset(auto_takeoff=True)
             elif auto["phase"] == "takeoff":
                 auto["msg"] = "back at the start - taking off..."
-                if sim.armed and sim.mode in ("TAKEOFF", "LOITER", "POSITION"):
+                if now - auto["t"] > 8:              # the restarted estimator needs a few seconds
+                    if auto.get("ap"):
+                        take_control()               # the autopilot was flying: it flies again
+                    else:
+                        takeoff_start()
                     auto.update(phase=None, msg="")
-                elif now - auto["t"] > 3 * auto["tries"] + 1:   # retry until PX4 accepts
-                    auto["tries"] += 1
-                    sim.takeoff()
-                if now - auto["t"] > 60:
-                    auto.update(phase=None, msg="auto take-off gave up: press Space")
         # crash reflex: a broken prop -> kill the motors (force disarm), like a pilot would.
         # Otherwise PX4 keeps spinning the broken props against the floor.
         if sim.armed and a_broken(sim) and time.time() - getattr(sim, "_last_kill", 0) > 1.0:
@@ -817,6 +854,18 @@ def main():
         if args.snapshot and time.time() - last_snap > 2:
             pygame.image.save(scr, args.snapshot)
             last_snap = time.time()
+        # --record: one frame every 1/REC_FPS s of wall time (the window exactly as shown)
+        if args.record and time.time() >= rec["next"]:
+            while rec["next"] <= time.time():      # a slow frame is repeated, keeping real time
+                pygame.image.save(scr, os.path.join(args.record, f"f{rec['n']:05d}.jpg"))
+                rec["n"] += 1
+                rec["next"] += 1.0 / REC_FPS
+        # --quit-after-land: the autopilot flew to the end and PX4 disarmed after landing
+        if args.quit_after_land:
+            if ctl["phase"] == "land" and not sim.armed:
+                rec["landed"] = rec["landed"] or time.time()
+                if time.time() - rec["landed"] > 3:
+                    running = False; print("exit: landed at the end", flush=True)
 
     pygame.quit()
     if args.selftest:
