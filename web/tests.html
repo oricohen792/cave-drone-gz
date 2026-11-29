@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Rob1 · המבחנים</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700;800&family=Assistant:wght@400;600;700&display=swap">
+<style>
+/* Rob1's test sheet: how it thinks (top), a score strip, then one card per test with its video. */
+:root{
+  --bg:#f3f5fb; --surface:#ffffff; --ink:#14203a; --muted:#5b6782; --line:#dde3f0;
+  --night:#14234a; --gold:#c9962b; --sky:#3d6fd6; --sky-soft:#e6eefc;
+  --ok:#1f8a5b; --ok-soft:#e1f4ea; --bad:#b23a55; --bad-soft:#fbe6eb; --mid:#8a5a12; --mid-soft:#fbf0dc;
+  --display:"Rubik","Segoe UI",Arial,sans-serif; --body:"Assistant","Segoe UI",Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0c1426; --surface:#131f38; --ink:#e8edf8; --muted:#9aa7c4; --line:#24324f;
+  --night:#0a1330; --gold:#e2b24c; --sky:#8fb0ff; --sky-soft:#1a2a4d;
+  --ok:#5fd19b; --ok-soft:#123326; --bad:#f08aa1; --bad-soft:#3a1822; --mid:#f0c06a; --mid-soft:#33280f; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0c1426; --surface:#131f38; --ink:#e8edf8; --muted:#9aa7c4; --line:#24324f;
+  --night:#0a1330; --gold:#e2b24c; --sky:#8fb0ff; --sky-soft:#1a2a4d;
+  --ok:#5fd19b; --ok-soft:#123326; --bad:#f08aa1; --bad-soft:#3a1822; --mid:#f0c06a; --mid-soft:#33280f; color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font-size:17px;line-height:1.55}
+.wrap{max-width:920px;margin:0 auto;padding:0 max(16px,env(safe-area-inset-left,0px)) 48px max(16px,env(safe-area-inset-right,0px))}
+header{background:var(--night);color:#fff;padding:34px 0 26px}
+header .wrap{padding-bottom:0}
+h1{font-family:var(--display);font-weight:800;font-size:clamp(30px,6vw,46px);line-height:1.1;margin:0}
+h1 .g{color:#e2b24c}
+.lede{margin:10px 0 0;color:#c8d3ee;max-width:64ch}
+.back{display:inline-block;margin-top:12px;color:#c8d3ee;font-size:15px}
+.score{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.score div{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:8px 14px;min-width:96px}
+.score b{display:block;font-family:var(--display);font-size:26px;line-height:1.1}
+.score span{font-size:13.5px;color:#c8d3ee}
+.speed{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:16px;color:#c8d3ee;font-size:15px}
+.speed button{font:inherit;font-weight:700;font-size:15px;min-width:48px;padding:4px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.06);color:#fff;cursor:pointer}
+.speed button.on{background:#e2b24c;border-color:#e2b24c;color:#14234a}
+main{display:grid;gap:22px;margin-top:26px}
+.logic{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.logic h2,.card h2{font-family:var(--display);font-weight:700;font-size:21px;margin:0;line-height:1.3}
+.logic p{margin:8px 0 0;color:var(--muted)}
+.logic ol{margin:10px 0 0;padding-inline-start:22px}
+.logic li{margin:4px 0}
+.logic li b{color:var(--ink)}
+.logic .sens{margin-top:10px;font-size:15px;color:var(--muted)}
+.grid{display:grid;gap:18px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.head{padding:14px 18px 10px;display:flex;gap:12px;align-items:flex-start}
+.num{flex:none;width:40px;height:40px;border-radius:10px;display:grid;place-items:center;font-family:var(--display);font-weight:800;background:var(--sky-soft);color:var(--sky)}
+.head p{margin:2px 0 0;color:var(--muted);font-size:15px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{font-size:13.5px;font-weight:600;border-radius:999px;padding:2px 10px;background:var(--bg);color:var(--muted);border:1px solid var(--line)}
+.chip.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.chip.bad{background:var(--bad-soft);color:var(--bad);border-color:transparent}
+.chip.mid{background:var(--mid-soft);color:var(--mid);border-color:transparent}
+video{display:block;width:100%;height:auto;background:#000;aspect-ratio:1152/700}
+.why{padding:10px 18px 14px;margin:0;color:var(--muted);font-size:15px}
+footer{margin-top:22px;color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1><span class="g">Rob1</span> · 10 מבחנים</h1>
+    <p class="lede">רחפן אוטונומי במערות, בסימולציה של PX4 ו־Gazebo. בכל מבחן יש מערה קצרה עם מכשול אחד. Rob1 צריך להגיע לקיר בסוף ולנחות, בלי GPS, בלי מפה ובלי עזרה.</p>
+    <a class="back" href="./">→ לתפריט הרחפנים</a>
+    <div class="score" id="score"></div>
+    <div class="speed" role="group" aria-label="מהירות ניגון"><span>מהירות הסרטונים:</span>
+      <button data-rate="1">×1</button><button data-rate="2">×2</button><button data-rate="3">×3</button><button data-rate="5">×5</button><button data-rate="10">×10</button></div>
+  </div>
+</header>
+<div class="wrap">
+<main>
+  <section class="logic">
+    <h2>איך Rob1 חושב</h2>
+    <p>אין לו מפה ואין לו GPS. 50 פעם בשנייה הוא מקבל 11 מרחקים עם רעש, מחליט על מהירות וסיבוב, ו־PX4 מבצע. PX4 מעריך את המיקום שלו לפי מצלמה כלפי מטה ולייזר.</p>
+    <ol>
+      <li><b>גובה:</b> המדחפים 60 ס״מ מעל הרצפה, או באמצע בין הרצפה לתקרה אם התקרה נמוכה.</li>
+      <li><b>מרכז:</b> זז הצידה לכיוון האמצע, לפי ההפרש בין המרחק משמאל למרחק מימין.</li>
+      <li><b>כיוון:</b> שומר על האף לאורך הקירות. שני חיישני האלכסון של כל צד מראים אם האף מסובב, והוא מתקן רק כששני הקירות מסכימים.</li>
+      <li><b>מהירות:</b> 1 מ׳ בשנייה, ו־0.35 כשצר. מאט כשיש משהו קרוב מלפנים או כשהוא לא במרכז.</li>
+      <li><b>פנייה:</b> אם יש קיר מלפנים ואלכסון אחד רואה הרבה יותר רחוק, המערה פונה לשם. הוא מתקדם עד מטר מהקיר, מסתובב במקום עד שהמסדרון החדש ישר לפניו, וממשיך.</li>
+      <li><b>מכשול:</b> אם משהו קרוב מלפנים אבל שני האלכסונים רואים רחוק, זה עמוד ולא קיר. הוא זז הצידה, לצד שיש בו יותר מקום.</li>
+      <li><b>בליטה בצד:</b> אם אלכסון של צד אחד קצר פתאום, הוא מתרחק ממנו עוד לפני שהוא מגיע אליו.</li>
+      <li><b>סוף:</b> אם יש קיר מלפנים וגם שני האלכסונים קצרים במשך שנייה, הוא נוחת.</li>
+    </ol>
+    <p class="sens">החיישנים: 8 קרני מרחק אופקיות (קדימה, הצדדים, אחורה ו־4 אלכסונים) וקרני רצפה ותקרה מכל מדחף. לכל קריאה יש רעש, ו־2% מהקריאות לא חוזרות בכלל. באבק החיישנים מתעוורים יותר.</p>
+  </section>
+  <div class="grid" id="tests"></div>
+</main>
+<footer>הקוד בריפו הפרטי cave-drone-gz: Rob1 נמצא ב־scripts/rob1.py והמבחנים ב־worlds/gen_worlds.py.</footer>
+</div>
+<script>
+var rate = 2;
+try { rate = +localStorage.getItem('cave-rate') || 2; } catch (e) {}
+function applyRate() {
+  document.querySelectorAll('video').forEach(function (v) { v.defaultPlaybackRate = rate; v.playbackRate = rate; });
+  document.querySelectorAll('.speed button').forEach(function (b) { b.classList.toggle('on', +b.dataset.rate === rate); });
+}
+document.querySelectorAll('.speed button').forEach(function (b) {
+  b.addEventListener('click', function () { rate = +b.dataset.rate; try { localStorage.setItem('cave-rate', rate); } catch (e) {} applyRate(); });
+});
+['play', 'loadedmetadata'].forEach(function (ev) {
+  document.addEventListener(ev, function (e) { if (e.target.tagName === 'VIDEO') e.target.playbackRate = rate; }, true);
+});
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+fetch('tests/results.json', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (data) {
+  var res = data.results || [];
+  var pass = res.filter(function (t) { return t.finished; }).length;
+  var crash = res.filter(function (t) { return t.crashed; }).length;
+  var sc = document.getElementById('score');
+  [[pass + '/' + res.length, 'עבר'], [crash, 'התרסק'], [res.length - pass - crash, 'נתקע / לא סיים']].forEach(function (x) {
+    var d = el('div'); d.appendChild(el('b', null, x[0])); d.appendChild(el('span', null, x[1])); sc.appendChild(d);
+  });
+  var g = document.getElementById('tests');
+  res.forEach(function (t, i) {
+    var c = el('section', 'card');
+    var h = el('div', 'head'); h.appendChild(el('div', 'num', String(i + 1)));
+    var hd = el('div'); hd.appendChild(el('h2', null, t.title)); hd.appendChild(el('p', null, t.desc));
+    var ch = el('div', 'chips');
+    if (t.error) ch.appendChild(el('span', 'chip bad', 'הסימולציה לא עלתה'));
+    else if (t.finished) ch.appendChild(el('span', 'chip ok', 'עבר'));
+    else if (t.crashed) ch.appendChild(el('span', 'chip bad', 'התרסק'));
+    else ch.appendChild(el('span', 'chip mid', 'לא סיים'));
+    if (t.time_s != null) ch.appendChild(el('span', 'chip', t.time_s + ' שניות'));
+    if (t.progress_m != null) ch.appendChild(el('span', 'chip', 'הגיע ל־' + t.progress_m + ' מתוך ' + t.length_m + ' מ׳'));
+    if (t.closest_wall_m != null) ch.appendChild(el('span', 'chip', 'הכי קרוב לקיר: ' + Math.round(t.closest_wall_m * 100) + ' ס״מ'));
+    if (t.touches) ch.appendChild(el('span', 'chip', t.touches + ' נגיעות'));
+    hd.appendChild(ch); h.appendChild(hd); c.appendChild(h);
+    if (t.video) { var v = el('video'); v.controls = true; v.preload = 'metadata'; v.src = 'tests/' + t.video; c.appendChild(v); }
+    if (t.note) c.appendChild(el('p', 'why', t.note));
+    g.appendChild(c);
+  });
+  applyRate();
+}).catch(function () { document.getElementById('tests').appendChild(el('p', null, 'אין עדיין תוצאות.')); });
+</script>
+</body>
+</html>

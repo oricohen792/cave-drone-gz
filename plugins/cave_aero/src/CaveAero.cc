@@ -36,6 +36,7 @@
 //     <rotor_ray_offset>0.10</rotor_ray_offset>  floor/ceiling rays start this far from the rotor
 //                                                (x500: clears its own body box under the rotor)
 //     <body_ray_offset>0.25</body_ray_offset>    wall rays start outside the body box (rays run
+//     <diag_ray_offset>0.42</diag_ray_offset>    the 45 deg rays start beyond the prop tips (they run along the arms)
 //                                                at hub height minus 6 cm, under the props)
 //     ... any AeroParams field by name, e.g. <wall_k>0.08</wall_k>
 //     <enable_ground>true</enable_ground> <enable_ceiling>true</enable_ceiling>
@@ -102,6 +103,7 @@ class CaveAero : public gzs::System,
     ray_range_ = getD("ray_range", 4.0);
     rotor_ray_offset_ = getD("rotor_ray_offset", 0.10);
     body_ray_offset_ = getD("body_ray_offset", 0.25);
+    diag_ray_offset_ = getD("diag_ray_offset", 0.42);
     en_ground_ = getB("enable_ground", true);
     en_ceiling_ = getB("enable_ceiling", true);
     en_wall_ = getB("enable_wall", true);
@@ -311,7 +313,10 @@ class CaveAero : public gzs::System,
       const Vector3d dir(std::cos(a), std::sin(a), 0);
       wall_dirs_.push_back(dir);
       // start outside the frame + prop disks; distances stay measured from the body centre
-      r.rays.push_back({dir * body_ray_offset_, dir * ray_range_});
+      // the 45 deg rays run along the x500 arms: start beyond the prop tips (0.386 m), or they
+      // measure the drone itself (the back diagonals read 0.26 m)
+      const double off = (k % 2) ? diag_ray_offset_ : body_ray_offset_;
+      r.rays.push_back({dir * off, dir * ray_range_});
     }
     ecm.CreateComponent(base_, comps::RaycastData(r));
 
@@ -394,7 +399,7 @@ class CaveAero : public gzs::System,
   std::vector<gzs::Entity> rotor_collisions_;
   gzs::Entity model_ = gzs::kNullEntity;
   std::atomic<bool> repair_{false};
-  double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.25;
+  double rotor_ray_offset_ = 0.06, body_ray_offset_ = 0.25, diag_ray_offset_ = 0.42;
   bool en_ground_ = true, en_ceiling_ = true, en_wall_ = true, en_turb_ = true;
   AeroParams p_;
 

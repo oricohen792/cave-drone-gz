@@ -354,11 +354,57 @@ def tunnel_hard():
     return winding_tunnel(points, widths, heights, pillars=pillars)
 
 
+OBST = "0.55 0.42 0.3"     # obstacle colour
+
+
+def tests():
+    """The 10 tests: short caves (~16 m), each with ONE kind of obstacle. The drone starts at
+    the origin facing +x and must reach the end wall and land. Returns {name: (body, meta)}."""
+    S = [(-1.5, 0), (16, 0)]               # a straight 17.5 m cave
+    T = {}
+
+    def add(key, title, desc, points=S, widths=(2.0,), heights=(2.2,), pillars=(), extra=()):
+        body, meta = winding_tunnel(list(points), list(widths), list(heights), pillars=pillars)
+        body += "".join(extra)
+        meta.update(title=title, desc=desc)
+        T[key] = (body, meta)
+
+    add("test_01", "עמוד באמצע", "עמוד ברוחב 40 ס״מ באמצע הדרך, במערה ברוחב 2.4 מ׳",
+        widths=(2.4,), pillars=[(8.0, 0.1, 0.2)])
+    add("test_02", "קורה נמוכה בתקרה", "התקרה יורדת ל־1.0 מ׳ לאורך חצי מטר",
+        extra=[rbox("beam", 7.9, 0, 1.6, 0.5, 2.0, 1.2, 0.0, OBST)])
+    add("test_03", "מדרגה ברצפה", "בליטה של 25 ס״מ ברצפה לאורך 2 מ׳, לכל הרוחב",
+        extra=[rbox("floor_step", 8.0, 0, 0.125, 2.0, 2.0, 0.25, 0.0, OBST)])
+    add("test_04", "היצרות", "המערה נהיית צרה ל־1.1 מ׳ לאורך 2 מ׳",
+        extra=[rbox("choke_l", 8.0, 0.775, 1.1, 2.0, 0.45, 2.2, 0.0, OBST),
+               rbox("choke_r", 8.0, -0.775, 1.1, 2.0, 0.45, 2.2, 0.0, OBST)])
+    add("test_05", "פנייה של 90° ימינה", "8 מ׳ ישר ואז פנייה חדה ימינה",
+        points=[(-1.5, 0), (8, 0), (8, -8)], widths=(2.0, 2.0), heights=(2.2, 2.2))
+    add("test_06", "עיקול S", "45° שמאלה ומיד 45° ימינה",
+        points=[(-1.5, 0), (4, 0), (8, 4), (14, 4)], widths=(2.0, 2.0, 2.0), heights=(2.2, 2.2, 2.2))
+    add("test_07", "בליטה מהקיר", "סלע בולט 90 ס״מ מהקיר השמאלי, ונשאר מעבר של 1.5 מ׳ מימין",
+        widths=(2.4,), extra=[rbox("bulge", 8.0, 0.75, 1.1, 2.0, 0.9, 2.2, 0.0, OBST)])
+    add("test_08", "צינור תלוי", "צינור לרוחב המערה בגובה 0.95 מ׳ (עובי 15 ס״מ)",
+        extra=[rbox("pipe", 8.0, 0, 1.025, 0.15, 2.0, 0.15, 0.0, OBST)])
+    add("test_09", "פתח בקיר", "קיר לרוחב המערה עם פתח של 1.0 × 1.3 מ׳ באמצע",
+        extra=[rbox("door_l", 8.0, 0.75, 1.1, 0.2, 0.5, 2.2, 0.0, OBST),
+               rbox("door_r", 8.0, -0.75, 1.1, 0.2, 0.5, 2.2, 0.0, OBST),
+               rbox("door_top", 8.0, 0, 1.75, 0.2, 1.0, 0.9, 0.0, OBST)])
+    add("test_10", "צינור נמוך וצר", "קטע של 4 מ׳ ברוחב 1.2 ובגובה 0.95 מ׳",
+        points=[(-1.5, 0), (6, 0), (10, 0), (16, 0)], widths=(2.0, 1.2, 2.0), heights=(2.2, 0.95, 2.2))
+    return T
+
+
 def main():
     rock_texture(HERE / "textures" / "rock.png")
     hard_body, hard_meta = tunnel_hard()
     (HERE / "tunnel_hard.json").write_text(json.dumps(hard_meta, indent=1), encoding="utf-8", newline="\n")
+    test_worlds = {}
+    for name, (body, meta) in tests().items():
+        (HERE / f"{name}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n")
+        test_worlds[name] = world(name, body)
     out = {
+        **test_worlds,
         "tunnel_hard": world("tunnel_hard", hard_body),
         "tunnel_box": world("tunnel_box", tunnel_box()),
         "subt_cave": world("subt_cave", subt_cave()),

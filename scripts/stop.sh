@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Stop what launch_headless.sh started (by PID only: never `pkill gz` / `killall`).
+# stop.sh [instance]: stop what launch_headless.sh started (by PID only: never `pkill gz` / `killall`).
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-f="$REPO_DIR/logs/run.pids"
+N="${1:-0}"; SFX=""; [ "$N" = 0 ] || SFX="$N"
+f="$REPO_DIR/logs/run$SFX.pids"
 [ -f "$f" ] || { echo "nothing running (no $f)"; exit 0; }
 pids=$(cat "$f")
 echo "stopping $pids"

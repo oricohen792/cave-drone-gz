@@ -35,7 +35,7 @@ from pathlib import Path
 import pygame
 from pymavlink import mavutil
 
-from tunnel_pilot import TunnelPilot
+from rob1 import Rob1 as TunnelPilot
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -234,8 +234,10 @@ class Sim:
     def reset(self, spawn):
         """Teleport the model back to the start (Gazebo set_pose service)."""
         self.repair()
-        x, y, z = spawn
-        req = f'name: "{MODEL}", position: {{x: {x}, y: {y}, z: {z}}}, orientation: {{w: 1}}'
+        x, y, z = spawn[:3]
+        yaw_ = math.radians(spawn[3]) if len(spawn) > 3 else 0.0     # optional 4th value: heading, deg (0 = +x)
+        req = (f'name: "{MODEL}", position: {{x: {x}, y: {y}, z: {z}}}, '
+               f'orientation: {{w: {math.cos(yaw_ / 2)}, z: {math.sin(yaw_ / 2)}}}')
         subprocess.run(["gz", "service", "-s", f"/world/{self.world}/set_pose", "--reqtype", "gz.msgs.Pose",
                         "--reptype", "gz.msgs.Boolean", "--timeout", "2000", "--req", req],
                        capture_output=True)
@@ -244,9 +246,10 @@ class Sim:
         time.sleep(0.5)
         ekf = Path(os.environ.get("PX4_DIR", str(Path.home() / "PX4-Autopilot"))) / "build/px4_sitl_default/bin/px4-ekf2"
         if ekf.exists():
-            subprocess.run([str(ekf), "--instance", "0", "stop"], capture_output=True)
+            inst = os.environ.get("PX4_INSTANCE", "0")
+            subprocess.run([str(ekf), "--instance", inst, "stop"], capture_output=True)
             time.sleep(0.3)
-            subprocess.run([str(ekf), "--instance", "0", "start"], capture_output=True)
+            subprocess.run([str(ekf), "--instance", inst, "start"], capture_output=True)
 
 
 # ------------------------------------------------------------------ score
@@ -412,7 +415,12 @@ def ui_scale():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--world", default=None)
-    ap.add_argument("--url", default="udpin:127.0.0.1:14540")
+    ap.add_argument("--url", default=None, help="default udpin:127.0.0.1:14540+instance")
+    ap.add_argument("--instance", type=int, default=0, help="PX4 instance (parallel sims: 0, 1, 2 ...)")
+    ap.add_argument("--quit-after-crash", action="store_true", help="close 4 s after a crash (tests)")
+    ap.add_argument("--result", default=None, help="write the run's result (JSON) here at exit")
+    ap.add_argument("--win-scale", type=float, default=1.0, help="window size factor (tile several windows)")
+    ap.add_argument("--win-pos", default=None, help="window position x,y (pixels)")
     ap.add_argument("--spawn", default=os.environ.get("SPAWN", "0,0,0.25"))
     ap.add_argument("--snapshot", default=None, help="save the window image to this PNG every 2 s")
     ap.add_argument("--take-control", action="store_true", help="press TAKE CONTROL 3 s after start")
@@ -420,12 +428,16 @@ def main():
     ap.add_argument("--reset", action="store_true", help="back to the start (R) right after connecting")
     ap.add_argument("--record", default=None, help="save the window as JPEG frames into this folder (10 fps)")
     ap.add_argument("--quit-after-land", action="store_true", help="close 3 s after the autopilot has landed")
+    ap.add_argument("--pilot-log", action="store_true", help="print the autopilot's inputs and decisions every 0.5 s")
     ap.add_argument("--selftest", action="store_true",
                     help="no keyboard: scripted take off / forward / stop / land, prints the result")
     args = ap.parse_args()
     if args.selftest or args.hidden:
         os.environ["SDL_VIDEODRIVER"] = "dummy"
-    os.environ.setdefault("SDL_VIDEO_WINDOW_POS", "20,20")
+    os.environ["PX4_INSTANCE"] = str(args.instance)
+    if args.url is None:
+        args.url = f"udpin:127.0.0.1:{14540 + args.instance}"
+    os.environ["SDL_VIDEO_WINDOW_POS"] = args.win_pos or os.environ.get("SDL_VIDEO_WINDOW_POS", "20,20")
 
     world = args.world
     if world is None:
@@ -446,7 +458,7 @@ def main():
     # fit the screen (WSLg + Windows display scaling can make a fixed size spill off-screen)
     W = max(800, min(1200, int(info.current_w * 0.8))) if info.current_w > 0 else 1000
     H = max(520, min(700, int(info.current_h * 0.8))) if info.current_h > 0 else 620
-    ui_k = ui_scale()
+    ui_k = ui_scale() * args.win_scale
     win = pygame.display.set_mode((int(W * ui_k), int(H * ui_k)), pygame.RESIZABLE)
     scr = pygame.Surface((W, H))         # draw at design size, scale to the window
     pygame.display.set_caption(f"cave drone: {world}  (keyboard)")
@@ -483,7 +495,8 @@ def main():
 
     stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
     auto = {"phase": None, "t": 0.0, "tries": 0, "msg": ""}   # auto restart after a crash
-    pilot = TunnelPilot(min_dist=15.0)
+    # finish (land at the end wall) only after most of the cave: short test caves are ~17 m
+    pilot = TunnelPilot(min_dist=min(15.0, 0.6 * track.length) if track.winding else 15.0)
     ctl = {"ap": False, "start": (0.0, 0.0), "t_cmd": 0.0, "cmd": (0.0, 0.0, 0.0), "phase": ""}
     BUTTON = pygame.Rect(VIEW_W + 15, 10, PANEL_W - 30, 40)
     SENSORS = [   # name, unit, series labels, getter -> list of values
@@ -629,6 +642,15 @@ def main():
             n, e = sim.ned[0], sim.ned[1]
             flown = math.hypot(n - ctl["start"][0], e - ctl["start"][1]) if n == n else 0.0
             vx, vy, vz, phase, narrow = pilot.step(sim.aero, flown)
+            if args.pilot_log and time.time() - ctl.get("t_dbg", 0) > 0.5 and getattr(pilot, "dbg", None):
+                ctl["t_dbg"] = time.time()
+                d_ = pilot.dbg
+                p_ = sim.pose or (float("nan"),) * 4
+                fm = lambda v: f"{v:5.2f}" if isinstance(v, float) and v == v else "  -  "
+                print(f"PILOT x{p_[0]:6.2f} y{p_[1]:6.2f} yawT{math.degrees(p_[3]):6.1f} | df{fm(d_['df'])} dl{fm(d_['dl'])} "
+                      f"dr{fm(d_['dr'])} dfl{fm(d_['dfl'])} dfr{fm(d_['dfr'])} fl{fm(d_['fl'])} ce{fm(d_['ce'])} "
+                      f"psi{fm(d_['psi'])} e{fm(d_['e'])} n{int(d_['narrow'])} {d_['mode']:11s} "
+                      f"vx{fm(d_['vx'])} vy{fm(d_['vy'])} yaw{fm(d_['yaw'])}", flush=True)
             ctl["phase"], ctl["cmd"] = (pilot.mode if phase == "cruise" else phase), (vx, vy, vz)
             if phase == "land":
                 sim.set_mode(4, 6)
@@ -685,7 +707,7 @@ def main():
         if auto["msg"].startswith("restarting the simulation") and now - auto.get("t_restart", 0) > 45:
             auto["msg"] = ""
             sim.status.clear()
-        if not args.selftest:
+        if not args.selftest and not args.quit_after_crash:     # tests: no auto restart
             if auto["phase"] is None and (score.crashed or (a_broken(sim) and not sim.armed)):
                 auto.update(phase="crashed", t=now, ap=ctl["ap"])
                 release(msg_mode=False)              # stop commanding a crashed drone
@@ -915,6 +937,11 @@ def main():
                 pygame.image.save(scr, os.path.join(args.record, f"f{rec['n']:05d}.jpg"))
                 rec["n"] += 1
                 rec["next"] += 1.0 / REC_FPS
+        # --quit-after-crash (tests): disqualified -> stop, no auto restart
+        if args.quit_after_crash and score.crashed:
+            rec["crashed"] = rec.get("crashed") or time.time()
+            if time.time() - rec["crashed"] > 4:
+                running = False; print("exit: crashed", flush=True)
         # --quit-after-land: the autopilot flew to the end and PX4 disarmed after landing
         if args.quit_after_land:
             if ctl["phase"] == "land" and not sim.armed:
@@ -923,6 +950,20 @@ def main():
                     running = False; print("exit: landed at the end", flush=True)
 
     pygame.quit()
+    if args.result:
+        p_ = sim.pose
+        prog = track.progress(p_[0], p_[1]) if p_ else 0.0
+        t_ = ((score.t_end or time.time()) - score.t0) if score.t0 else None
+        res = {"world": world, "title": track.meta.get("title", world), "desc": track.meta.get("desc", ""),
+               "finished": bool(score.t_end and not score.crashed), "crashed": bool(score.crashed),
+               "landed_at_end": ctl.get("phase") == "land",
+               "time_s": round(t_, 1) if t_ else None, "touches": score.touches,
+               "closest_wall_m": round(score.min_wall, 2) if score.min_wall < 99 else None,
+               "progress_m": round(prog, 1), "length_m": round(track.length, 1),
+               "end_pose": [round(v, 2) for v in p_[:3]] if p_ else None}
+        with open(args.result, "w", encoding="utf-8") as f_:
+            json.dump(res, f_, ensure_ascii=False, indent=1)
+        print("result:", json.dumps(res, ensure_ascii=False), flush=True)
     if args.selftest:
         for line in test["log"]:
             print(line)

@@ -1,33 +1,36 @@
 #!/usr/bin/env bash
-# Publish the video page (web/index.html) + the videos it links (logs/*.mp4) on the shared EC2
-# host: Caddy file_server at https://cave.16-76-185-174.sslip.io (HTTPS via sslip.io).
+# Publish the drone site on the shared EC2 host (Caddy file_server, HTTPS via sslip.io):
+#   https://cave.16-76-185-174.sslip.io        web/index.html  (the drones menu)
+#   .../tests.html                              Rob1 and its tests: results + one video per test
+# Test results come from logs/tests/<test>.json + .mp4 (scripts/run_tests.sh); notes written by
+# hand per test are in web/test_notes.json. Everything is rebuilt: what is not here is removed.
 set -euo pipefail
 HOST=ec2-user@16.76.185.174
 KEY=~/.ssh/kakabot-exchange.pem
 cd "$(dirname "$0")/.."
-# the videos the page links to must all exist locally
-vids=$(grep -oh 'videos/[A-Za-z0-9_.-]*\.mp4' web/*.html | sort -u | sed 's#videos/##')
-for v in $vids; do [ -f "logs/$v" ] || { echo "missing logs/$v"; exit 1; }; done
-rm -rf /tmp/cave-web && mkdir -p /tmp/cave-web/videos
+rm -rf /tmp/cave-web && mkdir -p /tmp/cave-web/tests
 cp web/*.html /tmp/cave-web/
-for v in $vids; do cp "logs/$v" /tmp/cave-web/videos/; done
-# every other recording the simulation made (logs/*.mp4) goes up too, listed in videos/list.json
-# (videos.html shows them under "all recordings", newest first)
-for f in logs/*.mp4; do [ -f "$f" ] && cp -n "$f" /tmp/cave-web/videos/; done
+for f in logs/tests/test_*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/tests/; done
 PYTHON=$(for c in python python3; do "$c" -c 1 >/dev/null 2>&1 && { echo "$c"; break; }; done)
-D=$(cygpath -w /tmp/cave-web/videos 2>/dev/null || echo /tmp/cave-web/videos) "$PYTHON" - <<'PY'
-import json, os, time
+D=$(cygpath -w /tmp/cave-web/tests 2>/dev/null || echo /tmp/cave-web/tests) "$PYTHON" - <<'PY'
+import glob, json, os
 d = os.environ["D"]
-items = []
-for n in os.listdir(d):
-    if n.endswith(".mp4"):
-        src = os.path.join("logs", n)
-        t = os.path.getmtime(src) if os.path.exists(src) else os.path.getmtime(os.path.join(d, n))
-        items.append({"file": n, "mtime": int(t), "mb": round(os.path.getsize(os.path.join(d, n)) / 1e6, 1),
-                      "date": time.strftime("%d.%m.%Y %H:%M", time.localtime(t))})
-items.sort(key=lambda i: -i["mtime"])
-json.dump(items, open(os.path.join(d, "list.json"), "w"), ensure_ascii=False, indent=1)
-print(len(items), "videos")
+notes = json.load(open("web/test_notes.json", encoding="utf-8")) if os.path.exists("web/test_notes.json") else {}
+res = []
+for f in sorted(glob.glob("logs/tests/test_*.json")):
+    t = json.load(open(f, encoding="utf-8"))
+    name = os.path.basename(f)[:-5]
+    meta_p = f"worlds/{name}.json"
+    if os.path.exists(meta_p):
+        m = json.load(open(meta_p, encoding="utf-8"))
+        t.setdefault("title", m.get("title", name)); t.setdefault("desc", m.get("desc", ""))
+    t["video"] = name + ".mp4" if os.path.exists(os.path.join(d, name + ".mp4")) else None
+    if name in notes:
+        t["note"] = notes[name]
+    res.append(t)
+json.dump({"robot": "Rob1", "results": res}, open(os.path.join(d, "results.json"), "w", encoding="utf-8"),
+          ensure_ascii=False, indent=1)
+print(len(res), "test results")
 PY
 tar -czf /tmp/cave-web.tgz -C /tmp/cave-web . -C "$PWD/deploy" cave.caddy
 scp -i "$KEY" -q /tmp/cave-web.tgz "$HOST":/tmp/

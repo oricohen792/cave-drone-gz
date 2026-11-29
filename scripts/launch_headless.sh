@@ -27,12 +27,16 @@ WORLD="${1:-tunnel_box}"
 PX4_DIR="${PX4_DIR:-$HOME/PX4-Autopilot}"
 PX4_BUILD="$PX4_DIR/build/px4_sitl_default"
 SPAWN="${SPAWN:-0,0,0.25}"
-MAV_LISTEN="${MAV_LISTEN:-14555}"
+INSTANCE="${INSTANCE:-0}"   # parallel sims: 0, 1, 2 ... (own Gazebo partition, PX4 instance, ports)
+SFX=""; [ "$INSTANCE" = 0 ] || SFX="$INSTANCE"
+export GZ_PARTITION="cave$INSTANCE"
+MAV_LISTEN="${MAV_LISTEN:-$((14555 + INSTANCE))}"
 BRIDGE="${BRIDGE:-0}"
 DRONE="${DRONE:-flow}"       # flow = x500_flow without GPS (default) | gps = plain x500 with GPS
-LOG_DIR="${LOG_DIR:-$REPO_DIR/logs/$(date +%Y%m%d-%H%M%S)-$WORLD}"
+LOG_DIR="${LOG_DIR:-$REPO_DIR/logs/$(date +%Y%m%d-%H%M%S)${SFX:+-i$SFX}-$WORLD}"
+RUN_PIDS="$REPO_DIR/logs/run$SFX.pids"
 mkdir -p "$LOG_DIR"
-ln -sfn "$LOG_DIR" "$REPO_DIR/logs/latest"
+ln -sfn "$LOG_DIR" "$REPO_DIR/logs/latest$SFX"
 
 WORLD_SDF="$REPO_DIR/worlds/$WORLD.sdf"
 [ -f "$WORLD_SDF" ] || { echo "no such world: $WORLD_SDF"; exit 1; }
@@ -62,7 +66,7 @@ cleanup() {
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
   sleep 1
   for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null || true; done
-  rm -f "$REPO_DIR/logs/run.pids"
+  rm -f "$RUN_PIDS"
 }
 trap cleanup EXIT INT TERM
 
@@ -77,9 +81,14 @@ done
 gz service -l | grep -q "^/world/$WORLD/scene/info" || { echo "Gazebo did not start; see $LOG_DIR/gz.log"; exit 1; }
 
 # ---- 2. uXRCE-DDS agent (PX4 <-> ROS 2)
-echo "[2/4] MicroXRCEAgent udp4 :8888"
-MicroXRCEAgent udp4 -p 8888 > "$LOG_DIR/xrce.log" 2>&1 &
-PIDS+=($!)
+if [ "$INSTANCE" = 0 ]; then       # one agent is enough (instance 0 only)
+  echo "[2/4] MicroXRCEAgent udp4 :8888"
+  MicroXRCEAgent udp4 -p 8888 > "$LOG_DIR/xrce.log" 2>&1 &
+  PIDS+=($!)
+fi
+# PX4 working dir: rootfs for instance 0 (as before), its own folder for the others
+PX4_WD="$PX4_BUILD/rootfs"
+if [ "$INSTANCE" != 0 ]; then PX4_WD="$PX4_BUILD/instance_$INSTANCE"; mkdir -p "$PX4_WD"; fi
 
 # ---- 3. PX4 SITL
 # The drone is always named x500_0 (CaveAero, keyboard_fly, autopilot look for that name).
@@ -91,20 +100,20 @@ if [ "$DRONE" = flow ]; then
   gz service -s "/world/$WORLD/create" --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean \
     --timeout 10000 --req "sdf_filename: \"$PX4_DIR/Tools/simulation/gz/models/x500_flow/model.sdf\", name: \"x500_0\", allow_renaming: false, pose: {position: {x: $SX, y: $SY, z: $SZ}}" >/dev/null
   (
-    cd "$PX4_BUILD/rootfs"
+    cd "$PX4_WD"
     PX4_SYS_AUTOSTART=4021 PX4_GZ_MODEL_NAME=x500_0 PX4_GZ_WORLD="$WORLD" \
-      exec "$PX4_BUILD/bin/px4" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
+      exec "$PX4_BUILD/bin/px4" -i "$INSTANCE" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
   ) &
 else
   echo "[3/4] PX4 SITL gz_x500 (GPS) at $SPAWN  (log: $LOG_DIR/px4.log)"
   (
-    cd "$PX4_BUILD/rootfs"
+    cd "$PX4_WD"
     PX4_SYS_AUTOSTART=4001 PX4_SIM_MODEL=gz_x500 PX4_GZ_WORLD="$WORLD" PX4_GZ_MODEL_POSE="$SPAWN" \
-      exec "$PX4_BUILD/bin/px4" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
+      exec "$PX4_BUILD/bin/px4" -i "$INSTANCE" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
   ) &
 fi
 PIDS+=($!)
-echo "${PIDS[*]}" > "$REPO_DIR/logs/run.pids"
+echo "${PIDS[*]}" > "$RUN_PIDS"
 
 # Ready = estimator up and only waiting for a ground station (QGC / keyboard_fly / fly_test
 # connect next), or already "Ready for takeoff".
@@ -116,44 +125,44 @@ done
 grep -qE "$READY_RE" "$LOG_DIR/px4.log" || { echo "PX4 not ready; see $LOG_DIR/px4.log"; grep -v uxrce "$LOG_DIR/px4.log" | tail -20; exit 1; }
 echo "      PX4 ready"
 # take off to 1 m, not PX4's default 2.5 m (above the 2.2 m tunnel ceiling)
-"$PX4_BUILD/bin/px4-param" --instance 0 set MIS_TAKEOFF_ALT "${TAKEOFF_ALT:-1.0}" >/dev/null 2>&1 || true
+"$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set MIS_TAKEOFF_ALT "${TAKEOFF_ALT:-1.0}" >/dev/null 2>&1 || true
 # indoor / tunnel flying limits for manual (keyboard / RC) Position mode: PX4's defaults
 # (10 m/s horizontal) put the drone into the first wall in a 2 m tunnel
 # NOTE: PX4 flight termination (CBRK_FLIGHTTERM 0) is NOT used: it latches until a PX4 reboot,
 # so after one crash nothing could take off again. keyboard_fly / fly_test kill the motors
 # (force disarm) the moment CaveAero reports a broken prop instead, like a pilot's kill switch.
-"$PX4_BUILD/bin/px4-param" --instance 0 set CBRK_FLIGHTTERM 121212 >/dev/null 2>&1 || true
+"$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set CBRK_FLIGHTTERM 121212 >/dev/null 2>&1 || true
 # ESC failure detection: the sim has no real ESC telemetry; a broken prop (CaveAero) was read as an
 # ESC failure -> flight termination, latched until a PX4 restart ("Flight termination active").
-"$PX4_BUILD/bin/px4-param" --instance 0 set FD_ESCS_EN 0 >/dev/null 2>&1 || true
+"$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set FD_ESCS_EN 0 >/dev/null 2>&1 || true
 # MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
 # the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
 if [ "$DRONE" = flow ]; then
   # EKF2 without GPS: optical flow for horizontal velocity, range finder for height above the
   # floor (baro stays the height reference: the lidar also sees steps, not one flat ground)
   for kv in "EKF2_GPS_CTRL 0" "EKF2_OF_CTRL 1" "EKF2_RNG_CTRL 1" "COM_ARM_WO_GPS 1"; do
-    "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
+    "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set $kv >/dev/null 2>&1 || true
   done
 fi
 echo "$DRONE" > "$LOG_DIR/drone"
 # RC loss does not stop an offboard (autopilot) flight: keyboard_fly streams MANUAL_CONTROL while
 # you fly by keyboard and stops when the autopilot takes over, which PX4 read as "RC lost" -> land.
-"$PX4_BUILD/bin/px4-param" --instance 0 set COM_RCL_EXCEPT 4 >/dev/null 2>&1 || true
+"$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set COM_RCL_EXCEPT 4 >/dev/null 2>&1 || true
 for kv in "MPC_POS_MODE 0" "MPC_VEL_MANUAL ${MAN_VEL:-1.5}" "MPC_Z_VEL_MAX_UP 1.0" "MPC_Z_VEL_MAX_DN 0.8" "MPC_MAN_Y_MAX 90" "MPC_ACC_HOR_MAX 4.0"; do
-  "$PX4_BUILD/bin/px4-param" --instance 0 set $kv >/dev/null 2>&1 || true
+  "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set $kv >/dev/null 2>&1 || true
 done
 
 # ---- 4. MAVLink to QGroundControl
 PX4CMD="$PX4_BUILD/bin/px4-mavlink"
 # No "-m": PX4's default (normal) stream set. "-m normal" is not a valid value: the start
 # printed usage and silently did nothing, so these ports never opened before.
-"$PX4CMD" --instance 0 start -u "$MAV_LISTEN" -r 4000000 >/dev/null 2>&1 \
+"$PX4CMD" --instance "$INSTANCE" start -u "$MAV_LISTEN" -r 4000000 >/dev/null 2>&1 \
   && echo "[4/4] MAVLink: listening on UDP $MAV_LISTEN (QGC: add UDP link to <this-host>:$MAV_LISTEN)"
 # local scripts (autopilot.py): PX4 sends to 127.0.0.1:14591 and listens on 14590
-"$PX4CMD" --instance 0 start -u 14590 -o 14591 -r 4000000 -m onboard >/dev/null 2>&1 \
-  && echo "      MAVLink: scripts on udpin:127.0.0.1:14591"
-if [ -n "${QGC_IP:-}" ]; then
-  "$PX4CMD" --instance 0 start -u 14600 -t "$QGC_IP" -o 14550 -r 4000000 >/dev/null 2>&1 \
+"$PX4CMD" --instance "$INSTANCE" start -u $((14590 + 10 * INSTANCE)) -o $((14591 + 10 * INSTANCE)) -r 4000000 -m onboard >/dev/null 2>&1 \
+  && echo "      MAVLink: scripts on udpin:127.0.0.1:$((14591 + 10 * INSTANCE))"
+if [ -n "${QGC_IP:-}" ] && [ "$INSTANCE" = 0 ]; then
+  "$PX4CMD" --instance "$INSTANCE" start -u 14600 -t "$QGC_IP" -o 14550 -r 4000000 >/dev/null 2>&1 \
     && echo "      MAVLink: pushing to QGroundControl at $QGC_IP:14550"
 fi
 
@@ -166,7 +175,7 @@ if [ "$BRIDGE" = 1 ]; then
   PIDS+=($!)
   echo "      ROS 2 bridge: /cave_aero/* -> std_msgs/Float64 (open PlotJuggler: ros2 run plotjuggler plotjuggler)"
 fi
-echo "${PIDS[*]}" > "$REPO_DIR/logs/run.pids"
+echo "${PIDS[*]}" > "$RUN_PIDS"
 
 cat <<EOF
 
