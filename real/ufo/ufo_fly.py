@@ -266,6 +266,9 @@ def main():
     while running:
         while plan and time.time() >= plan[0][0]:
             _, step = plan.pop(0)
+            if step.startswith("takeoff") and (not drone.last_reply or time.time() - drone.last_reply > 2):
+                # no answer from the drone (PC not on its WiFi, drone off): do not run a flight script blind
+                print("ABORT: no reply from the drone before takeoff"); plan.clear(); running = False; break
             if step == "calib": drone.press(CALIB, 2.0)
             elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "takeoff1": drone.press(TAKEOFF, 1.0)
