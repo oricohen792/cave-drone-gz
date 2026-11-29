@@ -24,7 +24,9 @@ for f in sorted(glob.glob("logs/tests/test_*.json")):
     if os.path.exists(meta_p):
         m = json.load(open(meta_p, encoding="utf-8"))
         t.setdefault("title", m.get("title", name)); t.setdefault("desc", m.get("desc", ""))
-    t["video"] = name + ".mp4" if os.path.exists(os.path.join(d, name + ".mp4")) else None
+    vp = os.path.join(d, name + ".mp4")
+    # version stamp in the URL: a browser holding an older video of the same name loads the new one
+    t["video"] = f"{name}.mp4?v={int(os.path.getmtime(vp))}" if os.path.exists(vp) else None
     if name in notes:
         t["note"] = notes[name]
     res.append(t)

@@ -1,7 +1,7 @@
 cave.16-76-185-174.sslip.io {
 	encode gzip
 	header Strict-Transport-Security "max-age=31536000"
-	header /tests/*.mp4 Cache-Control "public, max-age=86400"
+	header /tests/*.mp4 Cache-Control "no-cache"   # revalidate (ETag): a new run under the same name showed the old video
 	# Go's built-in MIME table has no .mp4 and the host has no /etc/mime.types entry for it
 	header /tests/*.mp4 Content-Type "video/mp4"
 	root * /srv/cave
