@@ -361,7 +361,9 @@ def main():
             corr = (0, 0, 0)
         # fence (down camera): the camera cannot see furniture, so keep it near the spot it locked on; if the floor
         # moved more than FENCE_PX since the lock (~40 cm at hover height), land at once (Ori: stay away from the dresser)
-        if fence_on and hold_on and cam == "down" and np.hypot(*vh.odo) > FENCE_PX and plan:
+        # front camera fence: the picture grew 30 % since the lock = it got much closer to what it faces (the TV)
+        too_close = cam == "front" and vh.last.get("ok") and vh.last.get("s", 1.0) > 1.3
+        if fence_on and hold_on and plan and (too_close or (cam == "down" and np.hypot(*vh.odo) > FENCE_PX)):
             print(f"FENCE: moved {np.hypot(*vh.odo):.0f} px from the lock point -> land")
             plan.clear(); hold_on = fence_on = False
             tl = time.time()
