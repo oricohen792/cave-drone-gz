@@ -26,7 +26,7 @@ from vision_hold import VisionHold
 
 IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
-TAKEOFF, LAND, EMERG = 0x01, 0x02, 0x04
+TAKEOFF, LAND, EMERG, CALIB = 0x01, 0x02, 0x04, 0x80
 AMOUNTS = {1: 35, 2: 70, 3: 120}
 TAKEOFF_S = 0.5   # 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +51,7 @@ class Drone:
         self.lock = threading.Lock()
         self.active = False                     # False: 08 01 (motors off), True: stick packets
         self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
+        self.calibrating = False
         self.flag, self.flag_from, self.flag_until = 0, 0.0, 0.0   # a flag is held for a while, like the app
         self.last_reply, self.reply = 0.0, ""
         self.ping_ms = None
@@ -62,6 +63,11 @@ class Drone:
     def press(self, flag, secs):
         with self.lock:
             now, lead = time.time(), 0.0
+            if flag == CALIB:
+                if self.active:          # calibrate only on the ground, from standby
+                    return
+                self.active, self.calibrating = True, True
+                self.sticks.update(roll=128, pitch=128, thr=128, yaw=128)
             if flag == TAKEOFF and not self.active:
                 # the drone ignored a takeoff sent straight out of standby (20261129-174555); the first hop that
                 # flew had 1.5 s of neutral stick packets first -> enter control mode, then takeoff
@@ -80,6 +86,8 @@ class Drone:
             with self.lock:
                 now = time.time()
                 flag = self.flag if self.flag_from <= now < self.flag_until else 0
+                if not flag and self.flag == CALIB and now >= self.flag_until and self.calibrating:
+                    self.active, self.flag, self.calibrating = False, 0, False     # calibration done -> standby
                 if not flag and self.flag == EMERG and now >= self.flag_until:      # emergency done -> back to standby, motors off
                     self.active, self.flag = False, 0
                     self.sticks.update(thr=128)
@@ -179,6 +187,10 @@ def main():
     # SPACE (stop) / L (land) / ESC still work and cancel the script.
     import sys
     auto = float(sys.argv[sys.argv.index("--auto") + 1]) if "--auto" in sys.argv else None
+    if "--calibrate" in sys.argv:   # gyro calibration, then quit
+        plan_cal = True
+    else:
+        plan_cal = False
     plan = []
     if auto:
         t = time.time() + 3
@@ -186,11 +198,15 @@ def main():
         plan = [(t, "takeoff"), (t + 1.5 + TAKEOFF_S, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
     vh, hold_on, corr = VisionHold(), False, (0, 0, 0)
     last_frame, last_frame_t = None, time.time()
+    if plan_cal:
+        t = time.time() + 2
+        plan = [(t, "calib"), (t + 4.0, "quit")]
     clock, running = pygame.time.Clock(), True
     while running:
         while plan and time.time() >= plan[0][0]:
             _, step = plan.pop(0)
-            if step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
+            if step == "calib": drone.press(CALIB, 2.0)
+            elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "land": hold_on = False; drone.press(LAND, 1.0)
             elif step == "thr0":
@@ -218,6 +234,8 @@ def main():
                     amount = int(pygame.key.name(k))
                 elif k == pygame.K_r:
                     rot = (rot + 1) % 4
+                elif k == pygame.K_c:      # gyro calibration: drone flat on the floor, motors off
+                    drone.press(CALIB, 2.0)
                 elif k == pygame.K_h:      # vision hold: keep the picture where it is now
                     hold_on = (not hold_on) and video.frame is not None and vh.set_ref(video.frame)
                 elif k == pygame.K_v:
@@ -257,7 +275,7 @@ def main():
         # overlay
         age = time.time() - drone.last_reply if drone.last_reply else 99
         link_ok = age < 2.5
-        mode = {TAKEOFF: "TAKEOFF", LAND: "LAND", EMERG: "STOP"}.get(flag, "FLYING" if active else "STANDBY (motors off)")
+        mode = {TAKEOFF: "TAKEOFF", LAND: "LAND", EMERG: "STOP", CALIB: "CALIBRATING (keep still)"}.get(flag, "FLYING" if active else "STANDBY (motors off)")
         col = (255, 80, 80) if flag == EMERG else (255, 210, 60) if flag else (90, 230, 120) if active else (170, 170, 170)
         screen.blit(big.render(mode, True, col), (12, 8))
         screen.blit(font.render(f"link {'OK' if link_ok else 'LOST'}  ping {drone.ping_ms} ms  video {video.fps:4.1f} fps"
@@ -276,7 +294,7 @@ def main():
             pygame.draw.rect(screen, (90, 170, 255), (x + 80, y0, int((v - 128) / 127 * 80), 14) if v >= 128
                              else (x + 80 + int((v - 128) / 127 * 80), y0, int((128 - v) / 127 * 80), 14))
             screen.blit(font.render(f"{n} {v}", True, (220, 220, 220)), (x, y0 + 18))
-        help_ = ["T takeoff   L land   SPACE = STOP (motors off)   ESC land+quit",
+        help_ = ["T takeoff  L land  SPACE = STOP  ESC land+quit  C calibrate (on floor)",
                  "W/S fwd/back  A/D left/right  arrows: climb/descend, turn",
                  f"1/2/3 amount ({AMOUNTS[amount]})  H vision hold {'ON' if hold_on else 'off'}  R rotate  V rec",
                  f"sent: {drone.sent.hex(' ')}   reply: {drone.reply}"]
