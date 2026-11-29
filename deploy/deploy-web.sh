@@ -10,7 +10,7 @@ KEY=~/.ssh/kakabot-exchange.pem
 cd "$(dirname "$0")/.."
 rm -rf /tmp/cave-web && mkdir -p /tmp/cave-web/tests
 cp web/*.html /tmp/cave-web/
-for f in logs/tests/test_*.mp4 logs/final/*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/tests/; done
+for f in logs/tests/test_*.mp4 logs/tests/blind_*.mp4 logs/final/*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/tests/; done
 PYTHON=$(for c in python python3; do "$c" -c 1 >/dev/null 2>&1 && { echo "$c"; break; }; done)
 D=$(cygpath -w /tmp/cave-web/tests 2>/dev/null || echo /tmp/cave-web/tests) "$PYTHON" - <<'PY'
 import glob, json, os
@@ -36,7 +36,20 @@ if os.path.exists("logs/final/tunnel_hard.json"):
     final = json.load(open("logs/final/tunnel_hard.json", encoding="utf-8"))
     final["video"] = "tunnel_hard.mp4" if os.path.exists(os.path.join(d, "tunnel_hard.mp4")) else None
     final["note"] = notes.get("tunnel_hard", "")
-json.dump({"robot": "Rob1", "results": res, "final": final},
+# blind tests: caves Rob1 never saw, run without changing it (logs/tests/blind_*.json + .mp4)
+blind = []
+for f in sorted(glob.glob("logs/tests/blind_*.json")):
+    t = json.load(open(f, encoding="utf-8"))
+    name = os.path.basename(f)[:-5]
+    meta_p = f"worlds/{name}.json"
+    if os.path.exists(meta_p):
+        m = json.load(open(meta_p, encoding="utf-8"))
+        t["title"], t["desc"], t["pillars"] = m.get("title", name), m.get("desc", ""), m.get("pillars")
+    vp = os.path.join(d, name + ".mp4")
+    t["video"] = f"{name}.mp4?v={int(os.path.getmtime(vp))}" if os.path.exists(vp) else None
+    t["note"] = notes.get(name, "")
+    blind.append(t)
+json.dump({"robot": "Rob1", "results": res, "final": final, "blind": blind},
           open(os.path.join(d, "results.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(len(res), "test results")
 PY

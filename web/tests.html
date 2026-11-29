@@ -183,6 +183,7 @@ footer{margin-top:22px;color:var(--muted);font-size:14px}
   </section>
   <div id="final"></div>
   <div class="grid" id="tests"></div>
+  <div id="blind"></div>
 </main>
 <footer>הקוד בריפו הפרטי cave-drone-gz: Rob1 נמצא ב־scripts/rob1.py והמבחנים ב־worlds/gen_worlds.py.</footer>
 </div>
@@ -245,6 +246,31 @@ fetch('tests/results.json', {cache: 'no-store'}).then(function (r) { return r.js
     if (t.video) { var v = el('video'); v.controls = true; v.preload = 'metadata'; v.src = 'tests/' + t.video; c.appendChild(v); }
     if (t.note) c.appendChild(el('p', 'why', t.note));
     g.appendChild(c);
+  });
+  // blind tests (at the end): a cave Rob1 never saw, Rob1 not changed for it
+  (data.blind || []).forEach(function (t) {
+    var c = el('section', 'card');
+    var h = el('div', 'head'); h.appendChild(el('div', 'num', '?'));
+    var hd = el('div'); hd.appendChild(el('h2', null, t.title)); hd.appendChild(el('p', null, t.desc));
+    var ch = el('div', 'chips');
+    if (t.finished) ch.appendChild(el('span', 'chip ok', 'עבר בלי לגעת'));
+    else if (t.crashed) ch.appendChild(el('span', 'chip bad', 'התרסק'));
+    else if (t.reached_end) ch.appendChild(el('span', 'chip bad', 'הגיע לסוף, אבל נגע'));
+    else ch.appendChild(el('span', 'chip mid', 'לא סיים'));
+    if (t.time_s != null) ch.appendChild(el('span', 'chip', t.time_s + ' שניות'));
+    if (t.progress_m != null) ch.appendChild(el('span', 'chip', 'הגיע ל־' + t.progress_m + ' מתוך ' + t.length_m + ' מ׳'));
+    if (t.closest_prop_gap_m != null) ch.appendChild(el('span', 'chip', 'הכי קרוב: קצה מדחף ' + Math.round(t.closest_prop_gap_m * 100) + ' ס״מ ממכשול'));
+    if (t.touches) ch.appendChild(el('span', 'chip', t.touches + ' נגיעות'));
+    hd.appendChild(ch); h.appendChild(hd); c.appendChild(h);
+    if (t.video) { var v = el('video'); v.controls = true; v.preload = 'metadata'; v.src = 'tests/' + t.video; c.appendChild(v); }
+    if (t.note) c.appendChild(el('p', 'why', t.note));
+    var box = document.getElementById('blind');
+    if (!box.firstChild) {
+      var hh = el('h2', null, 'מבחן עיוור'); hh.style.cssText = 'font-family:var(--display);margin:8px 2px 0';
+      box.appendChild(hh);
+      box.appendChild(el('p', null, 'מסלול ש־Rob1 לא ראה אף פעם, ו־Rob1 לא שונה לפניו. כאן רואים אם הוא באמת יודע לטוס, או רק עבר את המבחן שעליו תוקן.'));
+    }
+    box.appendChild(c);
   });
   applyRate();
 }).catch(function () { document.getElementById('tests').appendChild(el('p', null, 'אין עדיין תוצאות.')); });
