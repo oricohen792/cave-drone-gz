@@ -178,7 +178,7 @@ def main():
         logf = open(os.path.join(rec_dir, "log.csv"), "w", newline="", encoding="utf-8")
         logw = csv.writer(logf)
         logw.writerow(["t", "mode", "roll", "pitch", "throttle", "yaw", "flag", "packet", "reply_age_s", "ping_ms", "video_fps",
-                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "img_vx", "img_vy", "relocks", "corr_roll", "corr_pitch", "corr_thr", "trim_roll", "trim_pitch"])
+                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "img_vx", "img_vy", "relocks", "corr_roll", "corr_pitch", "corr_thr", "trim_roll", "trim_pitch", "img_rot_deg"])
 
     def stop_rec():
         nonlocal writer, logf
@@ -209,7 +209,10 @@ def main():
         trim0 = tuple(json.load(open(trim_path))["trim"])
     except Exception:
         trim0 = (0.0, 0.0)
-    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35, trim=trim0), False, (0, 0, 0)
+    cam = "down" if "--down" in sys.argv else "front"     # --down: the lens is tilted to the floor
+    if cam == "down":
+        trim0 = (0.0, 0.0)          # the front-camera trim does not apply to the down camera's axes
+    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35, trim=trim0, camera=cam), False, (0, 0, 0)
     print("starting trim (roll, pitch):", trim0)
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
@@ -223,6 +226,9 @@ def main():
         #   right into the cabinet in 20261129-183608 without it)
         plan = [(t, "takeoff1"), (t + 1.5 + 1.0 + 0.5, "land"), (t + 3.3, "hold_xy"), (t + 4.0, "thr0"),
                 (t + 7.0, "hold_off"), (t + 7.0, "stop"), (t + 9.0, "quit")]
+    if "--handtest" in sys.argv:
+        # motors stay off (standby sends only 08 01); the hold measures while Ori moves the drone by hand
+        plan = [(time.time() + 3, "handref")]
     if plan_cal:
         t = time.time() + 2
         plan = [(t, "calib"), (t + 4.0, "quit")]
@@ -242,6 +248,7 @@ def main():
                 hold_xy_only = True
                 hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "hold_off": hold_on = False
+            elif step == "handref": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "thr0":
                 with drone.lock: drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
             elif step == "stop": drone.emergency()
@@ -323,10 +330,10 @@ def main():
         screen.blit(font.render(f"link {'OK' if link_ok else 'LOST'}  ping {drone.ping_ms} ms  video {video.fps:4.1f} fps"
                                 f"{'  REC' if writer else ''}", True, (90, 230, 120) if link_ok else (255, 80, 80)), (12, 48))
         hm = vh.last
-        if hold_on:
+        if hold_on or "--handtest" in sys.argv:
             screen.blit(font.render(f"VISION HOLD {'OK' if hm['ok'] else 'LOST'}  shift x {hm['tx']:+.0f} y {hm['ty']:+.0f} px"
                                     f" vel {hm.get('vx', 0):+.0f},{hm.get('vy', 0):+.0f}/s scale {hm['s']:.2f} pts {hm['n']} relock {hm.get('relocks', 0)}"
-                                    f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}  trim r{vh.trim[0]:+.0f} p{vh.trim[1]:+.0f}",
+                                    f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}  rot {hm.get('ang', 0):+.0f}deg  trim r{vh.trim[0]:+.0f} p{vh.trim[1]:+.0f}",
                                     True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
         y0 = 650
         bars = [("roll", st["roll"]), ("pitch", st["pitch"]), ("throttle", st["thr"]), ("yaw", st["yaw"])]
@@ -351,7 +358,8 @@ def main():
             logw.writerow([f"{time.time() - t_start:.2f}", mode, st["roll"], st["pitch"], st["thr"], st["yaw"], flag,
                            drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}", int(hold_on),
                            f"{hm['tx']:.1f}", f"{hm['ty']:.1f}", f"{hm['s']:.3f}", hm["n"], f"{hm.get('vx', 0):.0f}",
-                           f"{hm.get('vy', 0):.0f}", hm.get("relocks", 0), *corr, f"{vh.trim[0]:.1f}", f"{vh.trim[1]:.1f}"])
+                           f"{hm.get('vy', 0):.0f}", hm.get("relocks", 0), *corr, f"{vh.trim[0]:.1f}", f"{vh.trim[1]:.1f}",
+                           f"{hm.get('ang', 0):.1f}"])
             logf.flush()   # a black box must survive a crash of this program
         clock.tick(20)
 

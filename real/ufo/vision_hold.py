@@ -16,7 +16,12 @@ import numpy as np
 
 class VisionHold:
     def __init__(self, kp=0.6, kv=0.2, ks=250.0, kvs=12.0, dead_px=3, limit=45, thr_limit=60, lost_descend=20,
-                 kp_y=None, kv_y=None, ki=0.08, trim_limit=30, trim=(0.0, 0.0)):
+                 kp_y=None, kv_y=None, ki=0.08, trim_limit=30, trim=(0.0, 0.0),
+                 camera="front", k_alt=150.0, kv_alt=40.0, k_yaw=0.0):
+        """camera="front": the lens looks ahead. camera="down": the lens is tilted to the floor (top of the
+        picture = ahead of the drone). Down: shift = sideways/forward motion over the floor, zoom = height
+        (floor shrinks = climbing), rotation = yaw. k_yaw stays 0 until a hand test has confirmed the sign."""
+        self.camera, self.k_alt, self.kv_alt, self.k_yaw = camera, k_alt, kv_alt, k_yaw
         self.orb = cv2.ORB_create(500, fastThreshold=10)
         self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         self.kp, self.kv, self.ks, self.kvs, self.dead, self.limit = kp, kv, ks, kvs, dead_px, limit
@@ -32,6 +37,7 @@ class VisionHold:
         self.ref = self.prev = None
         self.vel = np.zeros(3)                  # px/s, px/s, scale/s (smoothed)
         self.relocks = 0
+        self.yaw_rate, self.yaw_corr = 0.0, 0
         self.last = dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=0, vx=0.0, vy=0.0, vs=0.0, relocks=0)
 
     def _feat(self, frame):
@@ -52,7 +58,8 @@ class VisionHold:
         if M is None or n < 12:
             return None
         cx, cy = M @ np.array([w / 2, h / 2, 1.0])
-        return float(cx - w / 2), float(cy - h / 2), float(np.hypot(M[0, 0], M[1, 0])), n
+        ang = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))      # picture rotation, + = clockwise on screen
+        return float(cx - w / 2), float(cy - h / 2), float(np.hypot(M[0, 0], M[1, 0])), n, ang
 
     def set_ref(self, frame):
         f = self._feat(frame)
@@ -71,6 +78,7 @@ class VisionHold:
         v = self._between(self.prev, f) if self.prev is not None else None
         if v is not None and dt > 0:
             raw = np.array([v[0] / dt, v[1] / dt, (v[2] - 1.0) / dt])
+            self.yaw_rate = v[4] / dt
             self.vel = 0.5 * self.vel + 0.5 * raw
         else:
             self.vel *= 0.5
@@ -79,19 +87,32 @@ class VisionHold:
         p = self._between(self.ref, f)
         if p is None:
             self.ref, self.relocks = f, self.relocks + 1
-            p = (0.0, 0.0, 1.0, len(f[0]))
-        tx, ty, s, n = p
+            p = (0.0, 0.0, 1.0, len(f[0]), 0.0)
+        tx, ty, s, n, ang = p
         dz = lambda x: 0.0 if abs(x) < self.dead else x - np.sign(x) * self.dead
         ex, ey, es = dz(tx), dz(ty), (s - 1.0) if abs(s - 1.0) > 0.02 else 0.0
         vx, vy, vs = self.vel
         clamp = lambda x: int(max(-self.limit, min(self.limit, x)))
-        if dt > 0:   # learn the trim from the drift that remains (velocity), anti-windup by clamping
-            self.trim += self.ki * np.array([vx, -20 * vs]) * dt
-            self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
-        roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
-        thr = int(max(-self.thr_limit, min(self.limit, -(self.kp_y * ey + self.kv_y * vy))))
-        pitch = clamp(-(self.ks * es + self.kvs * vs) + self.trim[1])
-        self.last = dict(ok=True, tx=tx, ty=ty, s=s, n=n, vx=float(vx), vy=float(vy), vs=float(vs),
+        yaw = 0
+        if self.camera == "down":
+            # picture moves right = drone slid left -> roll right; picture moves down = drone moved ahead -> pitch
+            # back; floor shrinks (s < 1) = climbing -> throttle down; picture rotates = yaw (gain 0 until tested)
+            if dt > 0:
+                self.trim += self.ki * np.array([vx, -vy]) * dt
+                self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
+            roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
+            pitch = clamp(-(self.kp * ey + self.kv * vy) + self.trim[1])
+            thr = int(max(-self.thr_limit, min(self.limit, self.k_alt * es + self.kv_alt * vs)))
+            yaw = clamp(-self.k_yaw * ang)
+        else:
+            if dt > 0:   # learn the trim from the drift that remains (velocity), anti-windup by clamping
+                self.trim += self.ki * np.array([vx, -20 * vs]) * dt
+                self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
+            roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
+            thr = int(max(-self.thr_limit, min(self.limit, -(self.kp_y * ey + self.kv_y * vy))))
+            pitch = clamp(-(self.ks * es + self.kvs * vs) + self.trim[1])
+        self.yaw_corr = yaw
+        self.last = dict(ok=True, tx=tx, ty=ty, s=s, n=n, vx=float(vx), vy=float(vy), vs=float(vs), ang=ang,
                          relocks=self.relocks, trim_r=float(self.trim[0]), trim_p=float(self.trim[1]))
         return (roll, pitch, thr), self.last
 
