@@ -213,7 +213,7 @@ def main():
         trim0 = (0.0, 0.0)
     cam = "down" if "--down" in sys.argv else "front"     # --down: the lens is tilted to the floor
     if cam == "down":
-        trim0 = (0.0, 0.0)          # the front-camera trim does not apply to the down camera's axes
+        trim0 = (0.0, -6.0)         # down camera: start leaning slightly BACK (away from the dresser ahead, Ori)
     ht_path = os.path.join(HERE, "handtest.json")
     yaw_sign = 0
     try:
