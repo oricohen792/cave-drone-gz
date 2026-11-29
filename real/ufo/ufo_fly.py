@@ -54,6 +54,7 @@ class Drone:
         self.active = False                     # False: 08 01 (motors off), True: stick packets
         self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
         self.calibrating = False
+        self.extra_flags = 0          # bits held in every stick packet (--holdflag)
         self.flag, self.flag_from, self.flag_until = 0, 0.0, 0.0   # a flag is held for a while, like the app
         self.last_reply, self.reply = 0.0, ""
         self.ping_ms = None
@@ -93,7 +94,8 @@ class Drone:
                 if not flag and self.flag == EMERG and now >= self.flag_until:      # emergency done -> back to standby, motors off
                     self.active, self.flag = False, 0
                     self.sticks.update(thr=128)
-                pkt = ctl(**self.sticks, flags=flag) if self.active else b"\x08\x01"
+                xf = self.extra_flags if flag != EMERG else 0     # e.g. the unmapped 0x40 (--holdflag)
+                pkt = ctl(**self.sticks, flags=flag | xf) if self.active else b"\x08\x01"
             try:
                 self.sock.sendto(pkt, (IP, PORT))
                 if now - hb > 1:
@@ -168,6 +170,10 @@ def main():
     pygame.display.set_caption("Drone flight (WIFI-UFO): T takeoff, L land, SPACE STOP, ESC quit")
     font, big = pygame.font.SysFont("consolas", 18), pygame.font.SysFont("consolas", 34, bold=True)
     drone, video = Drone(), Video()
+    import sys as _s
+    if "--holdflag" in _s.argv:
+        drone.extra_flags = int(_s.argv[_s.argv.index("--holdflag") + 1], 0)
+        print(f"holding flag bits 0x{drone.extra_flags:02x} in every stick packet")
     amount, rot = 1, 0
     rec_dir, writer, logf, logw = None, None, None, None
     t_start = time.time()
