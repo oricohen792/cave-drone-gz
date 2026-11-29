@@ -19,3 +19,24 @@ Its protocol is in github Juliii-p/e88-drone-pc-control PROTOCOL.md.
 | `ufo_live.py` | Live video window only, motors off |
 | `ufo_hop.py` | One scripted hop: takeoff, land, motors off. It leaves and rejoins the home WiFi by itself |
 | `ufo_probe.py`, `ufo_video.py` | The first probes. They leave and rejoin the home WiFi by themselves |
+
+## Stabilization with the camera tilted to the floor (`--down`)
+
+The same camera can be tilted down by hand. The hold in `vision_hold.py` then reads the floor:
+
+| What the floor does in the picture | What it means | Correction |
+|---|---|---|
+| Shifts sideways | The drone drifted sideways | Roll |
+| Shifts up or down | The drone drifted forward or back | Pitch |
+| Shrinks | The drone is climbing | Throttle down |
+| Grows | The drone is descending | Throttle up |
+| Rotates | The drone turned | Yaw, enabled only after the hand test confirms the sign |
+
+The learned trim is the drone's steady lean. It is saved in `trim.json`.
+
+**Order of operations:**
+1. `./fly.ps1 handtest`. Motors stay off. Follow the prompts: hold still, move forward, then right, then up, then turn. It writes `handtest.json` with PASS/FAIL for each direction.
+2. `./fly.ps1 calibrate`. Put the drone flat on the floor.
+3. `./fly.ps1 hop`. Takeoff 1 s, land at once (this keeps it low), and the hold runs on all axes.
+
+Use `analyze_flight.py flights/<time>` to measure the drift afterwards from the black-box video. It writes `drift.png` and `drift.csv`.

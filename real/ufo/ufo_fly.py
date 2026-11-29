@@ -212,7 +212,19 @@ def main():
     cam = "down" if "--down" in sys.argv else "front"     # --down: the lens is tilted to the floor
     if cam == "down":
         trim0 = (0.0, 0.0)          # the front-camera trim does not apply to the down camera's axes
-    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35, trim=trim0, camera=cam), False, (0, 0, 0)
+    ht_path = os.path.join(HERE, "handtest.json")
+    yaw_sign = 0
+    try:
+        ht = json.load(open(ht_path))
+        if ht.get("camera") == cam and ht.get("all_pass"):
+            yaw_sign = ht.get("yaw_sign", 0)
+    except Exception:
+        ht = None
+    vh, hold_on, corr = VisionHold(kp_y=1.0, kv_y=0.35, trim=trim0, camera=cam,
+                                   k_yaw=0.8 if yaw_sign else 0.0, yaw_sign=yaw_sign), False, (0, 0, 0)
+    if cam == "down":
+        print("down camera; hand test passed:", bool(ht and ht.get("camera") == "down" and ht.get("all_pass")),
+              "yaw_sign:", yaw_sign)
     print("starting trim (roll, pitch):", trim0)
     last_frame, last_frame_t = None, time.time()
     thr_bias = 0
@@ -226,9 +238,16 @@ def main():
         #   right into the cabinet in 20261129-183608 without it)
         plan = [(t, "takeoff1"), (t + 1.5 + 1.0 + 0.5, "land"), (t + 3.3, "hold_xy"), (t + 4.0, "thr0"),
                 (t + 7.0, "hold_off"), (t + 7.0, "stop"), (t + 9.0, "quit")]
+    HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
+                ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
+    ht_prompt, ht_res = "", {}
     if "--handtest" in sys.argv:
-        # motors stay off (standby sends only 08 01); the hold measures while Ori moves the drone by hand
-        plan = [(time.time() + 3, "handref")]
+        # guided, motors OFF (standby sends only 08 01). Each step: 4 s hold still at the start pose, then 3 s move.
+        t = time.time() + 3
+        for i in range(len(HT_STEPS)):
+            plan += [(t, f"ht_ready:{i}"), (t + 4, f"ht_go:{i}"), (t + 7, f"ht_end:{i}")]
+            t += 7.5
+        plan += [(t, "ht_verdict"), (t + 12, "quit")]
     if plan_cal:
         t = time.time() + 2
         plan = [(t, "calib"), (t + 4.0, "quit")]
@@ -245,10 +264,38 @@ def main():
             elif step == "land" and "--hop" in sys.argv: drone.press(LAND, 1.0)
             elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
             elif step == "hold_xy":
-                hold_xy_only = True
+                hold_xy_only = cam != "down"     # down camera: height from the floor's size, so throttle too
                 hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "hold_off": hold_on = False
-            elif step == "handref": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
+            elif step.startswith("ht_ready"):
+                i = int(step.split(":")[1])
+                ht_prompt = f"{i + 1}/{len(HT_STEPS)}  hold it STILL at the start...  next: {HT_STEPS[i][1]}"
+            elif step.startswith("ht_go"):
+                i = int(step.split(":")[1])
+                hold_on = vh.set_ref(video.frame) if video.frame is not None else False
+                ht_prompt = f"{i + 1}/{len(HT_STEPS)}  NOW: {HT_STEPS[i][1]}"
+            elif step.startswith("ht_end"):
+                i = int(step.split(":")[1])
+                m = dict(vh.last)
+                ht_res[HT_STEPS[i][0]] = {k: round(float(m.get(k, 0)), 3) for k in ("tx", "ty", "s", "ang", "n")}
+                ht_res[HT_STEPS[i][0]]["ok"] = bool(m.get("ok"))
+                hold_on = False
+                ht_prompt = "back to the start pose"
+            elif step == "ht_verdict":
+                r = ht_res
+                if cam == "down":   # top of the picture = ahead of the drone
+                    checks = {"forward": r["forward"]["ty"] > 8, "right": r["right"]["tx"] < -8,
+                              "up": r["up"]["s"] < 0.97, "turn": abs(r["turn"]["ang"]) > 5}
+                else:
+                    checks = {"forward": r["forward"]["s"] > 1.03, "right": r["right"]["tx"] < -8,
+                              "up": r["up"]["ty"] > 8, "turn": abs(r["turn"]["tx"]) > 8}
+                yaw_sign_new = (-1 if r["turn"]["ang"] > 0 else 1) if checks["turn"] else 0
+                out = {"camera": cam, "when": time.strftime("%Y-%m-%d %H:%M"), "results": r, "checks": checks,
+                       "all_pass": all(checks.values()), "yaw_sign": yaw_sign_new}
+                json.dump(out, open(ht_path, "w"), indent=1)
+                ht_prompt = ("HAND TEST " + ("PASSED" if out["all_pass"] else "FAILED") + ": " +
+                             "  ".join(f"{k} {'OK' if v else 'X'}" for k, v in checks.items()))
+                print(json.dumps(out, indent=1))
             elif step == "thr0":
                 with drone.lock: drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
             elif step == "stop": drone.emergency()
@@ -303,7 +350,7 @@ def main():
                 drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + corr[0], pitch=ax(pygame.K_w, pygame.K_s) + corr[1],
                                     thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + thr_bias
                                     + (0 if hold_xy_only else corr[2]),
-                                    yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
+                                    yaw=ax(pygame.K_RIGHT, pygame.K_LEFT) + (vh.yaw_corr if hold_on else 0))
             st, active = dict(drone.sticks), drone.active
             flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
 
@@ -335,6 +382,13 @@ def main():
                                     f" vel {hm.get('vx', 0):+.0f},{hm.get('vy', 0):+.0f}/s scale {hm['s']:.2f} pts {hm['n']} relock {hm.get('relocks', 0)}"
                                     f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}  rot {hm.get('ang', 0):+.0f}deg  trim r{vh.trim[0]:+.0f} p{vh.trim[1]:+.0f}",
                                     True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
+        if ht_prompt:
+            pr = big.render(ht_prompt[:42], True, (255, 230, 90))
+            pygame.draw.rect(screen, (0, 0, 0), (0, 300, W, 50))
+            screen.blit(pr, (10, 306))
+            if len(ht_prompt) > 42:
+                pygame.draw.rect(screen, (0, 0, 0), (0, 350, W, 50))
+                screen.blit(big.render(ht_prompt[42:84], True, (255, 230, 90)), (10, 356))
         y0 = 650
         bars = [("roll", st["roll"]), ("pitch", st["pitch"]), ("throttle", st["thr"]), ("yaw", st["yaw"])]
         for i, (n, v) in enumerate(bars):

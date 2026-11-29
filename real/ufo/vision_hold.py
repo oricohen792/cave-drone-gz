@@ -17,11 +17,11 @@ import numpy as np
 class VisionHold:
     def __init__(self, kp=0.6, kv=0.2, ks=250.0, kvs=12.0, dead_px=3, limit=45, thr_limit=60, lost_descend=20,
                  kp_y=None, kv_y=None, ki=0.08, trim_limit=30, trim=(0.0, 0.0),
-                 camera="front", k_alt=150.0, kv_alt=40.0, k_yaw=0.0):
+                 camera="front", k_alt=150.0, kv_alt=40.0, k_yaw=0.0, yaw_sign=0):
         """camera="front": the lens looks ahead. camera="down": the lens is tilted to the floor (top of the
         picture = ahead of the drone). Down: shift = sideways/forward motion over the floor, zoom = height
         (floor shrinks = climbing), rotation = yaw. k_yaw stays 0 until a hand test has confirmed the sign."""
-        self.camera, self.k_alt, self.kv_alt, self.k_yaw = camera, k_alt, kv_alt, k_yaw
+        self.camera, self.k_alt, self.kv_alt, self.k_yaw, self.yaw_sign = camera, k_alt, kv_alt, k_yaw, yaw_sign
         self.orb = cv2.ORB_create(500, fastThreshold=10)
         self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         self.kp, self.kv, self.ks, self.kvs, self.dead, self.limit = kp, kv, ks, kvs, dead_px, limit
@@ -103,7 +103,7 @@ class VisionHold:
             roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
             pitch = clamp(-(self.kp * ey + self.kv * vy) + self.trim[1])
             thr = int(max(-self.thr_limit, min(self.limit, self.k_alt * es + self.kv_alt * vs)))
-            yaw = clamp(-self.k_yaw * ang)
+            yaw = clamp(self.yaw_sign * self.k_yaw * ang)   # yaw_sign from the hand test (handtest.json)
         else:
             if dt > 0:   # learn the trim from the drift that remains (velocity), anti-windup by clamping
                 self.trim += self.ki * np.array([vx, -20 * vs]) * dt
