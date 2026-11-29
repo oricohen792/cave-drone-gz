@@ -144,11 +144,13 @@ class CaveAero : public gzs::System,
                           "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken",
                           "wake", "flow_dust_drift", "wall_fx", "wall_fy", "turb_fx", "turb_fy", "prop_gap",
                           "dist_front", "dist_left", "dist_back", "dist_right",
-                          "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right"})
+                          "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right",
+                          "dist_front_l15", "dist_front_r15", "dist_front_l30", "dist_front_r30"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "dist_front", "dist_left",
                           "dist_back", "dist_right", "dist_front_left", "dist_back_left",
-                          "dist_back_right", "dist_front_right"})
+                          "dist_back_right", "dist_front_right", "dist_front_l15", "dist_front_r15",
+                          "dist_front_l30", "dist_front_r30"})
       pubs_[std::string(t) + "_true"] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t + "_true");
     node_.Subscribe(prefix + "/repair", &CaveAero::OnRepair, this);
 
@@ -277,6 +279,10 @@ class CaveAero : public gzs::System,
       PubRange("dist_back_left", RayDist(ecm, base_, 3), dust);
       PubRange("dist_back_right", RayDist(ecm, base_, 5), dust);
       PubRange("dist_front_right", RayDist(ecm, base_, 7), dust);
+      PubRange("dist_front_l15", RayDist(ecm, base_, 8), dust);
+      PubRange("dist_front_r15", RayDist(ecm, base_, 9), dust);
+      PubRange("dist_front_l30", RayDist(ecm, base_, 10), dust);
+      PubRange("dist_front_r30", RayDist(ecm, base_, 11), dust);
       Pub("ground_ratio", ge_sum / rotor_count_);
       Pub("ceiling_ratio", ce_sum / rotor_count_);
       Pub("wall_force", wall_f_w.Length());
@@ -359,6 +365,14 @@ class CaveAero : public gzs::System,
       // measure the drone itself (the back diagonals read 0.26 m)
       const double off = (k % 2) ? diag_ray_offset_ : body_ray_offset_;
       r.rays.push_back({dir * off, dir * ray_range_});
+    }
+    // 4 more forward rays at +-15 and +-30 deg (indices 8..11): between the front ray and the 45 deg
+    // diagonals there was a blind spot right in the drone's path (a pillar just off the centre
+    // line was seen by nothing and the props hit it at full speed)
+    for (double deg : {15.0, -15.0, 30.0, -30.0}) {
+      const double a = deg * M_PI / 180.0;
+      const Vector3d dir(std::cos(a), std::sin(a), 0);
+      r.rays.push_back({dir * body_ray_offset_, dir * ray_range_});
     }
     ecm.CreateComponent(base_, comps::RaycastData(r));
 

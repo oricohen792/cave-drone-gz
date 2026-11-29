@@ -62,7 +62,8 @@ class Filtered:
         return s[len(s) // 2]
 
 
-KEYS = ["dist_front", "dist_back", "dist_left", "dist_right", "dist_front_left", "dist_back_left",
+KEYS = ["dist_front", "dist_front_l15", "dist_front_r15", "dist_front_l30", "dist_front_r30",
+        "dist_back", "dist_left", "dist_right", "dist_front_left", "dist_back_left",
         "dist_back_right", "dist_front_right", "floor_dist", "ceil_dist"]
 
 
@@ -109,6 +110,16 @@ class Rob1:
         dl, dr, df = r["dist_left"], r["dist_right"], r["dist_front"]
         fl, ce = r["floor_dist"], r["ceil_dist"]
         width = dl + dr if ok(dl) and ok(dr) else float("nan")
+        # what blocks the drone's PATH: of the 7 forward rays (0, +-15, +-30, +-45 deg) the nearest
+        # hit that lies within the drone's width + margin (0.45 m to a side), as a distance ahead.
+        # One front ray left a blind spot: a pillar just off the centre line was seen by nothing.
+        path = []
+        for k_, deg in (("dist_front", 0), ("dist_front_l15", 15), ("dist_front_r15", 15), ("dist_front_l30", 30),
+                        ("dist_front_r30", 30), ("dist_front_left", 45), ("dist_front_right", 45)):
+            d_ = r[k_]
+            if ok(d_) and d_ * math.sin(math.radians(deg)) < 0.45:
+                path.append(d_ * math.cos(math.radians(deg)))
+        df_path = min(path) if path else float("nan")
         narrow = ok(width) and width < 1.4
 
         # heading: left wall psi > 0 = nose toward the left wall -> turn right (+ yaw rate)
@@ -150,8 +161,8 @@ class Rob1:
             wall_ahead = (ok(df) and df < near and turned < 0.2
                           and ok(r["dist_front_left"]) and r["dist_front_left"] < diag
                           and ok(r["dist_front_right"]) and r["dist_front_right"] < diag)
-            if ok(df) and turned < 0.2:
-                vx = min(vx, max(0.0, 0.6 * (df - self.stop)))
+            if ok(df_path) and turned < 0.2:
+                vx = min(vx, max(0.0, 0.6 * (df_path - self.stop)))
             vx *= clip(1 - abs(e) / 0.35, 0.3, 1.0) * clip(1 - turned / 0.3, 0.2, 1.0)
 
             # corners: something ahead and one front diagonal much longer -> the tunnel turns
@@ -175,11 +186,18 @@ class Rob1:
             # obstacle: side-step to that side and pass it. If not, it is a wall (the end).
             # only for something seen ahead for 0.4 s (a false short reading 3.5 m before the end
             # wall once started a peek -> "open" -> side-step into the wall: test 9)
-            close = ok(df) and df < 1.7 and abs(dfl - dfr) <= 0.6
+            # EVERY decision near something ahead goes through a peek, also when it looks like a turn
+            # (blind test: a pillar right of the centre line made one diagonal short and the other
+            # long, Rob1 took it for a bend, turned without looking and hit it). A turn that is
+            # still only approaching (not turning yet) is cancelled and becomes a peek.
+            close = ok(df_path) and df_path < 1.7
             self.t_close = (self.t_close or now) if close else None
-            if (self.peek is None and not self.turn_dir and self.avoid_until <= now and close
-                    and now - self.t_close > 0.4 and not self.peeked):
-                self.peek = {"step": 0, "t_step": now, "df0": df, "best": {1: 0.0, -1: 0.0}, "db0": r["dist_back"],
+            approaching = self.turn_dir and self.turn_done < 0.05
+            if (self.peek is None and (not self.turn_dir or approaching) and self.avoid_until <= now
+                    and close and now - self.t_close > 0.4 and not self.peeked):
+                self.turn_dir, self.turn_done = 0, 0.0
+                self.peek = {"step": 0, "t_step": now, "df0": df_path, "best": {1: 0.0, -1: 0.0}, "db0": r["dist_back"],
+                             "dl0": dl, "dr0": dr,
                              "a": 0.0, "yaw0": yaw_m, "clear_at": {1: None, -1: None}}
             if self.peek is not None:
                 pk = self.peek
@@ -188,7 +206,7 @@ class Rob1:
                 # and Rob1 never saw past the pillar), else integrated from the commands
                 if pk["yaw0"] == pk["yaw0"] and yaw_m == yaw_m:
                     pk["a"] = math.atan2(math.sin(yaw_m - pk["yaw0"]), math.cos(yaw_m - pk["yaw0"]))
-                targets = [0.44, -0.44, 0.0]                      # +25 deg, -25 deg, back
+                targets = [0.70, -0.70, 0.0]                      # +40 deg, -40 deg, back
                 tgt = targets[pk["step"]]
                 if pk["a"] > 0.15:                 # look while turned to a side
                     pk["best"][1] = max(pk["best"][1], far(df))
@@ -202,20 +220,25 @@ class Rob1:
                     ca = pk["clear_at"][sgn]
                     pk["clear_at"][sgn] = abs(pk["a"]) if ca is None else min(ca, abs(pk["a"]))
                 d_ = 1 if tgt > pk["a"] else -1
-                self.yaw_rate = 0.6 * d_
+                self.yaw_rate = 0.8 * d_
                 if not (pk["yaw0"] == pk["yaw0"] and yaw_m == yaw_m):
-                    pk["a"] += 0.6 * dt * d_
+                    pk["a"] += 0.8 * dt * d_
                 # hold position by the REAR range (corrected for the turned nose): PX4's own velocity
                 # is fooled by dust under the flow camera, and "stand still" drifted 1 m into the
                 # pillar during a peek
                 vx, vy = 0.0, 0.0
                 db = r["dist_back"]
-                if ok(pk["db0"]) and ok(db):
+                # (only near straight: turned 40 deg the rear ray hits the SIDE wall, reads short, and
+                # the "hold" drove the drone forward)
+                if ok(pk["db0"]) and ok(db) and abs(pk["a"]) < 0.3:
                     vx = clip(1.2 * (pk["db0"] - db * math.cos(pk["a"])), -0.3, 0.3)
-                if ok(df) and df < 0.9:
-                    vx = min(vx, -0.1)                 # never closer than 0.9 m to it
+                if ok(df_path) and df_path < 1.0:
+                    vx = min(vx, -0.15)                # never closer than 1 m to it
                 self.mode = "peek " + ("right" if d_ > 0 else "left")
-                if abs(tgt - pk["a"]) < 0.05 or now - pk["t_step"] > 4.0:
+                # up to 8 s a side: PX4 turns slower than asked; with 4 s the swing to the left ran
+                # out while the nose still pointed right, the left side was never seen, and Rob1
+                # went around the pillar on the narrow side
+                if abs(tgt - pk["a"]) < 0.05 or now - pk["t_step"] > 8.0:
                     pk["step"] += 1
                     pk["t_step"] = now
                     if pk["step"] == len(targets):
@@ -226,19 +249,33 @@ class Rob1:
                         # obstacle's edge is (df0 x tan(angle at which the way opened))
                         ca = pk["clear_at"]
                         room = {}
-                        for s_, side_d in ((1, dr), (-1, dl)):
+                        # (side distances from the START of the peek: by the end the drone had drifted)
+                        for s_, side_d in ((1, pk["dr0"]), (-1, pk["dl0"])):
                             if ca[s_] is not None:
                                 room[s_] = far(side_d) - pk["df0"] * math.tan(ca[s_])
                         if room:
                             open_side = max(room, key=room.get)
+                            # never a side narrower than the drone (0.63 m at the props) + 15 cm
+                            if room[open_side] < 0.78 and len(room) == 1:
+                                other = -open_side
+                                sd_o = pk["dl0"] if other < 0 else pk["dr0"]
+                                if ok(sd_o) and sd_o > 1.0:
+                                    open_side = other
                         opened = [s_ for s_ in (1, -1) if b[s_] > pk["df0"] + 0.7]
-                        if dfe > 2.5:
-                            pass                     # straight ahead is clear now: false alarm
-                        elif len(opened) == 1:
-                            # opens on ONE side only: the tunnel bends that way -> turn (at the end
-                            # of the 45 deg bend it slid "past an obstacle" into the wall instead)
+                        if not (ok(df_path) and df_path < 2.5):
+                            # the PATH is clear now: a false alarm. (Checked with the same 7-ray
+                            # "path" as the trigger: the centre ray alone said "clear" while the
+                            # side-forward rays still saw the pillar -> peek after peek, a loop)
+                            pass
+                        elif (len(opened) == 1 and ca[opened[0]] is not None and ca[opened[0]] > 0.45):
+                            # opens on ONE side, and only at a wide angle (> 26 deg): a wall across
+                            # ahead, the tunnel bends that way -> turn
                             self.turn_dir, self.turn_done, self.t_turn = opened[0], 0.06, now
-                        elif opened:                 # opens on BOTH sides: an obstacle in the way
+                        elif opened:
+                            # opens on both sides, OR on one side already at a small angle: something
+                            # narrow in the way (a pillar, maybe off-centre) -> go around it
+                            if len(opened) == 1:
+                                open_side = opened[0]
                             self.avoid_dir = open_side
                             self.avoid_until = now + 2.2
                             self.hold_yaw = pk["yaw0"]   # fly the side-step / pass on the old heading
@@ -248,7 +285,7 @@ class Rob1:
                             # pass by distance flown, not time: from here to past the obstacle
                             # (its distance + ~1.4 m for its depth and the drone's length)
                             self.pass_from, self.pass_len = flown, pk["df0"] + 1.4
-                            sd0 = dr if open_side > 0 else dl
+                            sd0 = pk["dr0"] if open_side > 0 else pk["dl0"]
                             if ca[open_side] is not None and ok(sd0):
                                 edge = pk["df0"] * math.tan(ca[open_side])
                                 self.slide_target = max(0.5, (sd0 - edge) / 2)
@@ -256,7 +293,7 @@ class Rob1:
                                 self.slide_target = float("nan")
                         else:
                             self.wall_seen = True                       # a wall across
-            elif self.peeked and dfe > 2.6:
+            elif self.peeked and not (ok(df_path) and df_path < 2.6):
                 self.peeked = False                # past it: ready to peek at the next thing
                 self.wall_seen = False
             if self.peek is not None:
@@ -265,7 +302,7 @@ class Rob1:
                 # side-step while the front still sees it, then ~0.6 m more (the front ray clears
                 # the edge when the props still overlap it: tips are 0.39 m out), then fly past it
                 # straight, without centring (centring pulls back into it)
-                blocked = ok(df) and df < 2.6
+                blocked = ok(df_path) and df_path < 2.6       # anything still in the drone's path
                 side_d = dr if self.avoid_dir > 0 else dl
                 if self.slide_target != self.slide_target and ok(side_d):
                     # slide until that side wall is ~0.9 m closer (or 0.6 m away): measured by the

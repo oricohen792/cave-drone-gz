@@ -52,7 +52,8 @@ AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
         "wall_force", "turb_force", "dust", "thrust", "props_broken",
         "dist_front", "dist_left", "dist_right", "dist_back",
         "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true", "ceil_dist_true",
-        "wake", "flow_dust_drift", "confinement", "wall_fx", "wall_fy", "turb_fx", "turb_fy", "prop_gap"]
+        "wake", "flow_dust_drift", "confinement", "wall_fx", "wall_fy", "turb_fx", "turb_fy", "prop_gap",
+        "dist_front_l15", "dist_front_r15", "dist_front_l30", "dist_front_r30"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 

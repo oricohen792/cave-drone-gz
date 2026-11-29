@@ -430,15 +430,16 @@ def blind_3pillars(seed=2911):
     slots = [(-0.55, -0.25), (0.25, 0.55), (-0.12, 0.12)]          # right of, left of, middle
     rnd.shuffle(slots)
     xs = sorted(rnd.uniform(a, a + 3.0) for a in (5.0, 13.0, 21.0))
+    xs = [x_ - 4.0 for x_ in xs]        # shortened: the same pillars 4 m closer (first at ~3.6 m)
     pillars = []
     for x_, (lo, hi) in zip(xs, slots):
         r_ = rnd.uniform(0.17, 0.25)
         y_ = rnd.uniform(lo, hi)
         assert max(w / 2 - (y_ + r_), (y_ - r_) + w / 2) >= 0.95
         pillars.append((round(x_, 2), round(y_, 2), round(r_, 2)))
-    body, meta = winding_tunnel([(-1.5, 0), (30, 0)], [w], [2.2], pillars=pillars)
-    meta.update(title="מבחן עיוור: 3 עמודים", pillars=pillars,
-                desc="מערה של 31.5 מ׳ ברוחב 2.6 מ׳ עם שלושה עמודים במקומות אקראיים "
+    body, meta = winding_tunnel([(-1.5, 0), (26, 0)], [w], [2.2], pillars=pillars)
+    meta.update(title="מבחן 3 העמודים (בהתחלה עיוור)", pillars=pillars,
+                desc="מערה של 27.5 מ׳ ברוחב 2.6 מ׳ עם שלושה עמודים במקומות אקראיים "
                      "(אחד משמאל למרכז, אחד מימין ואחד באמצע). Rob1 לא ראה אותה ולא שונה לפניה.")
     return body, meta
 
