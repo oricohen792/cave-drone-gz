@@ -231,6 +231,7 @@ def main():
     last_frame, last_frame_t = None, time.time()
     th = TargetHold() if "--yellow" in sys.argv else None     # stay over the yellow mark (down camera)
     tcorr = None
+    fence_on = False
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
     hold_xy_only = False
@@ -248,7 +249,9 @@ def main():
         n = float(sys.argv[sys.argv.index("--hophover") + 1])
         t = time.time() + 3
         e = t + 4.0 + n
-        plan = [(t, "takeoff1"), (t + 3.0, "land"), (t + 3.3, "hold_xy"), (e, "land"), (e + 1.0, "thr0"),
+        # the fence (and the odometry it reads) starts 1 s after the hold, once the takeoff lurch is over: in
+        # 20261129-192502 the lurch alone (170 px) tripped it
+        plan = [(t, "takeoff1"), (t + 3.0, "land"), (t + 3.3, "hold_xy"), (t + 4.3, "fence_on"), (e, "land"), (e + 1.0, "thr0"),
                 (e + 1.0, "hold_off"), (e + 3.5, "stop"), (e + 6.0, "quit")]
     HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
                 ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
@@ -282,6 +285,7 @@ def main():
                 hold_xy_only = cam != "down"     # down camera: height from the floor's size, so throttle too
                 hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "hold_off": hold_on = False
+            elif step == "fence_on": vh.odo[:] = 0; fence_on = True
             elif step.startswith("ht_ready"):
                 i = int(step.split(":")[1])
                 ht_prompt = f"{i + 1}/{len(HT_STEPS)}  hold it STILL at the start...  next: {HT_STEPS[i][1]}"
@@ -357,9 +361,9 @@ def main():
             corr = (0, 0, 0)
         # fence (down camera): the camera cannot see furniture, so keep it near the spot it locked on; if the floor
         # moved more than FENCE_PX since the lock (~40 cm at hover height), land at once (Ori: stay away from the dresser)
-        if hold_on and cam == "down" and np.hypot(*vh.odo) > FENCE_PX and plan:
+        if fence_on and hold_on and cam == "down" and np.hypot(*vh.odo) > FENCE_PX and plan:
             print(f"FENCE: moved {np.hypot(*vh.odo):.0f} px from the lock point -> land")
-            plan.clear(); hold_on = False
+            plan.clear(); hold_on = fence_on = False
             tl = time.time()
             drone.press(LAND, 1.0)
             plan = [(tl + 1.0, "thr0"), (tl + 3.5, "stop"), (tl + 6.0, "quit")]
