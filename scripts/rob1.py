@@ -86,6 +86,7 @@ class Rob1:
         self.t_close = None
         self.hold_yaw = float("nan")
         self.slide_target = float("nan")
+        self.pass_from, self.pass_len = 0.0, float("nan")
 
     @staticmethod
     def _psi(front, back):
@@ -224,7 +225,18 @@ class Rob1:
                             self.avoid_dir = open_side
                             self.avoid_until = now + 2.2
                             self.hold_yaw = pk["yaw0"]   # fly the side-step / pass on the old heading
-                            self.slide_target = float("nan")
+                            # aim for the MIDDLE of the gap between the obstacle's edge and the side
+                            # wall (test 1: sliding "until 0.6 m from the wall" left 16 cm a side
+                            # and it drifted into the wall while passing)
+                            # pass by distance flown, not time: from here to past the obstacle
+                            # (its distance + ~1.4 m for its depth and the drone's length)
+                            self.pass_from, self.pass_len = flown, pk["df0"] + 1.4
+                            sd0 = dr if open_side > 0 else dl
+                            if ca[open_side] is not None and ok(sd0):
+                                edge = pk["df0"] * math.tan(ca[open_side])
+                                self.slide_target = max(0.5, (sd0 - edge) / 2)
+                            else:
+                                self.slide_target = float("nan")
                         else:
                             self.wall_seen = True                       # a wall across
             elif self.peeked and dfe > 2.6:
@@ -247,24 +259,33 @@ class Rob1:
                 far_enough = ok(side_d) and side_d <= self.slide_target + 0.05
                 if blocked or not far_enough:
                     self.mode = "avoid " + ("right" if self.avoid_dir > 0 else "left")
-                    # never slide closer than 0.6 m to the side wall (prop tips are 0.39 m out)
-                    vy = 0.35 * self.avoid_dir if (not ok(side_d) or side_d > 0.6) else 0.0
+                    # never slide closer than 0.5 m to the side wall (prop tips are 0.39 m out)
+                    vy = 0.35 * self.avoid_dir if (not ok(side_d) or side_d > max(0.5, self.slide_target)) else 0.0
                     if not blocked and not vy:
                         far_enough = True          # at the wall limit: go on
                     vx = (0.12 if dfe > 0.9 else 0.0)
-                    self.avoid_until = now + 6.0           # then ~2.7 m straight past it
+                    self.avoid_until = now + 30.0          # the pass ends by distance (below)
                 else:
                     # fixed speed: the normal off-centre slow-down (it IS off-centre on purpose)
                     # made it crawl, and it re-centred into the pillar 1 m before it (test 1)
                     self.mode = "pass " + ("right" if self.avoid_dir > 0 else "left")
-                    vy, vx = 0.0, (0.45 if dfe > 1.4 else 0.15)
+                    # stay in the middle of the gap: hold the side-wall distance at the target
+                    # (flying blind straight, it drifted a few cm into the wall)
+                    vy = 0.0
+                    if ok(side_d) and self.slide_target == self.slide_target:
+                        vy = self.avoid_dir * clip(1.5 * (side_d - self.slide_target), -0.2, 0.2)
+                    vx = 0.3 if dfe > 1.4 else 0.15
+                    # done once far enough along (the time-based pass ended 1 m short: it had
+                    # spent the time straightening the nose)
+                    if self.pass_len == self.pass_len and flown - self.pass_from > self.pass_len:
+                        self.avoid_until = now
                 # hold the heading from before the peek (compass): PX4 had not finished turning
                 # back, the nose stayed 16 deg off and the "sideways" step went into the wall
                 if self.hold_yaw == self.hold_yaw and yaw_m == yaw_m:
                     err = math.atan2(math.sin(yaw_m - self.hold_yaw), math.cos(yaw_m - self.hold_yaw))
                     self.yaw_rate = clip(-1.5 * err, -0.5, 0.5)
-                    if abs(err) > 0.12:
-                        vx, vy = 0.0, 0.0          # straighten up first
+                    if abs(err) > 0.25:
+                        vx, vy = 0.0, 0.0          # straighten up first (only when far off)
                 else:
                     self.yaw_rate = 0.0
             elif self.turn_dir:
