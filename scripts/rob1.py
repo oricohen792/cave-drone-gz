@@ -83,6 +83,9 @@ class Rob1:
         self.avoid_dir, self.avoid_until = 0, 0.0
         self.peek, self.peeked, self.wall_seen = None, False, False
         self.t_clear = None
+        self.t_close = None
+        self.hold_yaw = float("nan")
+        self.slide_target = float("nan")
 
     @staticmethod
     def _psi(front, back):
@@ -97,6 +100,7 @@ class Rob1:
         Returns (vx_forward, vy_right, vz_down, phase, narrow); the yaw rate is self.yaw_rate."""
         now = time.time() if now is None else now
         r = {k: self.f[k].update(v.get(k), now) for k in KEYS}
+        yaw_m = v.get("yaw", float("nan"))      # heading from PX4 (compass + IMU), rad; optional
         dl, dr, df = r["dist_left"], r["dist_right"], r["dist_front"]
         fl, ce = r["floor_dist"], r["ceil_dist"]
         width = dl + dr if ok(dl) and ok(dr) else float("nan")
@@ -164,30 +168,63 @@ class Rob1:
             # hit the side walls either way), so Rob1 PEEKS like a pilot: stop, turn the nose 25 deg
             # right, then 25 deg left, then back. If the way ahead opens on a side, it is an
             # obstacle: side-step to that side and pass it. If not, it is a wall (the end).
-            if (self.peek is None and not self.turn_dir and self.avoid_until <= now and ok(df)
-                    and df < 1.7 and abs(dfl - dfr) <= 0.6 and not self.peeked):
-                self.peek = {"step": 0, "turned": 0.0, "df0": df, "best": {1: 0.0, -1: 0.0}}
+            # only for something seen ahead for 0.4 s (a false short reading 3.5 m before the end
+            # wall once started a peek -> "open" -> side-step into the wall: test 9)
+            close = ok(df) and df < 1.7 and abs(dfl - dfr) <= 0.6
+            self.t_close = (self.t_close or now) if close else None
+            if (self.peek is None and not self.turn_dir and self.avoid_until <= now and close
+                    and now - self.t_close > 0.4 and not self.peeked):
+                self.peek = {"step": 0, "t_step": now, "df0": df, "best": {1: 0.0, -1: 0.0},
+                             "a": 0.0, "yaw0": yaw_m, "clear_at": {1: None, -1: None}}
             if self.peek is not None:
                 pk = self.peek
-                plan = [(1, 0.45), (-1, 0.9), (1, 0.45)]          # (direction, angle rad)
-                d_, ang = plan[pk["step"]]
-                side = d_ if pk["step"] < 2 else 0
-                if side and pk["turned"] > 0.15:   # look while turned to that side
-                    pk["best"][side] = max(pk["best"][side], far(df))
-                self.yaw_rate = 0.5 * d_
-                pk["turned"] += 0.5 * dt
+                # the nose angle relative to the start of the peek: from the compass / IMU heading
+                # when available (PX4 is slow to start a yaw: the commanded 25 deg came out as ~5,
+                # and Rob1 never saw past the pillar), else integrated from the commands
+                if pk["yaw0"] == pk["yaw0"] and yaw_m == yaw_m:
+                    pk["a"] = math.atan2(math.sin(yaw_m - pk["yaw0"]), math.cos(yaw_m - pk["yaw0"]))
+                targets = [0.44, -0.44, 0.0]                      # +25 deg, -25 deg, back
+                tgt = targets[pk["step"]]
+                if pk["a"] > 0.15:                 # look while turned to a side
+                    pk["best"][1] = max(pk["best"][1], far(df))
+                elif pk["a"] < -0.15:
+                    pk["best"][-1] = max(pk["best"][-1], far(df))
+                # the smallest angle at which the way ahead opens, per side: the side that opens
+                # sooner has more room (test 1: both sides "open" at 25 deg, it took the side with
+                # 9 cm to spare instead of 32 cm)
+                sgn = 1 if pk["a"] > 0 else -1
+                if abs(pk["a"]) > 0.05 and far(df) > pk["df0"] + 0.7:
+                    ca = pk["clear_at"][sgn]
+                    pk["clear_at"][sgn] = abs(pk["a"]) if ca is None else min(ca, abs(pk["a"]))
+                d_ = 1 if tgt > pk["a"] else -1
+                self.yaw_rate = 0.6 * d_
+                if not (pk["yaw0"] == pk["yaw0"] and yaw_m == yaw_m):
+                    pk["a"] += 0.6 * dt * d_
                 vx, vy = 0.0, 0.0
                 self.mode = "peek " + ("right" if d_ > 0 else "left")
-                if pk["turned"] >= ang:
+                if abs(tgt - pk["a"]) < 0.05 or now - pk["t_step"] > 4.0:
                     pk["step"] += 1
-                    pk["turned"] = 0.0
-                    if pk["step"] == len(plan):
+                    pk["t_step"] = now
+                    if pk["step"] == len(targets):
                         self.peek, self.peeked = None, True
                         b = pk["best"]
                         open_side = max(b, key=b.get)
-                        if b[open_side] > pk["df0"] + 0.7:            # opens on that side: obstacle
+                        # room on a side = distance to that side wall minus how far out the
+                        # obstacle's edge is (df0 x tan(angle at which the way opened))
+                        ca = pk["clear_at"]
+                        room = {}
+                        for s_, side_d in ((1, dr), (-1, dl)):
+                            if ca[s_] is not None:
+                                room[s_] = far(side_d) - pk["df0"] * math.tan(ca[s_])
+                        if room:
+                            open_side = max(room, key=room.get)
+                        if dfe > 2.5:
+                            pass                     # straight ahead is clear now: false alarm
+                        elif b[open_side] > pk["df0"] + 0.7:          # opens on that side: obstacle
                             self.avoid_dir = open_side
                             self.avoid_until = now + 2.2
+                            self.hold_yaw = pk["yaw0"]   # fly the side-step / pass on the old heading
+                            self.slide_target = float("nan")
                         else:
                             self.wall_seen = True                       # a wall across
             elif self.peeked and dfe > 2.6:
@@ -195,25 +232,41 @@ class Rob1:
             if self.peek is not None:
                 pass
             elif self.avoid_until > now and not self.turn_dir:
-                # side-step while the front still sees it, then ~0.45 m more (the front ray clears
+                # side-step while the front still sees it, then ~0.6 m more (the front ray clears
                 # the edge when the props still overlap it: tips are 0.39 m out), then fly past it
                 # straight, without centring (centring pulls back into it)
                 blocked = ok(df) and df < 2.6
+                side_d = dr if self.avoid_dir > 0 else dl
+                if self.slide_target != self.slide_target and ok(side_d):
+                    # slide until that side wall is ~0.9 m closer (or 0.6 m away): measured by the
+                    # side ray, not by time (a timed extra step was spent straightening the nose
+                    # once, and the props clipped the pillar)
+                    self.slide_target = max(0.6, side_d - 0.9)
                 if blocked:
-                    self.t_clear = None
                     self.avoid_until = max(self.avoid_until, now + 0.5)
-                else:
-                    self.t_clear = self.t_clear or now
-                extra = (not blocked) and now - self.t_clear < 1.3
-                if blocked or extra:
+                far_enough = ok(side_d) and side_d <= self.slide_target + 0.05
+                if blocked or not far_enough:
                     self.mode = "avoid " + ("right" if self.avoid_dir > 0 else "left")
-                    vy = 0.35 * self.avoid_dir
+                    # never slide closer than 0.6 m to the side wall (prop tips are 0.39 m out)
+                    vy = 0.35 * self.avoid_dir if (not ok(side_d) or side_d > 0.6) else 0.0
+                    if not blocked and not vy:
+                        far_enough = True          # at the wall limit: go on
                     vx = (0.12 if dfe > 0.9 else 0.0)
-                    self.avoid_until = now + 4.5           # then 4.5 s straight past it
+                    self.avoid_until = now + 6.0           # then ~2.7 m straight past it
                 else:
+                    # fixed speed: the normal off-centre slow-down (it IS off-centre on purpose)
+                    # made it crawl, and it re-centred into the pillar 1 m before it (test 1)
                     self.mode = "pass " + ("right" if self.avoid_dir > 0 else "left")
-                    vy, vx = 0.0, min(vx, 0.5)
-                self.yaw_rate = 0.0
+                    vy, vx = 0.0, (0.45 if dfe > 1.4 else 0.15)
+                # hold the heading from before the peek (compass): PX4 had not finished turning
+                # back, the nose stayed 16 deg off and the "sideways" step went into the wall
+                if self.hold_yaw == self.hold_yaw and yaw_m == yaw_m:
+                    err = math.atan2(math.sin(yaw_m - self.hold_yaw), math.cos(yaw_m - self.hold_yaw))
+                    self.yaw_rate = clip(-1.5 * err, -0.5, 0.5)
+                    if abs(err) > 0.12:
+                        vx, vy = 0.0, 0.0          # straighten up first
+                else:
+                    self.yaw_rate = 0.0
             elif self.turn_dir:
                 # "straight" from the diagonals only after some turning (mid-turn they can look
                 # equal for a moment: a turn once stopped at -51 deg)
@@ -228,16 +281,19 @@ class Rob1:
                 # first go on to ~1 m from the wall ahead (about the middle of the new corridor)
                 # with only a slow yaw, then turn there in place: turning while still 2 m out
                 # swung the drone into the inner corner of the 90 deg turn into the low corridor
-                if dfe > 1.15 and self.turn_done < 0.05:          # approach (not turning yet)
+                # (the approach has its own speed: under the general "stop 1.2 m from what is
+                # ahead" it crawled forever toward 1.15 m and never turned: test 6, the S-bend)
+                if dfe > 1.35 and self.turn_done < 0.05:          # approach (not turning yet)
                     self.yaw_rate = 0.0
-                    vx = min(vx, clip(0.5 * (dfe - 1.0), 0.08, 0.3))
+                    vx = clip(0.5 * (dfe - 1.0), 0.12, 0.3)
                 else:
                     self.yaw_rate = 0.6 * self.turn_dir
                     vx = 0.0 if dfe < 1.6 else min(vx, 0.2)
                 self.turn_done += abs(self.yaw_rate) * dt + (1e-6 if self.yaw_rate else 0.0)
                 vy *= 0.3          # side ranges in a corner see the opening: weak centring only
-            elif self.avoid_until <= now:
+            elif self.avoid_until <= now and self.peek is None:
                 # (8) something sticking out of one wall ahead: drift away from that side early
+                # (not during a peek: it pushed the drone sideways mid-peek)
                 nl = ok(r["dist_front_left"]) and ok(dl) and r["dist_front_left"] < 0.7 * dl * math.sqrt(2)
                 nr = ok(r["dist_front_right"]) and ok(dr) and r["dist_front_right"] < 0.7 * dr * math.sqrt(2)
                 if nl != nr and dfe > 2.0:

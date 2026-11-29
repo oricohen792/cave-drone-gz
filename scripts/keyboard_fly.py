@@ -641,7 +641,8 @@ def main():
         if ctl["ap"]:
             n, e = sim.ned[0], sim.ned[1]
             flown = math.hypot(n - ctl["start"][0], e - ctl["start"][1]) if n == n else 0.0
-            vx, vy, vz, phase, narrow = pilot.step(sim.aero, flown)
+            # Rob1 gets the ranges + PX4's heading (compass / IMU: what any drone knows)
+            vx, vy, vz, phase, narrow = pilot.step(dict(sim.aero, yaw=math.radians(sim.att[2])), flown)
             if args.pilot_log and time.time() - ctl.get("t_dbg", 0) > 0.5 and getattr(pilot, "dbg", None):
                 ctl["t_dbg"] = time.time()
                 d_ = pilot.dbg
