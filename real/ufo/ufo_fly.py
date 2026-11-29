@@ -49,7 +49,7 @@ class Drone:
         self.lock = threading.Lock()
         self.active = False                     # False: 08 01 (motors off), True: stick packets
         self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
-        self.flag, self.flag_until = 0, 0.0     # a flag is held for a while, like the app does
+        self.flag, self.flag_from, self.flag_until = 0, 0.0, 0.0   # a flag is held for a while, like the app
         self.last_reply, self.reply = 0.0, ""
         self.ping_ms = None
         self.sent = b""
@@ -59,14 +59,17 @@ class Drone:
 
     def press(self, flag, secs):
         with self.lock:
-            self.flag, self.flag_until = flag, time.time() + secs
-            if flag in (TAKEOFF,):
-                self.active = True
+            now, lead = time.time(), 0.0
+            if flag == TAKEOFF and not self.active:
+                # the drone ignored a takeoff sent straight out of standby (20261129-174555); the first hop that
+                # flew had 1.5 s of neutral stick packets first -> enter control mode, then takeoff
+                self.active, lead = True, 1.5
+            self.flag, self.flag_from, self.flag_until = flag, now + lead, now + lead + secs
 
     def emergency(self):
         with self.lock:
             self.active = True
-            self.flag, self.flag_until = EMERG, time.time() + 1.5
+            self.flag, self.flag_from, self.flag_until = EMERG, time.time(), time.time() + 1.5
             self.sticks.update(thr=0)
 
     def _loop(self):
@@ -74,8 +77,8 @@ class Drone:
         while not self.stop.is_set():
             with self.lock:
                 now = time.time()
-                flag = self.flag if now < self.flag_until else 0
-                if not flag and self.flag == EMERG:      # emergency done -> back to standby, motors off
+                flag = self.flag if self.flag_from <= now < self.flag_until else 0
+                if not flag and self.flag == EMERG and now >= self.flag_until:      # emergency done -> back to standby, motors off
                     self.active, self.flag = False, 0
                     self.sticks.update(thr=128)
                 pkt = ctl(**self.sticks, flags=flag) if self.active else b"\x08\x01"
@@ -169,13 +172,33 @@ def main():
         if logf: logf.close(); logf = None
 
     start_rec()
+    # --auto N: scripted hover shown live: 3 s standby -> TAKEOFF -> hover N s -> LAND -> throttle 0 -> STOP.
+    # SPACE (stop) / L (land) / ESC still work and cancel the script.
+    import sys
+    auto = float(sys.argv[sys.argv.index("--auto") + 1]) if "--auto" in sys.argv else None
+    plan = []
+    if auto:
+        t = time.time() + 3
+        u = t + 1.5 + 1.0 + auto          # takeoff = 1.5 s neutral sticks + 1 s takeoff flag, then hover
+        plan = [(t, "takeoff"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
     clock, running = pygame.time.Clock(), True
     while running:
+        while plan and time.time() >= plan[0][0]:
+            _, step = plan.pop(0)
+            if step == "takeoff": drone.press(TAKEOFF, 1.0)
+            elif step == "land": drone.press(LAND, 1.0)
+            elif step == "thr0":
+                with drone.lock: drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+            elif step == "stop": drone.emergency()
+            elif step == "quit": running = False
+        auto_thr0 = any(s in ("stop", "quit") for _, s in plan) and not any(s == "thr0" for _, s in plan)
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False
             elif e.type == pygame.KEYDOWN:
                 k = e.key
+                if k in (pygame.K_SPACE, pygame.K_l, pygame.K_ESCAPE):
+                    plan.clear()            # the pilot takes over from the script
                 if k == pygame.K_SPACE:
                     drone.emergency()
                 elif k == pygame.K_t:
@@ -197,9 +220,10 @@ def main():
         with drone.lock:
             if drone.flag != EMERG:
                 drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a), pitch=ax(pygame.K_w, pygame.K_s),
-                                    thr=ax(pygame.K_UP, pygame.K_DOWN), yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
+                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN),
+                                    yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
             st, active = dict(drone.sticks), drone.active
-            flag = drone.flag if time.time() < drone.flag_until else 0
+            flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
 
         # picture
         screen.fill((15, 15, 20))
