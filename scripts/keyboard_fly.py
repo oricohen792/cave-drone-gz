@@ -21,6 +21,7 @@ Score: time from x=0 to the far end, wall touches (wall_dist < prop tip), closes
 A prop that touches anything breaks (CaveAero): no thrust on that motor, the drone falls = crash.
 """
 import argparse
+import json
 import math
 import os
 import re
@@ -50,14 +51,15 @@ PROP_TIP = 0.386          # m from body centre to the prop tip (x500: 0.246 arm 
 AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
         "wall_force", "turb_force", "dust", "thrust", "props_broken",
         "dist_front", "dist_left", "dist_right", "dist_back",
-        "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true"]
+        "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true", "ceil_dist_true"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 
 
 # ------------------------------------------------------------------ world geometry
 def load_boxes(sdf_path):
-    """Static axis-aligned boxes (x0,x1,y0,y1,z0,z1) from a world SDF."""
+    """Static boxes from a world SDF: (x0,x1,y0,y1,z0,z1, corners) with the axis-aligned bounds
+    and the 4 floor-plan corners (boxes may be rotated about z)."""
     boxes = []
     try:
         root = ET.parse(sdf_path).getroot()
@@ -72,8 +74,37 @@ def load_boxes(sdf_path):
             continue
         sx, sy, sz = (float(v) for v in size.text.split())
         x, y, z = pose[:3]
-        boxes.append((x - sx / 2, x + sx / 2, y - sy / 2, y + sy / 2, z - sz / 2, z + sz / 2))
+        yaw = pose[5] if len(pose) > 5 else 0.0
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        corners = [(x + c * dx - s_ * dy, y + s_ * dx + c * dy)
+                   for dx, dy in ((-sx / 2, -sy / 2), (sx / 2, -sy / 2), (sx / 2, sy / 2), (-sx / 2, sy / 2))]
+        xs_, ys_ = [q[0] for q in corners], [q[1] for q in corners]
+        boxes.append((min(xs_), max(xs_), min(ys_), max(ys_), z - sz / 2, z + sz / 2, corners))
     return boxes
+
+
+class Track:
+    """Progress along the tunnel. Straight worlds: x. Winding worlds (worlds/<name>.json):
+    distance along the centre line of the nearest point."""
+
+    def __init__(self, meta):
+        self.meta = meta or {}
+        self.winding = bool(self.meta.get("winding"))
+        self.pts = [tuple(p) for p in self.meta.get("centerline", [])]
+        self.length = self.meta.get("length", 29.5)
+
+    def progress(self, x, y):
+        if not self.winding or not self.pts:
+            return x
+        best, s0, sbest = float("inf"), 0.0, 0.0
+        for (ax, ay), (bx, by) in zip(self.pts[:-1], self.pts[1:]):
+            L = math.hypot(bx - ax, by - ay)
+            u = max(0.0, min(1.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / (L * L)))
+            d = math.hypot(ax + u * (bx - ax) - x, ay + u * (by - ay) - y)
+            if d < best:
+                best, sbest = d, s0 + u * L
+            s0 += L
+        return sbest
 
 
 # ------------------------------------------------------------------ state from gz + MAVLink
@@ -220,8 +251,11 @@ class Sim:
 
 # ------------------------------------------------------------------ score
 class Score:
-    def __init__(self, x_start=0.5, x_end=29.0):
+    def __init__(self, x_start=0.5, x_end=29.0, track=None):
+        self.track = track or Track(None)
         self.x_start, self.x_end = x_start, x_end
+        if self.track.winding:                   # along the centre line, from the spawn point
+            self.x_start, self.x_end = 2.0, self.track.length - 1.6
         self.reset()
 
     def reset(self):
@@ -237,6 +271,7 @@ class Score:
         if not sim.pose:
             return
         x, y, z, _ = sim.pose
+        x = self.track.progress(x, y)            # progress along the tunnel (= x when straight)
         now = time.time()
         if self.t0 is None and x > self.x_start and sim.armed:
             self.t0 = now
@@ -262,7 +297,7 @@ class Score:
 
     def text(self):
         if self.t0 is None:
-            return "fly past x=0.5 m to start the clock"
+            return f"fly {self.x_start:g} m into the tunnel to start the clock"
         t = (self.t_end or time.time()) - self.t0
         s = f"time {t:5.1f}s  touches {self.touches}  closest wall {self.min_wall:.2f} m"
         if self.crashed:
@@ -398,10 +433,13 @@ def main():
         mm = re.search(r"-(\w+)$", latest)
         world = mm.group(1) if mm else "tunnel_box"
     boxes = load_boxes(REPO / "worlds" / f"{world}.sdf")
+    meta_p = REPO / "worlds" / f"{world}.json"
+    track = Track(json.loads(meta_p.read_text()) if meta_p.exists() else None)
+    WIND = track.winding
     spawn = tuple(float(v) for v in args.spawn.split(","))
 
     sim = Sim(world, args.url)
-    score = Score()
+    score = Score(track=track)
 
     pygame.init()
     info = pygame.display.Info()
@@ -439,7 +477,8 @@ def main():
         geo["mid"] = int(h * 0.47)         # divider between the two views
     layout(W, H)
     sx = lambda x: 20 + (x - geo["x0"]) * geo["scale"]
-    sy_top = lambda y: geo["top_y"] - y * geo["scale"]
+    geo["y0"] = 0.0                        # world y at top_y (winding worlds: follows the drone)
+    sy_top = lambda y: geo["top_y"] - (y - geo["y0"]) * geo["scale"]
     sy_side = lambda z: geo["side_y"] - z * geo["scale"]
 
     stick = {"x": 0.0, "y": 0.0, "z": 0.5, "r": 0.0}
@@ -493,6 +532,7 @@ def main():
         sim.reset(spawn)          # back to start + new props + fresh estimator
         score.reset()
         trail.clear()
+        path_s["s"] = 0.0
         auto.update(phase="takeoff" if auto_takeoff else None, t=time.time(), tries=0)
     t_start = time.time()
     last_snap = 0
@@ -502,6 +542,7 @@ def main():
         os.makedirs(args.record, exist_ok=True)
     test = {"done": set(), "log": [], "spawn": spawn}
     trail = []
+    path_s = {"s": 0.0}
     last_hb = 0
     running = True
     while running:
@@ -588,7 +629,7 @@ def main():
             n, e = sim.ned[0], sim.ned[1]
             flown = math.hypot(n - ctl["start"][0], e - ctl["start"][1]) if n == n else 0.0
             vx, vy, vz, phase, narrow = pilot.step(sim.aero, flown)
-            ctl["phase"], ctl["cmd"] = phase, (vx, vy, vz)
+            ctl["phase"], ctl["cmd"] = (pilot.mode if phase == "cruise" else phase), (vx, vy, vz)
             if phase == "land":
                 sim.set_mode(4, 6)
                 ctl["ap"] = False
@@ -686,17 +727,21 @@ def main():
         # ---------------------------------------------------------- draw
         scr.fill((18, 18, 22))
         layout(W, H, sim.pose[0] if sim.pose else 0.0)
+        if WIND and sim.pose:
+            geo["y0"] = sim.pose[1]
         scale = geo["scale"]
         scr.set_clip(pygame.Rect(0, 0, VIEW_W, geo["mid"]))
         pygame.draw.line(scr, (60, 60, 70), (0, geo["mid"]), (VIEW_W, geo["mid"]))
-        scr.blit(font.render("TOP VIEW  (x along the tunnel, y left)", True, (150, 150, 160)), (20, 8))
-        scr.blit(font.render("SIDE VIEW (x along the tunnel, z up)", True, (150, 150, 160)), (20, geo["mid"] + 6))
-        for (x0, x1, y0, y1, z0, z1) in boxes:
+        scr.blit(font.render("TOP VIEW  (map, follows the drone)" if WIND else "TOP VIEW  (x along the tunnel, y left)",
+                             True, (150, 150, 160)), (20, 8))
+        scr.blit(font.render("SIDE VIEW (along the flight path, z up)" if WIND else "SIDE VIEW (x along the tunnel, z up)",
+                             True, (150, 150, 160)), (20, geo["mid"] + 6))
+        for (x0, x1, y0, y1, z0, z1, corners) in boxes:
             # top view: walls only = boxes standing on the floor (not ceilings)
             if z0 <= 0.3:
-                pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_top(y1), (x1 - x0) * scale, (y1 - y0) * scale))
+                pygame.draw.polygon(scr, (90, 84, 78), [(sx(cx_), sy_top(cy_)) for cx_, cy_ in corners])
             # side view: the ceiling / anything spanning the tunnel centre line
-            if y0 <= 0 <= y1:
+            if not WIND and y0 <= 0 <= y1:
                 scr.set_clip(pygame.Rect(0, geo["mid"], VIEW_W, H - geo["mid"]))
                 pygame.draw.rect(scr, (90, 84, 78), pygame.Rect(sx(x0), sy_side(z1), (x1 - x0) * scale, (z1 - z0) * scale))
             scr.set_clip(pygame.Rect(0, 0, VIEW_W, geo["mid"]))
@@ -711,11 +756,21 @@ def main():
 
         if sim.pose:
             x, y, z, yaw = sim.pose
-            trail.append((x, y, z))
-            trail = trail[-1500:]
+            if trail:
+                path_s["s"] += math.hypot(x - trail[-1][0], y - trail[-1][1])
+            cz_ = sim.aero.get("ceil_dist_true", -1)
+            trail.append((x, y, z, path_s["s"], z + 0.30 + cz_ if cz_ == cz_ and cz_ >= 0 else None))
+            trail = trail[-3000:]
             if len(trail) > 1:
-                pygame.draw.lines(scr, (60, 110, 160), False, [(sx(a), sy_top(b)) for a, b, _ in trail], 1)
-                pygame.draw.lines(scr, (60, 110, 160), False, [(sx(a), sy_side(c)) for a, _, c in trail], 1)
+                pygame.draw.lines(scr, (60, 110, 160), False, [(sx(t_[0]), sy_top(t_[1])) for t_ in trail], 1)
+                if WIND:   # side view unrolled along the path: x = path length, drone at its screen x
+                    ssx = lambda sv: sx(x) + (sv - path_s["s"]) * scale
+                    pygame.draw.lines(scr, (60, 110, 160), False, [(ssx(t_[3]), sy_side(t_[2])) for t_ in trail], 1)
+                    ceil_pts = [(ssx(t_[3]), sy_side(t_[4])) for t_ in trail if t_[4] is not None]
+                    if len(ceil_pts) > 1:
+                        pygame.draw.lines(scr, (150, 136, 120), False, ceil_pts, 3)
+                else:
+                    pygame.draw.lines(scr, (60, 110, 160), False, [(sx(t_[0]), sy_side(t_[2])) for t_ in trail], 1)
             # drone (top view): X frame, 4 prop discs, nose arrow, prop-tip circle
             col = (240, 80, 70) if score.touching or a_broken(sim) else (255, 215, 60)
             r = max(10, int(PROP_TIP * scale))

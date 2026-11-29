@@ -10,7 +10,7 @@ rm -rf "$FRAMES"; mkdir -p "$FRAMES"
 for p in $(pgrep -f "python3 scripts/keyboard_fly.py"); do kill "$p" 2>/dev/null; done
 sleep 0.5
 cd "$REPO_DIR"
-GZ_IP=127.0.0.1 timeout 400 python3 scripts/keyboard_fly.py --world "$WORLD" --snapshot logs/kbd_window.png \
+GZ_IP=127.0.0.1 timeout 900 python3 scripts/keyboard_fly.py --world "$WORLD" --snapshot logs/kbd_window.png \
   --reset --take-control --record "$FRAMES" --quit-after-land
 n=$(ls "$FRAMES" | wc -l)
 echo "frames: $n"

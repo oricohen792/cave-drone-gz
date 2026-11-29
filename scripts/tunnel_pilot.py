@@ -70,6 +70,7 @@ class TunnelPilot:
         self.yaw_rate = 0.0
         self.psi = float("nan")
         self.t_wall_ahead = None
+        self.mode = "follow"
 
     @staticmethod
     def _psi(front, back):
@@ -131,6 +132,26 @@ class TunnelPilot:
             if ok(df) and turned < 0.2:
                 vx = min(vx, max(0.0, 0.6 * (df - self.stop)))
             vx *= clip(1 - abs(e) / 0.35, 0.3, 1.0) * clip(1 - turned / 0.3, 0.2, 1.0)
+
+            # corners: something ahead and one front diagonal much longer -> the tunnel turns
+            # that way: yaw toward it (in place if needed) until the way ahead is open again.
+            # "No return" = beyond the 4 m range = open.
+            far = lambda d: d if ok(d) else 4.0
+            dfe, dfl, dfr = far(df), far(r["dist_front_left"]), far(r["dist_front_right"])
+            self.mode = "follow"
+            if dfe < 2.5 and abs(dfl - dfr) > 0.6 and not wall_ahead:
+                self.mode = "turn " + ("left" if dfl > dfr else "right")
+                k = clip((2.5 - dfe) / 1.2, 0.35, 1.0)
+                self.yaw_rate = (-0.7 if dfl > dfr else 0.7) * k     # + = right
+                vx = min(vx, 0.25)
+            # an obstacle (a pillar): close ahead but both diagonals long (not a wall across the
+            # tunnel) -> side-step toward the side with more room, creep forward
+            elif ok(df) and df < 2.2 and dfl > df * math.sqrt(2) + 0.4 and dfr > df * math.sqrt(2) + 0.4:
+                right = far(dr) > far(dl)
+                self.mode = "avoid " + ("right" if right else "left")
+                vy = 0.35 if right else -0.35
+                vx = min(vx, 0.12)
+                self.yaw_rate = 0.0
             if wall_ahead and flown > self.min_dist:
                 self.t_wall_ahead = self.t_wall_ahead or now
                 if now - self.t_wall_ahead > 1.0:

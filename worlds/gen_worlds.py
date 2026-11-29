@@ -8,6 +8,8 @@ aerodynamic effect switched off (same sensors and prop-strike), as the A/B contr
 
     python3 worlds/gen_worlds.py      # rewrites worlds/*.sdf
 """
+import json
+import math
 import random
 import struct
 import zlib
@@ -239,9 +241,125 @@ def subt_cave():
     ])
 
 
+def rbox(name, cx, cy, cz, sx, sy, sz, yaw, rgb="0.45 0.42 0.4"):
+    """Static box rotated by yaw (rad) about z, centred at (cx, cy, cz)."""
+    g = f"<geometry><box><size>{sx:.3f} {sy:.3f} {sz:.3f}</size></box></geometry>"
+    return f"""
+    <model name="{name}">
+      <static>true</static>
+      <pose>{cx:.3f} {cy:.3f} {cz:.3f} 0 0 {yaw:.5f}</pose>
+      <link name="link">
+        <collision name="c">{g}</collision>
+        <visual name="v">{g}<material><diffuse>{rgb} 1</diffuse></material></visual>
+      </link>
+    </model>"""
+
+
+def _offset_line(segs, i, d):
+    """Segment i of the centre line shifted sideways by d (+ = left)."""
+    (ax, ay), (bx, by) = segs[i]
+    L = math.hypot(bx - ax, by - ay)
+    nx, ny = -(by - ay) / L, (bx - ax) / L
+    return (ax + nx * d, ay + ny * d), (bx + nx * d, by + ny * d)
+
+
+def _intersect(p1, p2, p3, p4):
+    """Intersection of lines p1p2 and p3p4, None if (nearly) parallel."""
+    d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0])
+    if abs(d) < 1e-6:
+        return None
+    t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d
+    return p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1])
+
+
+def winding_tunnel(points, widths, heights, t=0.3, pillars=()):
+    """A tunnel along a polyline: segment i runs points[i] -> points[i+1] with its own width and
+    height. Walls follow the offset (mitred) polylines; a width change on a straight joint gets a
+    step face. Returns (sdf models, metadata for the window: centre line, end point)."""
+    segs = list(zip(points[:-1], points[1:]))
+    n = len(segs)
+    parts = []
+    for side in (+1, -1):
+        offs = [side * (w / 2 + t / 2) for w in widths]      # wall centre lines (inner face = w/2)
+        pts = [(_offset_line(segs, 0, offs[0])[0], 0)]
+        for i in range(n - 1):
+            a1, a2 = _offset_line(segs, i, offs[i])
+            b1, b2 = _offset_line(segs, i + 1, offs[i + 1])
+            q = _intersect(a1, a2, b1, b2)
+            if q is None:                                     # straight joint, width change: step
+                pts += [(a2, i), (b1, i + 1)]
+            else:
+                pts.append((q, i + 1))
+        pts.append((_offset_line(segs, n - 1, offs[-1])[1], n - 1))
+        for k in range(len(pts) - 1):
+            (ax, ay), _ = pts[k]
+            (bx, by), si = pts[k + 1]
+            si = min(si, n - 1)
+            L = math.hypot(bx - ax, by - ay)
+            if L < 1e-3:
+                continue
+            h = max(heights[max(0, si - 1)], heights[si]) + t
+            parts.append(rbox(f"wall_{'l' if side > 0 else 'r'}_{k}", (ax + bx) / 2, (ay + by) / 2, h / 2,
+                              L + t, t, h, math.atan2(by - ay, bx - ax)))
+    tiles = []
+    for i, ((ax, ay), (bx, by)) in enumerate(segs):
+        L = math.hypot(bx - ax, by - ay)
+        yaw = math.atan2(by - ay, bx - ax)
+        w, h = widths[i], heights[i]
+        # ceiling: the segment plus half a width at each end (covers the corners)
+        ext = w / 2 + t
+        cxm, cym = (ax + bx) / 2, (ay + by) / 2
+        parts.append(rbox(f"ceiling_{i}", cxm, cym, h + t / 2, L + 2 * ext, w + 2 * t, t, yaw, "0.35 0.33 0.32"))
+        # textured floor tiles (visual only) for the optical-flow camera
+        ntile = max(1, int(math.ceil((L + w) / 2.0)))
+        for k in range(ntile):
+            s = -w / 2 + (k + 0.5) * (L + w) / ntile
+            tx, ty = ax + math.cos(yaw) * s, ay + math.sin(yaw) * s
+            tiles.append(f"""
+        <visual name="t_{i}_{k}">
+          <pose>{tx:.3f} {ty:.3f} {0.001 + 0.0002 * (i % 3):.4f} 0 0 {yaw:.5f}</pose>
+          <geometry><plane><normal>0 0 1</normal><size>{(L + w) / ntile:.3f} {w:.3f}</size></plane></geometry>
+          <material>
+            <diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>textures/rock.png</albedo_map></metal></pbr>
+          </material>
+        </visual>""")
+    # end walls
+    for name, (px, py), (qx, qy), w, h in (("end_back", points[0], points[1], widths[0], heights[0]),
+                                           ("end_front", points[-1], points[-2], widths[-1], heights[-1])):
+        yaw = math.atan2(qy - py, qx - px)
+        parts.append(rbox(name, px - math.cos(yaw) * t / 2, py - math.sin(yaw) * t / 2, (h + t) / 2,
+                          t, w + 2 * t, h + t, yaw))
+    for k, (px, py, r) in enumerate(pillars):
+        parts.append(rbox(f"pillar_{k}", px, py, 1.3, 2 * r, 2 * r, 2.6, 0.0, "0.5 0.4 0.3"))
+    parts.append(f"""
+    <model name="floor_texture">
+      <static>true</static>
+      <link name="link">{"".join(tiles)}
+      </link>
+    </model>""")
+    meta = {"winding": True, "centerline": [list(p) for p in points], "widths": widths,
+            "heights": heights, "end": list(points[-1]), "spawn": list(points[0]),
+            "length": sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs)}
+    return "".join(parts), meta
+
+
+def tunnel_hard():
+    """~70 m winding tunnel: straight, 45 deg left bend, long narrow part, 90 deg right turn,
+    low ceiling (1.0 m), 90 deg left turn, wide hall with a pillar, end wall."""
+    points = [(-1.5, 0), (12, 0), (20, 8), (30, 8), (30, -4), (42, -4), (52, -4), (58, -4)]
+    widths = [2.0, 1.8, 1.2, 2.0, 1.6, 3.0, 2.0]
+    heights = [2.2, 2.0, 1.4, 2.2, 1.0, 2.4, 2.2]
+    pillars = [(47.0, -4.2, 0.25)]      # in the way (the front ray sees it): 1.45 m gap left, 1.05 m right
+    return winding_tunnel(points, widths, heights, pillars=pillars)
+
+
 def main():
     rock_texture(HERE / "textures" / "rock.png")
+    hard_body, hard_meta = tunnel_hard()
+    (HERE / "tunnel_hard.json").write_text(json.dumps(hard_meta, indent=1), encoding="utf-8", newline="\n")
     out = {
+        "tunnel_hard": world("tunnel_hard", hard_body),
         "tunnel_box": world("tunnel_box", tunnel_box()),
         "subt_cave": world("subt_cave", subt_cave()),
         "tunnel_box_noaero": world("tunnel_box_noaero", tunnel_box(), effects=False),  # A/B control
