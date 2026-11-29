@@ -23,6 +23,7 @@ import numpy as np
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame
 from vision_hold import VisionHold
+from target_hold import TargetHold
 
 IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
@@ -227,6 +228,8 @@ def main():
               "yaw_sign:", yaw_sign)
     print("starting trim (roll, pitch):", trim0)
     last_frame, last_frame_t = None, time.time()
+    th = TargetHold() if "--yellow" in sys.argv else None     # stay over the yellow mark (down camera)
+    tcorr = None
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
     hold_xy_only = False
@@ -341,6 +344,10 @@ def main():
         now_t = time.time()
         if hold_on and video.frame is not None and video.frame is not last_frame:   # once per new camera frame
             corr = vh.correction(video.frame, now_t - last_frame_t)[0]
+            if th is not None:
+                tcorr = th.correction(video.frame, now_t - last_frame_t)
+                if tcorr is not None:          # the yellow mark wins for roll/pitch; height still from the hold
+                    corr = (tcorr[0], tcorr[1], corr[2])
             last_frame, last_frame_t = video.frame, now_t
         elif not hold_on:
             corr = (0, 0, 0)
@@ -390,6 +397,10 @@ def main():
                                     f" vel {hm.get('vx', 0):+.0f},{hm.get('vy', 0):+.0f}/s scale {hm['s']:.2f} pts {hm['n']} relock {hm.get('relocks', 0)}"
                                     f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}  rot {hm.get('ang', 0):+.0f}deg  trim r{vh.trim[0]:+.0f} p{vh.trim[1]:+.0f}",
                                     True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
+        if th is not None and f is not None:
+            tl = th.last
+            screen.blit(font.render(f"YELLOW {'seen' if tl['seen'] else 'not seen'}  x {tl['x']:+.0f} y {tl['y']:+.0f}"
+                                    f"  area {tl['area']}", True, (255, 230, 60) if tl["seen"] else (160, 160, 160)), (12, 96))
         if ht_prompt:
             pr = big.render(ht_prompt[:42], True, (255, 230, 90))
             pygame.draw.rect(screen, (0, 0, 0), (0, 300, W, 50))
