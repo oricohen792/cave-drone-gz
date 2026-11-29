@@ -27,7 +27,7 @@ from target_hold import TargetHold
 
 IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
-TAKEOFF, LAND, EMERG, CALIB = 0x01, 0x02, 0x04, 0x80
+TAKEOFF, LAND, EMERG, CALIB, UNLOCK = 0x01, 0x02, 0x04, 0x80, 0x20
 AMOUNTS = {1: 35, 2: 70, 3: 120}
 FENCE_PX = 170
 TAKEOFF_S = 0.5   # 0.3 s + an instant brake did not lift at all (20261129-182015); 0.5 s lifts; 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
@@ -286,6 +286,16 @@ def main():
             plan += [(t + 4.3, "climb"), (t + 4.3 + up, "climb_off")]
         plan += [(e, "land"), (e + 1.0, "thr0"),
                 (e + 1.0, "hold_off"), (e + 3.5, "stop"), (e + 6.0, "quit")]
+    if "--manualtakeoff" in sys.argv:
+        # Ori: take off WITHOUT the drone's takeoff program and control it from the start. Try to arm with the
+        # protocol's UNLOCK flag (0x20, unverified) at throttle 0, then lift with the throttle stick only:
+        # climb 170 for --climb S, then 128 (hold) with the vision hold, then land.
+        n = float(sys.argv[sys.argv.index("--manualtakeoff") + 1])
+        cl = float(sys.argv[sys.argv.index("--climb") + 1]) if "--climb" in sys.argv else 0.8
+        t = time.time() + 3
+        plan = [(t, "unlock"), (t + 2.5, "thr_climb"), (t + 2.5 + cl, "thr_hold"), (t + 2.6 + cl, "hold_xy"),
+                (t + 3.6 + cl, "fence_on"), (t + 3.6 + cl + n, "land"), (t + 4.6 + cl + n, "thr0"),
+                (t + 4.6 + cl + n, "hold_off"), (t + 7.0 + cl + n, "stop"), (t + 9.0 + cl + n, "quit")]
     HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
                 ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
     ht_prompt, ht_res = "", {}
@@ -303,6 +313,8 @@ def main():
     while running:
         while plan and time.time() >= plan[0][0]:
             _, step = plan.pop(0)
+            if step in ("unlock",) and tvc is not None and time.time() - tv_seen_t > 1.0:
+                print("ABORT: the TV is not in the picture -> no takeoff"); plan.clear(); running = False; break
             if step.startswith("takeoff") and tvc is not None and time.time() - tv_seen_t > 1.0:
                 print("ABORT: the TV is not in the picture -> no takeoff"); plan.clear(); running = False; break
             if step.startswith("takeoff") and (not drone.last_reply or time.time() - drone.last_reply > 2):
@@ -311,6 +323,12 @@ def main():
             if step == "calib": drone.press(CALIB, 2.0)
             elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "takeoff1": drone.press(TAKEOFF, 1.0)
+            elif step == "unlock":
+                with drone.lock:
+                    drone.active = True                       # stick packets, neutral, throttle 0
+                drone.press(UNLOCK, 1.0); thr_bias = -128
+            elif step == "thr_climb": thr_bias = 42          # 128 + 42 = 170: climb
+            elif step == "thr_hold": thr_bias = 0
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "brake": thr_bias = -int(sys.argv[sys.argv.index("--brake") + 1]) if "--brake" in sys.argv else -45
             elif step == "brake_off": thr_bias = 0
