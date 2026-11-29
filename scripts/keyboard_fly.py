@@ -51,7 +51,8 @@ PROP_TIP = 0.386          # m from body centre to the prop tip (x500: 0.246 arm 
 AERO = ["floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
         "wall_force", "turb_force", "dust", "thrust", "props_broken",
         "dist_front", "dist_left", "dist_right", "dist_back",
-        "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true", "ceil_dist_true"]
+        "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right", "wall_dist_true", "ceil_dist_true",
+        "wake", "flow_dust_drift", "confinement"]
 # PX4 custom main modes
 MODES = {"POSITION": 3, "ALTITUDE": 2, "STABILIZED": 7}
 
@@ -176,6 +177,7 @@ class Sim:
             elif t == "LOCAL_POSITION_NED":
                 self.alt = -msg.z
                 self.ned = (msg.x, msg.y, msg.z)
+                self.vel_est = (msg.vx, msg.vy)          # north, east (m/s): PX4's estimate
             elif t == "HIGHRES_IMU":
                 self.imu = {"ax": msg.xacc, "ay": msg.yacc, "az": msg.zacc,
                             "gx": msg.xgyro, "gy": msg.ygyro, "gz": msg.zgyro,
@@ -556,6 +558,7 @@ def main():
     test = {"done": set(), "log": [], "spawn": spawn}
     trail = []
     path_s = {"s": 0.0}
+    air = {"last": None, "vt": (0.0, 0.0), "flow_err": float("nan"), "cells": {}}
     last_hb = 0
     running = True
     while running:
@@ -783,6 +786,34 @@ def main():
                 path_s["s"] += math.hypot(x - trail[-1][0], y - trail[-1][1])
             cz_ = sim.aero.get("ceil_dist_true", -1)
             trail.append((x, y, z, path_s["s"], z + 0.30 + cz_ if cz_ == cz_ and cz_ >= 0 else None))
+            # true velocity (Gazebo) vs PX4's estimate (flow camera + lidar): the flow error
+            now_v = time.time()
+            if air["last"] is not None:
+                ddt = now_v - air["last"][0]
+                if ddt > 0.05:
+                    vx_t, vy_t = (x - air["last"][1]) / ddt, (y - air["last"][2]) / ddt
+                    air["vt"] = (0.7 * air["vt"][0] + 0.3 * vx_t, 0.7 * air["vt"][1] + 0.3 * vy_t)
+                    air["last"] = (now_v, x, y)
+                    ve = getattr(sim, "vel_est", None)
+                    if ve:            # NED north = Gazebo y, east = Gazebo x
+                        air["flow_err"] = math.hypot(ve[0] - air["vt"][1], ve[1] - air["vt"][0])
+                    # wake map: the air stirred here (thrust x confinement), decaying like in CaveAero
+                    k_ = math.exp(-ddt / 20.0)
+                    for c_ in air["cells"]:
+                        air["cells"][c_] *= k_
+                    stir = min(1.0, max(0.0, sim.aero.get("confinement", 0) * sim.aero.get("thrust", 0) / 20.0))
+                    if sim.armed and stir > 0.02:
+                        c_ = (int(math.floor(x / 0.4)), int(math.floor(y / 0.4)))
+                        air["cells"][c_] = max(air["cells"].get(c_, 0.0), stir)
+            else:
+                air["last"] = (now_v, x, y)
+            # draw the wake map (stirred air) under the trail: brighter = more stirred
+            for (cx_, cy_), lev in air["cells"].items():
+                if lev > 0.03:
+                    rr = pygame.Rect(sx(cx_ * 0.4), sy_top((cy_ + 1) * 0.4), 0.4 * scale + 1, 0.4 * scale + 1)
+                    sf_ = pygame.Surface((rr.w, rr.h), pygame.SRCALPHA)
+                    sf_.fill((90, 150, 255, int(150 * min(1.0, lev))))
+                    scr.blit(sf_, rr.topleft)
             trail = trail[-3000:]
             if len(trail) > 1:
                 pygame.draw.lines(scr, (60, 110, 160), False, [(sx(t_[0]), sy_top(t_[1])) for t_ in trail], 1)
@@ -906,8 +937,34 @@ def main():
                     scr.blit(font.render(txt, True, series_cols[si % 3]), (gx0 + si * 100, GRAPH.bottom - 18))
             else:
                 scr.blit(font.render("no data yet", True, (120, 120, 130)), (GRAPH.x + 10, GRAPH.centery))
+        # AIR & PHYSICS: what the drone's own downwash does to it right now
+        ay_ = GRAPH.bottom + 10 if sel["graph"] else GRAPH.y
+        scr.blit(font.render("AIR & PHYSICS (the drone's own wind)", True, (150, 150, 160)), (VIEW_W + 15, ay_))
+        ay_ += 20
+        a_ = sim.aero
+
+        def bar(label, val, vmax, unit, fmt="{:.2f}", warn=None):
+            nonlocal ay_
+            ok_ = val is not None and val == val and val >= 0
+            txt = (fmt.format(val) + " " + unit) if ok_ else "-"
+            col = (230, 120, 100) if (ok_ and warn is not None and val >= warn) else (200, 205, 215)
+            scr.blit(font.render(f"{label:15s}", True, (175, 175, 185)), (VIEW_W + 14, ay_))
+            scr.blit(font.render(txt, True, col), (VIEW_W + 165, ay_))
+            if ok_ and vmax:
+                w_ = int(min(1.0, val / vmax) * 70)
+                pygame.draw.rect(scr, (60, 64, 76), pygame.Rect(VIEW_W + 265, ay_ + 4, 70, 9))
+                pygame.draw.rect(scr, col, pygame.Rect(VIEW_W + 265, ay_ + 4, w_, 9))
+            ay_ += 19
+
+        bar("dust (seen)", 100 * a_.get("dust", float("nan")), 100, "%", "{:.0f}", warn=15)
+        bar("old wake", 100 * a_.get("wake", float("nan")), 100, "%", "{:.0f}", warn=20)
+        bar("turbulence", a_.get("turb_force"), 3.0, "N", warn=1.5)
+        bar("wall pull", a_.get("wall_force"), 3.0, "N", warn=1.5)
+        bar("ceiling lift", 100 * (a_.get("ceiling_ratio", float("nan")) - 1), 20, "%", "{:+.1f}", warn=5)
+        bar("ground lift", 100 * (a_.get("ground_ratio", float("nan")) - 1), 20, "%", "{:+.1f}", warn=5)
+        bar("flow error", air["flow_err"], 0.6, "m/s", warn=0.2)
         # PX4 status messages (wrapped)
-        sy_ = GRAPH.bottom + 10 if sel["graph"] else GRAPH.y
+        sy_ = ay_ + 6
         for s_ in sim.status[-3:]:
             for k_ in range(0, min(len(s_), 80), 40):
                 if sy_ > H - 140:

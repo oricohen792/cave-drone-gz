@@ -49,6 +49,16 @@
 //     <range_outlier>0.005</range_outlier>       chance of a spurious short reading
 //     <range_dust_dropout>0.3</range_dust_dropout>  extra dropout at full dust (brownout blinds it)
 //     The true distances are also published as <name>_true (for scoring / plots, not for pilots).
+//
+//   The air remembers (wake): the downwash stirs the air where the drone flies (thrust x
+//   confinement), and that stirred, dusty air stays for a while (decay time wake_tau, default
+//   20 s) after the drone has gone. Flying back through it later gives extra turbulence
+//   (wake_turb_gain) and airborne dust. Published: wake (what the drone feels now, 0..1).
+//     <wake_tau>20</wake_tau> <wake_turb_gain>1.5</wake_turb_gain> <wake_cell>0.4</wake_cell>
+//   Dust the camera sees: models named dust_layer_1 / dust_layer_2 (specks, no collision) are
+//   moved under the drone, drifting, when the dust level passes 0.15 / 0.45, so the downward
+//   optical-flow camera really sees moving dust over the floor and PX4 gets a wrong velocity.
+//   Published: dust (0..1, downwash dust + dust still airborne in the wake).
 //   </plugin>
 
 #include <gz/plugin/Register.hh>
@@ -62,6 +72,7 @@
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/Name.hh>
 #include <gz/sim/components/RaycastData.hh>
+#include <gz/sim/components/Pose.hh>
 #include <gz/msgs/double.pb.h>
 #include <gz/msgs/empty.pb.h>
 #include <gz/transport/Node.hh>
@@ -71,6 +82,7 @@
 #include <cmath>
 #include <atomic>
 #include <map>
+#include <unordered_map>
 #include <random>
 #include <string>
 #include <vector>
@@ -109,6 +121,9 @@ class CaveAero : public gzs::System,
     en_wall_ = getB("enable_wall", true);
     en_turb_ = getB("enable_turbulence", true);
     rng_.seed(sdf->Get<unsigned>("seed", 1u).first);
+    wake_tau_ = getD("wake_tau", 20.0);
+    wake_gain_ = getD("wake_turb_gain", 1.5);
+    wake_cell_ = getD("wake_cell", 0.4);
     sensor_rng_.seed(sdf->Get<unsigned>("seed", 1u).first + 1000);
     rn_std_ = getD("range_noise_std", 0.0);
     rn_frac_ = getD("range_noise_frac", 0.0);
@@ -127,6 +142,7 @@ class CaveAero : public gzs::System,
     const std::string prefix = getS("topic_prefix", "/cave_aero");
     for (const char *t : {"floor_dist", "ceil_dist", "wall_dist", "ground_ratio", "ceiling_ratio",
                           "wall_force", "turb_force", "confinement", "dust", "thrust", "props_broken",
+                          "wake", "flow_dust_drift",
                           "dist_front", "dist_left", "dist_back", "dist_right",
                           "dist_front_left", "dist_back_left", "dist_back_right", "dist_front_right"})
       pubs_[t] = node_.Advertise<gz::msgs::Double>(prefix + "/" + t);
@@ -213,11 +229,17 @@ class CaveAero : public gzs::System,
     conf_d.push_back(ceil_min);
     const double conf = confinement(conf_d.data(), static_cast<int>(conf_d.size()), p_);
 
-    // ---- recirculation turbulence (correlated noise, body frame)
+    // ---- the wake: stirred air left behind, felt when flying back through it
+    const double hover0 = mass_ * 9.81;
+    const double t_now = std::chrono::duration<double>(info.simTime).count();
+    const double wake = WakeStep(body.Pos(), t_now, dt, conf * (hover0 > 0 ? T_total / hover0 : 0));
+
+    // ---- recirculation turbulence (correlated noise, body frame): this pass + the old wake
     Vector3d turb_f = Vector3d::Zero, turb_t = Vector3d::Zero;
     if (en_turb_) {
-      const double sf = p_.turb_force_k * T_total * conf;
-      const double st = p_.turb_torque_k * T_total * conf;
+      const double stir = std::min(1.0, conf + wake_gain_ * wake);
+      const double sf = p_.turb_force_k * T_total * stir;
+      const double st = p_.turb_torque_k * T_total * stir;
       for (int a = 0; a < 3; ++a) {
         ou_f_[a] = ouStep(ou_f_[a], sf, p_.turb_tau, dt, gauss_(rng_));
         ou_t_[a] = ouStep(ou_t_[a], st, p_.turb_tau, dt, gauss_(rng_));
@@ -228,9 +250,10 @@ class CaveAero : public gzs::System,
 
     gzs::Link(base_).AddWorldWrench(ecm, wall_f_w + turb_f, turb_t);
 
-    // ---- brownout
+    // ---- brownout: dust kicked up now + dust still airborne in the old wake
     const double hover = mass_ * 9.81;
-    const double dust = dustLevel(floor_min, hover > 0 ? T_total / hover : 0, p_);
+    const double dust = std::max(dustLevel(floor_min, hover > 0 ? T_total / hover : 0, p_), 0.8 * wake);
+    const double drift = MoveDust(ecm, body, floor_min, dust, dt);
 
     // ---- publish (~50 Hz)
     if (info.simTime - last_pub_ >= std::chrono::milliseconds(20)) {
@@ -255,6 +278,8 @@ class CaveAero : public gzs::System,
       Pub("turb_force", turb_f.Length());
       Pub("confinement", conf);
       Pub("dust", dust);
+      Pub("wake", wake);
+      Pub("flow_dust_drift", drift);
       Pub("thrust", T_total);
       int nb = 0;
       for (bool b : broken_) nb += b;
@@ -329,6 +354,65 @@ class CaveAero : public gzs::System,
     gzmsg << "[CaveAero] attached to " << model_name_ << ": " << rotor_count_
           << " rotors, mass " << mass_ << " kg\n";
     return true;
+  }
+
+  // Wake memory on a grid of wake_cell_ cells. Fresh stirring goes into `fresh`; once the drone
+  // has left a cell (no stirring there for 1.5 s) it becomes `old` air, decaying with wake_tau_.
+  // Returns the old air felt at `pos` now (0..1).
+  struct WakeCell { double fresh = 0, old = 0, t_dep = -1e9, t_upd = 0; };
+  double WakeStep(const Vector3d &pos, double t, double dt, double stir) {
+    auto key = [&](int ix, int iy) { return (static_cast<long long>(ix) << 32) ^ static_cast<unsigned>(iy); };
+    const int cx = static_cast<int>(std::floor(pos.X() / wake_cell_));
+    const int cy = static_cast<int>(std::floor(pos.Y() / wake_cell_));
+    auto age = [&](WakeCell &c) {      // bring a cell up to time t
+      const double k = std::exp(-(t - c.t_upd) / wake_tau_);
+      c.old *= k;
+      if (t - c.t_dep > 1.5 && c.fresh > 0) { c.old = std::max(c.old, c.fresh); c.fresh = 0; }
+      c.t_upd = t;
+    };
+    WakeCell &here = wake_[key(cx, cy)];
+    age(here);
+    const double felt = std::clamp(here.old, 0.0, 1.0);
+    if (stir > 0.02) {                 // stir this cell and its neighbours (the downwash spreads)
+      for (int dx = -1; dx <= 1; ++dx)
+        for (int dy = -1; dy <= 1; ++dy) {
+          WakeCell &c = wake_[key(cx + dx, cy + dy)];
+          age(c);
+          const double w = (dx == 0 && dy == 0) ? 1.0 : 0.5;
+          c.fresh = std::max(c.fresh, std::min(1.0, stir * w));
+          c.t_dep = t;
+        }
+    }
+    (void)dt;
+    return felt;
+  }
+
+  // Dust the downward camera sees: move the dust_layer_* models (specks, no collision) under the
+  // drone with a drifting offset while there is dust; park them under the floor otherwise.
+  // Returns the drift speed (m/s) of the visible dust (0 when none is shown).
+  double MoveDust(gzs::EntityComponentManager &ecm, const Pose3d &body, double floor_min, double dust, double dt) {
+    if (dust_models_.empty() && !dust_looked_) {
+      dust_looked_ = true;
+      for (const char *n : {"dust_layer_1", "dust_layer_2"}) {
+        const gzs::Entity m = ecm.EntityByComponents(comps::Name(n), comps::Model());
+        if (m != gzs::kNullEntity) dust_models_.push_back(m);
+      }
+      if (!dust_models_.empty()) gzmsg << "[CaveAero] dust layers: " << dust_models_.size() << "\n";
+    }
+    if (dust_models_.empty()) return 0.0;
+    // the dust swirls: its velocity is an OU process, faster with more dust
+    const double vmax = 0.9 * dust;
+    for (int a = 0; a < 2; ++a) dust_v_[a] = ouStep(dust_v_[a], vmax, 0.6, dt, gauss_(rng_));
+    for (int a = 0; a < 2; ++a) dust_off_[a] = std::clamp(dust_off_[a] + dust_v_[a] * dt, -0.6, 0.6);
+    const double floor_z = std::isfinite(floor_min) ? body.Pos().Z() - floor_min : 0.0;
+    const double thresholds[2] = {0.15, 0.45};
+    bool shown = false;
+    for (size_t i = 0; i < dust_models_.size(); ++i) {
+      Pose3d pose(body.Pos().X() + dust_off_[0], body.Pos().Y() + dust_off_[1], -10.0, 0, 0, 0);
+      if (dust > thresholds[i]) { pose.Pos().Z() = floor_z + 0.04 + 0.05 * i; shown = true; }
+      gzs::Model(dust_models_[i]).SetWorldPoseCmd(ecm, pose);
+    }
+    return shown ? std::hypot(dust_v_[0], dust_v_[1]) : 0.0;
   }
 
   // Distance (m) along ray `idx` of `entity`, NaN when nothing is hit in range.
@@ -409,6 +493,11 @@ class CaveAero : public gzs::System,
   std::vector<gzs::Entity> rotor_links_, rotor_joints_;
   std::vector<Vector3d> wall_dirs_;
   double ou_f_[3] = {0, 0, 0}, ou_t_[3] = {0, 0, 0};
+  double wake_tau_ = 20.0, wake_gain_ = 1.5, wake_cell_ = 0.4;
+  std::unordered_map<long long, WakeCell> wake_;
+  std::vector<gzs::Entity> dust_models_;
+  bool dust_looked_ = false;
+  double dust_v_[2] = {0, 0}, dust_off_[2] = {0, 0};
   std::mt19937 rng_;
   std::normal_distribution<double> gauss_{0.0, 1.0};
 

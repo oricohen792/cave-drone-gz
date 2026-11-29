@@ -1,7 +1,7 @@
 """rob1.py: Rob1, the autonomous tunnel drone's logic (one file, used by every run: the TAKE
 CONTROL button in keyboard_fly.py, the 10 tests, the long winding tunnel).
 
-Rob1 has no map and no GPS. It sees only 11 noisy range readings, 50 times a second:
+Rob1 has no map and no GPS. It sees only 9 noisy range readings (+ the compass heading), 50 times a second:
     dist_front, dist_left, dist_right             horizontal, from the body centre (m)
     dist_front_left/back_left/back_right/front_right   the 45 deg diagonals
     floor_dist, ceil_dist                         rotor-to-floor / rotor-to-ceiling (m)
@@ -87,6 +87,7 @@ class Rob1:
         self.hold_yaw = float("nan")
         self.slide_target = float("nan")
         self.pass_from, self.pass_len = 0.0, float("nan")
+        self.t_turn = 0.0
 
     @staticmethod
     def _psi(front, back):
@@ -219,9 +220,14 @@ class Rob1:
                                 room[s_] = far(side_d) - pk["df0"] * math.tan(ca[s_])
                         if room:
                             open_side = max(room, key=room.get)
+                        opened = [s_ for s_ in (1, -1) if b[s_] > pk["df0"] + 0.7]
                         if dfe > 2.5:
                             pass                     # straight ahead is clear now: false alarm
-                        elif b[open_side] > pk["df0"] + 0.7:          # opens on that side: obstacle
+                        elif len(opened) == 1:
+                            # opens on ONE side only: the tunnel bends that way -> turn (at the end
+                            # of the 45 deg bend it slid "past an obstacle" into the wall instead)
+                            self.turn_dir, self.turn_done, self.t_turn = opened[0], 0.06, now
+                        elif opened:                 # opens on BOTH sides: an obstacle in the way
                             self.avoid_dir = open_side
                             self.avoid_until = now + 2.2
                             self.hold_yaw = pk["yaw0"]   # fly the side-step / pass on the old heading
@@ -241,6 +247,7 @@ class Rob1:
                             self.wall_seen = True                       # a wall across
             elif self.peeked and dfe > 2.6:
                 self.peeked = False                # past it: ready to peek at the next thing
+                self.wall_seen = False
             if self.peek is not None:
                 pass
             elif self.avoid_until > now and not self.turn_dir:
@@ -297,6 +304,7 @@ class Rob1:
                     self.turn_dir, self.turn_done = 0, 0.0
             elif dfe < 2.5 and abs(dfl - dfr) > 0.6 and not wall_ahead:
                 self.turn_dir, self.turn_done = (-1 if dfl > dfr else 1), 0.0      # + = right
+                self.t_turn = now
             if self.turn_dir:
                 self.mode = "turn " + ("right" if self.turn_dir > 0 else "left")
                 # first go on to ~1 m from the wall ahead (about the middle of the new corridor)
@@ -304,7 +312,12 @@ class Rob1:
                 # swung the drone into the inner corner of the 90 deg turn into the low corridor
                 # (the approach has its own speed: under the general "stop 1.2 m from what is
                 # ahead" it crawled forever toward 1.15 m and never turned: test 6, the S-bend)
-                if dfe > 1.35 and self.turn_done < 0.05:          # approach (not turning yet)
+                # approach for at most 4 s: in a 45 deg bend there is no wall straight ahead to
+                # come close to, it "approached" for 80 s without heading control (winding tunnel)
+                if self.turn_done < 0.05 and dfe > 2.6:
+                    self.turn_dir = 0                               # the way ahead opened: no turn
+                    self.mode = "follow"
+                elif dfe > 1.35 and self.turn_done < 0.05 and now - self.t_turn < 4.0:   # approach
                     self.yaw_rate = 0.0
                     vx = clip(0.5 * (dfe - 1.0), 0.12, 0.3)
                 else:
@@ -321,7 +334,9 @@ class Rob1:
                     self.mode = "dodge " + ("right" if nl else "left")
                     vy = clip(vy + (0.3 if nl else -0.3), -0.5, 0.5)
                     vx = min(vx, 0.5)
-            if wall_ahead and (flown > self.min_dist or self.wall_seen) and self.peek is None:
+            # land only on a wall a peek has confirmed (it once "landed at the end" mid-turn at
+            # the narrow entrance of the winding tunnel)
+            if wall_ahead and self.wall_seen and not self.turn_dir and self.peek is None:
                 self.t_wall_ahead = self.t_wall_ahead or now
                 if now - self.t_wall_ahead > 1.0:
                     self.phase = "land"

@@ -15,7 +15,7 @@ if ! grep -q "Ctrl+C to stop" "$OUT/$W.launch.log"; then
   echo "{\"world\": \"$W\", \"error\": \"sim did not start\"}" > "$OUT/$W.json"
   bash scripts/stop.sh "$N"; kill "$LPID" 2>/dev/null; exit 1
 fi
-GZ_PARTITION="cave$N" GZ_IP=127.0.0.1 timeout 240 python3 scripts/keyboard_fly.py --world "$W" --instance "$N" \
+GZ_PARTITION="cave$N" GZ_IP=127.0.0.1 timeout "${TEST_TIMEOUT:-240}" python3 scripts/keyboard_fly.py --world "$W" --instance "$N" \
   --take-control --record "$FR" --quit-after-land --quit-after-crash --result "$OUT/$W.json" \
   --win-scale 0.55 --win-pos "$((10 + N * 470)),40" --pilot-log > "$OUT/$W.log" 2>&1
 bash scripts/stop.sh "$N" >/dev/null 2>&1; kill "$LPID" 2>/dev/null

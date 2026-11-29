@@ -10,7 +10,7 @@ KEY=~/.ssh/kakabot-exchange.pem
 cd "$(dirname "$0")/.."
 rm -rf /tmp/cave-web && mkdir -p /tmp/cave-web/tests
 cp web/*.html /tmp/cave-web/
-for f in logs/tests/test_*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/tests/; done
+for f in logs/tests/test_*.mp4 logs/final/*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/tests/; done
 PYTHON=$(for c in python python3; do "$c" -c 1 >/dev/null 2>&1 && { echo "$c"; break; }; done)
 D=$(cygpath -w /tmp/cave-web/tests 2>/dev/null || echo /tmp/cave-web/tests) "$PYTHON" - <<'PY'
 import glob, json, os
@@ -28,8 +28,14 @@ for f in sorted(glob.glob("logs/tests/test_*.json")):
     if name in notes:
         t["note"] = notes[name]
     res.append(t)
-json.dump({"robot": "Rob1", "results": res}, open(os.path.join(d, "results.json"), "w", encoding="utf-8"),
-          ensure_ascii=False, indent=1)
+# the big one: the long winding tunnel (logs/final/tunnel_hard.json + .mp4)
+final = None
+if os.path.exists("logs/final/tunnel_hard.json"):
+    final = json.load(open("logs/final/tunnel_hard.json", encoding="utf-8"))
+    final["video"] = "tunnel_hard.mp4" if os.path.exists(os.path.join(d, "tunnel_hard.mp4")) else None
+    final["note"] = notes.get("tunnel_hard", "")
+json.dump({"robot": "Rob1", "results": res, "final": final},
+          open(os.path.join(d, "results.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(len(res), "test results")
 PY
 tar -czf /tmp/cave-web.tgz -C /tmp/cave-web . -C "$PWD/deploy" cave.caddy
