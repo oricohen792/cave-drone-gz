@@ -112,9 +112,10 @@ class VisionHold:
             if dt > 0:
                 self.trim += self.ki * np.array([vx, -vy]) * dt
                 self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
-            kp = 0.35   # odometry keeps growing while it drifts: a softer pull than the lock-frame position
-            roll = clamp(kp * ex + self.kv * vx + self.trim[0])
-            pitch = clamp(-(kp * ey + self.kv * vy) + self.trim[1])
+            kp = 0.15   # 0.35 + kv 0.2 overshot back and forth at full stick (20261129-192242, ~0.5 s delay)
+            kv, lim = 0.1, 30
+            roll = int(max(-lim, min(lim, kp * ex + kv * vx + self.trim[0])))
+            pitch = int(max(-lim, min(lim, -(kp * ey + kv * vy) + self.trim[1])))
             thr = int(max(-self.thr_limit, min(self.limit, self.k_alt * es + self.kv_alt * vs)))
             yaw = clamp(self.yaw_sign * self.k_yaw * ang)   # yaw_sign from the hand test (handtest.json)
         else:

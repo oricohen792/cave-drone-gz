@@ -29,6 +29,7 @@ IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
 TAKEOFF, LAND, EMERG, CALIB = 0x01, 0x02, 0x04, 0x80
 AMOUNTS = {1: 35, 2: 70, 3: 120}
+FENCE_PX = 170
 TAKEOFF_S = 0.5   # 0.3 s + an instant brake did not lift at all (20261129-182015); 0.5 s lifts; 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -354,6 +355,14 @@ def main():
             last_frame, last_frame_t = video.frame, now_t
         elif not hold_on:
             corr = (0, 0, 0)
+        # fence (down camera): the camera cannot see furniture, so keep it near the spot it locked on; if the floor
+        # moved more than FENCE_PX since the lock (~40 cm at hover height), land at once (Ori: stay away from the dresser)
+        if hold_on and cam == "down" and np.hypot(*vh.odo) > FENCE_PX and plan:
+            print(f"FENCE: moved {np.hypot(*vh.odo):.0f} px from the lock point -> land")
+            plan.clear(); hold_on = False
+            tl = time.time()
+            drone.press(LAND, 1.0)
+            plan = [(tl + 1.0, "thr0"), (tl + 3.5, "stop"), (tl + 6.0, "quit")]
         # break the drone's built-in takeoff climb (it ignores the throttle stick, 20261129-182238): when the camera
         # SEES the climb, send a short LAND pulse, at most 2, 0.6 s apart; then the hold keeps it there
         hm0 = vh.last
