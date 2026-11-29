@@ -28,6 +28,7 @@ IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
 TAKEOFF, LAND, EMERG = 0x01, 0x02, 0x04
 AMOUNTS = {1: 35, 2: 70, 3: 120}
+TAKEOFF_S = 0.5   # 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -166,7 +167,7 @@ def main():
         logf = open(os.path.join(rec_dir, "log.csv"), "w", newline="", encoding="utf-8")
         logw = csv.writer(logf)
         logw.writerow(["t", "mode", "roll", "pitch", "throttle", "yaw", "flag", "packet", "reply_age_s", "ping_ms", "video_fps",
-                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "corr_roll", "corr_pitch", "corr_thr"])
+                       "hold", "img_tx", "img_ty", "img_scale", "img_inliers", "img_vx", "img_vy", "relocks", "corr_roll", "corr_pitch", "corr_thr"])
 
     def stop_rec():
         nonlocal writer, logf
@@ -181,14 +182,15 @@ def main():
     plan = []
     if auto:
         t = time.time() + 3
-        u = t + 1.5 + 1.0 + auto          # takeoff = 1.5 s neutral sticks + 1 s takeoff flag, then hover
-        plan = [(t, "takeoff"), (t + 3.5, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
+        u = t + 1.5 + TAKEOFF_S + auto     # takeoff = 1.5 s neutral sticks + takeoff flag, then hover
+        plan = [(t, "takeoff"), (t + 1.5 + TAKEOFF_S, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
     vh, hold_on, corr = VisionHold(), False, (0, 0, 0)
+    last_frame, last_frame_t = None, time.time()
     clock, running = pygame.time.Clock(), True
     while running:
         while plan and time.time() >= plan[0][0]:
             _, step = plan.pop(0)
-            if step == "takeoff": drone.press(TAKEOFF, 1.0)
+            if step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "land": hold_on = False; drone.press(LAND, 1.0)
             elif step == "thr0":
@@ -207,7 +209,7 @@ def main():
                 if k == pygame.K_SPACE:
                     drone.emergency()
                 elif k == pygame.K_t:
-                    drone.press(TAKEOFF, 1.0)
+                    drone.press(TAKEOFF, TAKEOFF_S)
                 elif k == pygame.K_l:
                     drone.press(LAND, 1.0)
                 elif k == pygame.K_ESCAPE:
@@ -223,7 +225,12 @@ def main():
 
         keys = pygame.key.get_pressed()
         a = AMOUNTS[amount]
-        corr = vh.correction(video.frame)[0] if hold_on and video.frame is not None else (0, 0, 0)
+        now_t = time.time()
+        if hold_on and video.frame is not None and video.frame is not last_frame:   # once per new camera frame
+            corr = vh.correction(video.frame, now_t - last_frame_t)[0]
+            last_frame, last_frame_t = video.frame, now_t
+        elif not hold_on:
+            corr = (0, 0, 0)
         ax = lambda pos, neg: 128 + (a if keys[pos] else 0) - (a if keys[neg] else 0)
         with drone.lock:
             if drone.flag != EMERG:
@@ -258,7 +265,8 @@ def main():
         hm = vh.last
         if hold_on:
             screen.blit(font.render(f"VISION HOLD {'OK' if hm['ok'] else 'LOST'}  shift x {hm['tx']:+.0f} y {hm['ty']:+.0f} px"
-                                    f"  scale {hm['s']:.2f}  pts {hm['n']}  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}",
+                                    f" vel {hm.get('vx', 0):+.0f},{hm.get('vy', 0):+.0f}/s scale {hm['s']:.2f} pts {hm['n']} relock {hm.get('relocks', 0)}"
+                                    f"  corr r{corr[0]:+d} p{corr[1]:+d} t{corr[2]:+d}",
                                     True, (90, 230, 120) if hm["ok"] else (255, 120, 80)), (12, 72))
         y0 = 650
         bars = [("roll", st["roll"]), ("pitch", st["pitch"]), ("throttle", st["thr"]), ("yaw", st["yaw"])]
@@ -282,7 +290,8 @@ def main():
             writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
             logw.writerow([f"{time.time() - t_start:.2f}", mode, st["roll"], st["pitch"], st["thr"], st["yaw"], flag,
                            drone.sent.hex(), f"{age:.2f}", drone.ping_ms, f"{video.fps:.1f}", int(hold_on),
-                           f"{hm['tx']:.1f}", f"{hm['ty']:.1f}", f"{hm['s']:.3f}", hm["n"], *corr])
+                           f"{hm['tx']:.1f}", f"{hm['ty']:.1f}", f"{hm['s']:.3f}", hm["n"], f"{hm.get('vx', 0):.0f}",
+                           f"{hm.get('vy', 0):.0f}", hm.get("relocks", 0), *corr])
             logf.flush()   # a black box must survive a crash of this program
         clock.tick(20)
 

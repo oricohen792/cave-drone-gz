@@ -1,86 +1,101 @@
-"""Hold position from the front camera only: how the picture moved since a reference frame.
+"""Hold position from the front camera only (the drone sends no telemetry).
 
-ORB features of the reference frame are matched in each new frame; a similarity transform (shift + scale +
-rotation, RANSAC) gives:
-  tx > 0: the picture moved right  -> the drone drifted left (or turned left)  -> roll right
-  ty > 0: the picture moved down   -> the drone climbed                         -> throttle down
-  s  > 1: the picture grew         -> the drone came closer (forward)           -> pitch back
-The drone sends no telemetry, so this is the only feedback it has. Run this file on a video to test it.
+Two measurements per frame, both a similarity transform (shift + scale) from matched ORB features:
+  1. velocity: previous frame -> this frame (works even while moving fast)  -> damping, brakes drift at once
+  2. position: reference frame -> this frame                                 -> pulls back to where hold started
+     If the reference is lost (too few matches), it RE-LOCKS on the current frame instead of giving up.
+Signs (front camera):
+  picture moves right (tx > 0) -> drone drifted left / turned left -> roll right  (+)
+  picture moves down  (ty > 0) -> drone climbed                    -> throttle down (-)
+  picture grows       (s  > 1) -> drone came closer (forward)      -> pitch back    (-)
+Run this file on a raw camera video to test it offline.
 """
 import cv2
 import numpy as np
 
 
 class VisionHold:
-    def __init__(self, k_xy=0.8, k_s=300.0, kd=0.08, dead_px=4, limit=30):
-        self.orb = cv2.ORB_create(600, fastThreshold=10)
+    def __init__(self, kp=0.6, kv=0.15, ks=250.0, kvs=25.0, dead_px=3, limit=35):
+        self.orb = cv2.ORB_create(500, fastThreshold=10)
         self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
-        self.k_xy, self.k_s, self.kd, self.dead, self.limit = k_xy, k_s, kd, dead_px, limit
-        self.ref = None
-        self.prev = None          # previous (tx, ty, s) for the damping term
-        self.last = dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=0)
+        self.kp, self.kv, self.ks, self.kvs, self.dead, self.limit = kp, kv, ks, kvs, dead_px, limit
+        self.ref = self.prev = None
+        self.vel = np.zeros(3)                  # px/s, px/s, scale/s (smoothed)
+        self.relocks = 0
+        self.last = dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=0, vx=0.0, vy=0.0, vs=0.0, relocks=0)
 
-    def set_ref(self, frame):
+    def _feat(self, frame):
         g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         kp, des = self.orb.detectAndCompute(g, None)
-        self.ref = (kp, des, g.shape) if des is not None and len(kp) >= 40 else None
-        self.prev = None
-        return self.ref is not None
+        return (kp, des, g.shape) if des is not None and len(kp) >= 30 else None
 
-    def measure(self, frame):
-        if self.ref is None:
-            return dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=0)
-        kp0, des0, (h, w) = self.ref
-        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        kp, des = self.orb.detectAndCompute(g, None)
-        if des is None or len(kp) < 20:
-            return dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=0)
-        m = self.bf.match(des0, des)
-        if len(m) < 20:
-            return dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=len(m))
+    def _between(self, f0, f1):
+        """-> (tx, ty, s, inliers) of the centre of f0 seen in f1, or None."""
+        (kp0, d0, (h, w)), (kp1, d1, _) = f0, f1
+        m = self.bf.match(d0, d1)
+        if len(m) < 15:
+            return None
         a = np.float32([kp0[x.queryIdx].pt for x in m])
-        b = np.float32([kp[x.trainIdx].pt for x in m])
+        b = np.float32([kp1[x.trainIdx].pt for x in m])
         M, inl = cv2.estimateAffinePartial2D(a, b, method=cv2.RANSAC, ransacReprojThreshold=3.0)
         n = int(inl.sum()) if inl is not None else 0
-        if M is None or n < 15:
-            return dict(ok=False, tx=0.0, ty=0.0, s=1.0, n=n)
-        s = float(np.hypot(M[0, 0], M[1, 0]))
-        c = np.array([w / 2, h / 2, 1.0])
-        cx, cy = M @ c                      # where the reference frame's centre is now
-        return dict(ok=True, tx=float(cx - w / 2), ty=float(cy - h / 2), s=s, n=n)
+        if M is None or n < 12:
+            return None
+        cx, cy = M @ np.array([w / 2, h / 2, 1.0])
+        return float(cx - w / 2), float(cy - h / 2), float(np.hypot(M[0, 0], M[1, 0])), n
+
+    def set_ref(self, frame):
+        f = self._feat(frame)
+        self.ref = self.prev = f
+        self.vel[:] = 0
+        self.relocks = 0
+        return f is not None
 
     def correction(self, frame, dt=0.05):
-        """-> (roll, pitch, throttle) offsets from 128, plus the measurement."""
-        r = self.measure(frame)
-        self.last = r
-        if not r["ok"]:
-            self.prev = None
-            return (0, 0, 0), r
-        dz = lambda v: 0.0 if abs(v) < self.dead else v - np.sign(v) * self.dead
-        ex, ey, es = dz(r["tx"]), dz(r["ty"]), (r["s"] - 1.0) if abs(r["s"] - 1.0) > 0.02 else 0.0
-        dx = dy = ds = 0.0
-        if self.prev is not None:
-            dx, dy, ds = ((r["tx"] - self.prev[0]) / dt, (r["ty"] - self.prev[1]) / dt, (r["s"] - self.prev[2]) / dt)
-        self.prev = (r["tx"], r["ty"], r["s"])
-        clamp = lambda v: int(max(-self.limit, min(self.limit, v)))
-        roll = clamp(self.k_xy * ex + self.kd * dx)
-        thr = clamp(-(self.k_xy * ey + self.kd * dy))
-        pitch = clamp(-(self.k_s * es + self.kd * 20 * ds))
-        return (roll, pitch, thr), r
+        """-> ((roll, pitch, throttle) offsets from 128, measurement dict)."""
+        f = self._feat(frame)
+        if f is None or self.ref is None:
+            self.last = dict(self.last, ok=False, n=0)
+            return (0, 0, 0), self.last
+        # 1. velocity from the previous frame
+        v = self._between(self.prev, f) if self.prev is not None else None
+        if v is not None and dt > 0:
+            raw = np.array([v[0] / dt, v[1] / dt, (v[2] - 1.0) / dt])
+            self.vel = 0.5 * self.vel + 0.5 * raw
+        else:
+            self.vel *= 0.5
+        self.prev = f
+        # 2. position from the reference; re-lock if it is gone
+        p = self._between(self.ref, f)
+        if p is None:
+            self.ref, self.relocks = f, self.relocks + 1
+            p = (0.0, 0.0, 1.0, len(f[0]))
+        tx, ty, s, n = p
+        dz = lambda x: 0.0 if abs(x) < self.dead else x - np.sign(x) * self.dead
+        ex, ey, es = dz(tx), dz(ty), (s - 1.0) if abs(s - 1.0) > 0.02 else 0.0
+        vx, vy, vs = self.vel
+        clamp = lambda x: int(max(-self.limit, min(self.limit, x)))
+        roll = clamp(self.kp * ex + self.kv * vx)
+        thr = clamp(-(self.kp * ey + self.kv * vy))
+        pitch = clamp(-(self.ks * es + self.kvs * vs))
+        self.last = dict(ok=True, tx=tx, ty=ty, s=s, n=n, vx=float(vx), vy=float(vy), vs=float(vs),
+                         relocks=self.relocks)
+        return (roll, pitch, thr), self.last
 
 
 if __name__ == "__main__":
     import sys
     cap = cv2.VideoCapture(sys.argv[1])
+    fps = cap.get(cv2.CAP_PROP_FPS) or 20
     vh, i = VisionHold(), 0
     while True:
-        ok, f = cap.read()
+        ok, fr = cap.read()
         if not ok:
             break
         if i == 0:
-            vh.set_ref(f)
-        (roll, pitch, thr), r = vh.correction(f)
-        if i % 10 == 0:
-            print(f"frame {i:4d}  ok={r['ok']!s:5} n={r['n']:3d}  tx={r['tx']:6.1f} ty={r['ty']:6.1f} s={r['s']:.3f}"
-                  f"  -> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d}")
+            vh.set_ref(fr)
+        (roll, pitch, thr), r = vh.correction(fr, 1 / fps)
+        if i % 5 == 0:
+            print(f"frame {i:4d} n={r['n']:3d} relocks={r['relocks']} pos x{r['tx']:+6.1f} y{r['ty']:+6.1f} s{r['s']:.3f}"
+                  f"  vel x{r['vx']:+7.1f} y{r['vy']:+7.1f}  -> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d}")
         i += 1
