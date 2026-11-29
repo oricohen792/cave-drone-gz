@@ -28,7 +28,7 @@ IP, PORT = "192.168.1.1", 7099
 RTSP = f"rtsp://{IP}:7070/webcam"
 TAKEOFF, LAND, EMERG, CALIB = 0x01, 0x02, 0x04, 0x80
 AMOUNTS = {1: 35, 2: 70, 3: 120}
-TAKEOFF_S = 0.5   # 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
+TAKEOFF_S = 0.3   # 0.5 s still reached the ceiling (20261129-181727); 1 s took it high and fast (20261129-175304); the drone keeps climbing after takeoff
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -198,9 +198,12 @@ def main():
     if auto:
         t = time.time() + 3
         u = t + 1.5 + TAKEOFF_S + auto     # takeoff = 1.5 s neutral sticks + takeoff flag, then hover
-        plan = [(t, "takeoff"), (t + 1.5 + TAKEOFF_S, "hold"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
+        h = t + 1.5 + TAKEOFF_S
+        # stay low: the drone climbs by itself after a takeoff -> push throttle down for 1.5 s right after it
+        plan = [(t, "takeoff"), (h, "hold"), (h, "brake"), (h + 1.5, "brake_off"), (u, "land"), (u + 1.0, "thr0"), (u + 3.5, "stop"), (u + 6.0, "quit")]
     vh, hold_on, corr = VisionHold(), False, (0, 0, 0)
     last_frame, last_frame_t = None, time.time()
+    thr_bias = 0
     if plan_cal:
         t = time.time() + 2
         plan = [(t, "calib"), (t + 4.0, "quit")]
@@ -211,7 +214,9 @@ def main():
             if step == "calib": drone.press(CALIB, 2.0)
             elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
-            elif step == "land": hold_on = False; drone.press(LAND, 1.0)
+            elif step == "brake": thr_bias = -45
+            elif step == "brake_off": thr_bias = 0
+            elif step == "land": hold_on = False; thr_bias = 0; drone.press(LAND, 1.0)
             elif step == "thr0":
                 with drone.lock: drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
             elif step == "stop": drone.emergency()
@@ -224,7 +229,7 @@ def main():
                 k = e.key
                 if k in (pygame.K_SPACE, pygame.K_l, pygame.K_ESCAPE):
                     plan.clear()            # the pilot takes over from the script
-                    hold_on = False
+                    hold_on, thr_bias = False, 0
                 if k == pygame.K_SPACE:
                     drone.emergency()
                 elif k == pygame.K_t:
@@ -256,7 +261,7 @@ def main():
         with drone.lock:
             if drone.flag != EMERG:
                 drone.sticks.update(roll=ax(pygame.K_d, pygame.K_a) + corr[0], pitch=ax(pygame.K_w, pygame.K_s) + corr[1],
-                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + corr[2],
+                                    thr=0 if auto_thr0 else ax(pygame.K_UP, pygame.K_DOWN) + corr[2] + thr_bias,
                                     yaw=ax(pygame.K_RIGHT, pygame.K_LEFT))
             st, active = dict(drone.sticks), drone.active
             flag = drone.flag if drone.flag_from <= time.time() < drone.flag_until else 0
