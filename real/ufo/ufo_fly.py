@@ -247,7 +247,8 @@ def main():
     tv_last, tv_seen_t, tv_w0, tv_ratio = None, 0.0, None, 1.0
     if tvc is not None:
         # it lunges at the TV/dresser every flight: start leaning back hard, before any feedback
-        vh.trim[1] = min(vh.trim[1], -30.0)
+        vh.trim[1] = min(vh.trim[1], -50.0)     # -30 was better but it still lunged (Ori: more back)
+        vh.trim_limit = 60
     fence_on = False
     thr_bias = 0
     pulses, last_pulse = 0, 0.0
@@ -399,10 +400,10 @@ def main():
             # Ori: "it starts fairly straight, then picks up speed toward the dresser -> make it go back". As soon as
             # the TV grows (or the picture zooms in), pull back HARD, well past the hold's normal limit.
             approaching = tv_ratio > 1.04 or vh.last.get("vs", 0) > 0.08
-            back = -int(min(70, max(0.0, (tv_ratio - 1.0) * 400)))
+            back = -int(min(100, max(0.0, (tv_ratio - 1.0) * 500)))
             if approaching:
-                back = min(back, -45)
-            dc = (dc[0], max(-80, min(dc[1], 0) + back) if back else dc[1], dc[2])
+                back = min(back, -70)
+            dc = (dc[0], max(-120, min(dc[1], 0) + back) if back else dc[1], dc[2])
             lost = time.time() - tv_seen_t > 2.0
             if (tv_ratio > 1.15 or lost) and plan and fence_on:   # 1.35 was too late: it still hit the dresser
                 print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")

@@ -124,7 +124,7 @@ class VisionHold:
                 self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
             roll = clamp(self.kp * ex + self.kv * vx + self.trim[0])
             thr = int(max(-self.thr_limit, min(self.limit, -(self.kp_y * ey + self.kv_y * vy))))
-            pitch = clamp(-(self.ks * es + self.kvs * vs) + self.trim[1])
+            pitch = int(max(-90, min(self.limit, -(self.ks * es + self.kvs * vs) + self.trim[1])))   # back up to -90
         self.yaw_corr = yaw
         self.last = dict(ok=True, tx=tx, ty=ty, s=s, n=n, vx=float(vx), vy=float(vy), vs=float(vs), ang=ang,
                          relocks=self.relocks, trim_r=float(self.trim[0]), trim_p=float(self.trim[1]))
