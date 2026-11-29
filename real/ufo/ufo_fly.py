@@ -396,8 +396,13 @@ def main():
         # drone (front camera only; the tilted-down camera has the same mount -> flip too).
         dc = corr if hold_on else (0, 0, 0)        # what goes to the sticks this loop (corr itself is not changed)
         if tvc is not None and hold_on and tv_w0:
-            back = -int(min(25, max(0.0, (tv_ratio - 1.0) * 120)))     # only away from the TV, never toward it
-            dc = (dc[0], max(-40, min(dc[1], 0) + back) if back else dc[1], dc[2])
+            # Ori: "it starts fairly straight, then picks up speed toward the dresser -> make it go back". As soon as
+            # the TV grows (or the picture zooms in), pull back HARD, well past the hold's normal limit.
+            approaching = tv_ratio > 1.04 or vh.last.get("vs", 0) > 0.08
+            back = -int(min(70, max(0.0, (tv_ratio - 1.0) * 400)))
+            if approaching:
+                back = min(back, -45)
+            dc = (dc[0], max(-80, min(dc[1], 0) + back) if back else dc[1], dc[2])
             lost = time.time() - tv_seen_t > 2.0
             if (tv_ratio > 1.15 or lost) and plan and fence_on:   # 1.35 was too late: it still hit the dresser
                 print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")
