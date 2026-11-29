@@ -280,7 +280,7 @@ def main():
         else:
             # any LAND pulse latches a full landing (0.5 s also sat it down, 20261129-200053). --landpulse 0: no LAND;
             # instead a throttle brake once it is airborne (the takeoff flag ends at t+2.5, it lifts ~t+2.9)
-            plan = [(t, "takeoff1"), (t + 2.9, "brake"), (t + 3.0, "hold_xy"), (t + 4.1, "brake_off"),
+            plan = [(t, "takeoff1"), (t + 2.7, "brake"), (t + 3.0, "hold_xy"), (t + 4.5, "brake_off"),
                     (t + 4.3, "fence_on")]
         if up:
             plan += [(t + 4.3, "climb"), (t + 4.3 + up, "climb_off")]
@@ -312,7 +312,7 @@ def main():
             elif step == "takeoff": drone.press(TAKEOFF, TAKEOFF_S)
             elif step == "takeoff1": drone.press(TAKEOFF, 1.0)
             elif step == "hold": hold_on = vh.set_ref(video.frame) if video.frame is not None else False
-            elif step == "brake": thr_bias = -45   # only once it is airborne
+            elif step == "brake": thr_bias = -int(sys.argv[sys.argv.index("--brake") + 1]) if "--brake" in sys.argv else -45
             elif step == "brake_off": thr_bias = 0
             elif step.startswith("landp:"): drone.press(LAND, float(step.split(":")[1]))
             elif step == "land" and ("--hop" in sys.argv or "--hophover" in sys.argv): drone.press(LAND, 1.0)
