@@ -260,7 +260,11 @@ def main():
         e = t + 4.0 + n
         # the fence (and the odometry it reads) starts 1 s after the hold, once the takeoff lurch is over: in
         # 20261129-192502 the lurch alone (170 px) tripped it
-        plan = [(t, "takeoff1"), (t + 3.0, "land"), (t + 3.3, "hold_xy"), (t + 4.3, "fence_on"), (e, "land"), (e + 1.0, "thr0"),
+        up = float(sys.argv[sys.argv.index("--up") + 1]) if "--up" in sys.argv else 0.0   # Ori: higher
+        plan = [(t, "takeoff1"), (t + 3.0, "land"), (t + 3.3, "hold_xy"), (t + 4.3, "fence_on")]
+        if up:
+            plan += [(t + 4.3, "climb"), (t + 4.3 + up, "climb_off")]
+        plan += [(e, "land"), (e + 1.0, "thr0"),
                 (e + 1.0, "hold_off"), (e + 3.5, "stop"), (e + 6.0, "quit")]
     HT_STEPS = [("forward", "move it FORWARD ~20 cm"), ("right", "move it RIGHT ~20 cm"),
                 ("up", "LIFT it UP ~20 cm"), ("turn", "TURN it RIGHT (clockwise from above) ~30 deg")]
@@ -297,6 +301,8 @@ def main():
                 hold_on = vh.set_ref(video.frame) if video.frame is not None else False
             elif step == "hold_off": hold_on = False
             elif step == "fence_on": vh.odo[:] = 0; fence_on = True
+            elif step == "climb": thr_bias = 30
+            elif step == "climb_off": thr_bias = 0; tv_w0 = None     # new height: keep the TV size from here
             elif step.startswith("ht_ready"):
                 i = int(step.split(":")[1])
                 ht_prompt = f"{i + 1}/{len(HT_STEPS)}  hold it STILL at the start...  next: {HT_STEPS[i][1]}"
@@ -378,8 +384,8 @@ def main():
                 if tv_w0:
                     tv_ratio = tv_last[3][2] / tv_w0
         if tvc is not None and hold_on and tv_w0:
-            back = -int(min(40, max(0.0, (tv_ratio - 1.0) * 150)))     # only backward, never toward the TV
-            corr = (corr[0], min(corr[1], 0) + back if back else corr[1], corr[2])
+            back = -int(min(25, max(0.0, (tv_ratio - 1.0) * 120)))     # only backward, never toward the TV
+            corr = (corr[0], max(-40, min(corr[1], 0) + back) if back else corr[1], corr[2])   # total back <= 40
             lost = time.time() - tv_seen_t > 2.0
             if (tv_ratio > 1.35 or lost) and plan and fence_on:
                 print(f"TV FENCE: {'TV lost' if lost else f'TV grew x{tv_ratio:.2f}'} -> land")
