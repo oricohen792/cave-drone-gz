@@ -19,6 +19,7 @@ Autonomous cave/tunnel drone simulation (DARPA SubT style) on **PX4 SITL + Gazeb
 | `scripts/stop.sh` | עוצר את מה שה-launch הפעיל, לפי PID בלבד. |
 | `plugins/cave_aero/` | **CaveAero**: system plugin ב-C++ ל-gz-sim 8. |
 | `worlds/gen_worlds.py` | מייצר את העולמות: `tunnel_box` (גאומטריה ידועה), `tunnel_box_noaero` (אותה מנהרה בלי הפלאגין, לבדיקת A/B), `subt_cave` (אריחי מערה של SubT מ-Fuel), `open_air`. |
+| `deploy/deploy-yaron.sh [dir]` | Yaron's own folder on the site: uploads `yaron-web/` (or `dir`) to https://cave.16-76-185-174.sslip.io/yaron/ as user `yaron` with his own SSH key. Mirrors the folder. |
 
 ## Quick start (Ubuntu / WSL2 / EC2)
 

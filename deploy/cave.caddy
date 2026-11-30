@@ -4,6 +4,17 @@ cave.16-76-185-174.sslip.io {
 	header /tests/*.mp4 Cache-Control "no-cache"   # revalidate (ETag): a new run under the same name showed the old video
 	# Go's built-in MIME table has no .mp4 and the host has no /etc/mime.types entry for it
 	header /tests/*.mp4 Content-Type "video/mp4"
-	root * /srv/cave
-	file_server
+	header /yaron/*.mp4 Content-Type "video/mp4"
+	header /yaron/* Cache-Control "no-cache"
+	# Yaron's own folder (/srv/cave-yaron, owned by user yaron, uploaded with deploy/deploy-yaron.sh). It lives
+	# outside /srv/cave because deploy-web.sh replaces all of /srv/cave.
+	redir /yaron /yaron/
+	handle_path /yaron/* {
+		root * /srv/cave-yaron
+		file_server browse
+	}
+	handle {
+		root * /srv/cave
+		file_server
+	}
 }
