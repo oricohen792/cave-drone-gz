@@ -3,3 +3,5 @@ build/
 logs/
 real/ufo/flights/
 yolov8n.pt
+real/ufo/sniff/
+real/ufo/sniffer/ufo_sniff/build/
