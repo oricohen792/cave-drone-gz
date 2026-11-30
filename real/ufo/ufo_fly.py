@@ -12,7 +12,7 @@ Keys:
   1/2/3 stick amount (gentle / medium / strong) | R rotate the picture | V start/stop recording
 Black box: flights/<time>/video.mp4 (picture + overlay) and log.csv (every 50 ms: what was sent, link, ping).
 """
-import csv, os, socket, subprocess, threading, time
+import csv, os, socket, subprocess, sys, threading, time
 # bigger UDP receive buffer = fewer "missing packets; dropping frame"; quiet ffmpeg's per-packet warnings
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|buffer_size;4194304"
 os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "-8"
@@ -34,14 +34,28 @@ TAKEOFF_S = 0.5   # 0.3 s + an instant brake did not lift at all (20261129-18201
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+GL = "--gl" in sys.argv   # 21-byte "GL" frame (other drones of this family); flag group 2 bit 1 = fixed height
+
+
 def ctl(roll=128, pitch=128, thr=128, yaw=128, flags=0):
     r, p, t, y = (max(1, min(255, int(v))) for v in (roll, pitch, thr, yaw))
     if thr == 0:
         t = 0
+    if GL:
+        # GL layout (ToyDroneController CONTROL_PROTOCOL.md, drone-link DroneEngine.kt): 03 66 14 r p t y f1 f2
+        # 00*9 cs 99. f1: 01 one-key takeoff/land (a TOGGLE), 02 stop, 04 calibrate, 08 flip. f2: 01 headless,
+        # 02 fixed height (alt hold). 10 zero bytes. Our drone reports module 83 = TC, so this is an experiment.
+        f1 = (1 if flags & (TAKEOFF | LAND) else 0) | (2 if flags & EMERG else 0) | (4 if flags & CALIB else 0) | \
+             (8 if flags & 0x08 else 0)
+        f2 = (1 if flags & 0x10 else 0) | 2
+        return bytes([0x03, 0x66, 0x14, r, p, t, y, f1, f2] + [0] * 10 + [r ^ p ^ t ^ y ^ f1 ^ f2, 0x99])
     return bytes([0x03, 0x66, r, p, t, y, flags, r ^ p ^ t ^ y ^ flags, 0x99])
 
 
-assert ctl() == bytes.fromhex("036680808080000099") and ctl(flags=TAKEOFF) == bytes.fromhex("036680808080010199")
+if not GL:
+    assert ctl() == bytes.fromhex("036680808080000099") and ctl(flags=TAKEOFF) == bytes.fromhex("036680808080010199")
+else:
+    assert len(ctl()) == 21
 
 
 class Drone:
@@ -55,6 +69,7 @@ class Drone:
         self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
         self.calibrating = False
         self.extra_flags = 0          # bits held in every stick packet (--holdflag)
+        self.gl_air = False           # GL toggle state (see press)
         self.flag, self.flag_from, self.flag_until = 0, 0.0, 0.0   # a flag is held for a while, like the app
         self.last_reply, self.reply = 0.0, ""
         self.ping_ms = None
@@ -66,6 +81,13 @@ class Drone:
     def press(self, flag, secs):
         with self.lock:
             now, lead = time.time(), 0.0
+            if GL and flag in (TAKEOFF, LAND):
+                # GL has ONE takeoff/land toggle bit: a LAND on the ground would take off again, a second
+                # TAKEOFF in the air would land. Send it only when it changes the state we believe in.
+                want_air = flag == TAKEOFF
+                if want_air == self.gl_air:
+                    return
+                self.gl_air = want_air
             if flag == CALIB:
                 if self.active:          # calibrate only on the ground, from standby
                     return
@@ -79,6 +101,7 @@ class Drone:
 
     def emergency(self):
         with self.lock:
+            self.gl_air = False
             self.active = True
             self.flag, self.flag_from, self.flag_until = EMERG, time.time(), time.time() + 1.5
             self.sticks.update(thr=0)
