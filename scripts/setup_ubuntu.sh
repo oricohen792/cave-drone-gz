@@ -73,6 +73,7 @@ fi
 sudo apt-get update -y
 sudo apt-get install -y \
   gz-harmonic libgz-sim8-dev libgz-transport13-dev libgz-msgs10-dev libgz-plugin2-dev \
+  python3-gz-transport13 python3-gz-msgs10 \
   "ros-$ROS_DISTRO-ros-base" "ros-$ROS_DISTRO-ros-gz" \
   "ros-$ROS_DISTRO-plotjuggler-ros" \
   ros-dev-tools python3-colcon-common-extensions
