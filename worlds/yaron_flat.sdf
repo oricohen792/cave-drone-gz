@@ -23,22 +23,22 @@
     </plugin>
     <!-- PX4's optical-flow system: turns the x500_flow downward camera into flow messages -->
     <plugin filename="libOpticalFlowSystem.so" name="custom::OpticalFlowSystem"/>
-    <!-- the drone's own near-surface aerodynamics (plugins/cave_aero): EFFECTS OFF (control) -->
+    <!-- the drone's own near-surface aerodynamics (plugins/cave_aero) -->
     <plugin filename="CaveAero" name="cave_aero::CaveAero">
       <model_name>x500_0</model_name>
       <base_link>base_link</base_link>
       <rotor_count>4</rotor_count>
       <motor_constant>8.54858e-06</motor_constant>
       <rotor_velocity_slowdown>10</rotor_velocity_slowdown>  <!-- must match the motor model -->
-      <rotor_radius>0.14</rotor_radius>
+      <rotor_radius>0.0635</rotor_radius>
       <ray_range>4.0</ray_range>
       <rotor_ray_offset>0.10</rotor_ray_offset>
       <body_ray_offset>0.25</body_ray_offset>
       <prop_strike>false</prop_strike>
-      <enable_ground>false</enable_ground>
-      <enable_ceiling>false</enable_ceiling>
-      <enable_wall>false</enable_wall>
-      <enable_turbulence>false</enable_turbulence>
+      <enable_ground>true</enable_ground>
+      <enable_ceiling>true</enable_ceiling>
+      <enable_wall>true</enable_wall>
+      <enable_turbulence>true</enable_turbulence>
       <seed>1</seed>
       <!-- range-sensor noise on the published distances (ToF / small lidar class) -->
       <range_noise_std>0.015</range_noise_std>
@@ -46,6 +46,10 @@
       <range_dropout>0.02</range_dropout>
       <range_outlier>0.005</range_outlier>
       <range_dust_dropout>0.3</range_dust_dropout>
+      <turb_force_k>0.02</turb_force_k>
+      <turb_torque_k>0.0015</turb_torque_k>
+      <wake_turb_gain>0.5</wake_turb_gain>
+      <wake_tau>5.0</wake_tau>
     </plugin>
 
     <gravity>0 0 -9.8</gravity>
