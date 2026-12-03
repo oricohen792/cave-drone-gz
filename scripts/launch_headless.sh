@@ -179,6 +179,14 @@ if [ "$DRONE" = flow ] || [ "$DRONE" = cage ]; then
     "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set $kv >/dev/null 2>&1 || true
   done
 fi
+if [[ "$DRONE" == cage* ]]; then
+  # The cage drone stands in for Gal's ~0.7 kg, thrust/weight ~7 quad, not the 2 kg x500: a
+  # stiffer velocity loop. Measured (30 cm/s -> stop): default P 1.8 = 1.17 s / 17.5 cm,
+  # these = 0.5 s / ~10.5 cm. Calibrate against Gal's real logs later.
+  for kv in "MPC_XY_VEL_P_ACC 4.0" "MPC_XY_VEL_D_ACC 0.4" "MPC_ACC_HOR 5.0"; do
+    "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set $kv >/dev/null 2>&1 || true
+  done
+fi
 echo "$DRONE" > "$LOG_DIR/drone"
 # RC loss does not stop an offboard (autopilot) flight: keyboard_fly streams MANUAL_CONTROL while
 # you fly by keyboard and stops when the autopilot takes over, which PX4 read as "RC lost" -> land.
