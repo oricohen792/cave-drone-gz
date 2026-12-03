@@ -458,6 +458,8 @@ def main():
     track = Track(json.loads(meta_p.read_text()) if meta_p.exists() else None)
     WIND = track.winding
     spawn = tuple(float(v) for v in args.spawn.split(","))
+    if args.spawn == "0,0,0.25" and track.meta.get("start_m"):   # the world's own start (yaron_flat)
+        spawn = (*track.meta["start_m"][:2], 0.25)
 
     sim = Sim(world, args.url)
     score = Score(track=track)

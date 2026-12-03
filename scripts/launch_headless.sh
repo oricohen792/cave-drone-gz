@@ -32,13 +32,24 @@ SFX=""; [ "$INSTANCE" = 0 ] || SFX="$INSTANCE"
 export GZ_PARTITION="cave$INSTANCE"
 MAV_LISTEN="${MAV_LISTEN:-$((14555 + INSTANCE))}"
 BRIDGE="${BRIDGE:-0}"
-DRONE="${DRONE:-flow}"       # flow = x500_flow without GPS (default) | gps = plain x500 with GPS
+DRONE="${DRONE:-}"           # flow = x500_flow without GPS (default) | gps = plain x500 with GPS
+                             # cage = x500_flow flight model with a 36 cm cage collision (models/, doors of 70 cm)
 LOG_DIR="${LOG_DIR:-$REPO_DIR/logs/$(date +%Y%m%d-%H%M%S)${SFX:+-i$SFX}-$WORLD}"
 RUN_PIDS="$REPO_DIR/logs/run$SFX.pids"
 mkdir -p "$LOG_DIR"
 ln -sfn "$LOG_DIR" "$REPO_DIR/logs/latest$SFX"
 
 WORLD_SDF="$REPO_DIR/worlds/$WORLD.sdf"
+# a world can carry its own start: worlds/<world>.json "start_m": [x, y] (e.g. yaron_flat)
+if [ "$SPAWN" = "0,0,0.25" ] && [ -f "$REPO_DIR/worlds/$WORLD.json" ]; then
+  ST=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); s=d.get('start_m'); print(f'{s[0]},{s[1]},0.25' if s else '')" "$REPO_DIR/worlds/$WORLD.json" 2>/dev/null || true)
+  [ -n "$ST" ] && SPAWN="$ST"
+fi
+# a world can also name its drone: worlds/<world>.json "drone": "cage" (yaron_flat: 70 cm doors)
+if [ -z "$DRONE" ] && [ -f "$REPO_DIR/worlds/$WORLD.json" ]; then
+  DRONE=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('drone',''))" "$REPO_DIR/worlds/$WORLD.json" 2>/dev/null || true)
+fi
+DRONE="${DRONE:-flow}"
 [ -f "$WORLD_SDF" ] || { echo "no such world: $WORLD_SDF"; exit 1; }
 [ -x "$PX4_BUILD/bin/px4" ] || { echo "PX4 SITL not built: run scripts/setup_ubuntu.sh"; exit 1; }
 
@@ -50,7 +61,10 @@ set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
 
 # ---- Gazebo environment: PX4's models/plugins + ours
 set +u; . "$PX4_BUILD/rootfs/gz_env.sh"; set -u
-export GZ_SIM_RESOURCE_PATH="$REPO_DIR/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+export GZ_SIM_RESOURCE_PATH="$REPO_DIR/worlds:$REPO_DIR/models:${GZ_SIM_RESOURCE_PATH:-}"
+if [ "$DRONE" = cage ] && [ ! -f "$REPO_DIR/models/x500_flow_cage/model.sdf" ]; then
+  python3 "$REPO_DIR/tools/apartment/make_cage_model.py"
+fi
 export GZ_SIM_SYSTEM_PLUGIN_PATH="$REPO_DIR/build/cave_aero:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
 export GZ_IP=127.0.0.1           # keep gz-transport on loopback (no multicast on EC2 / WSL)
 export HEADLESS=1
@@ -92,13 +106,15 @@ if [ "$INSTANCE" != 0 ]; then PX4_WD="$PX4_BUILD/instance_$INSTANCE"; mkdir -p "
 
 # ---- 3. PX4 SITL
 # The drone is always named x500_0 (CaveAero, keyboard_fly, autopilot look for that name).
-if [ "$DRONE" = flow ]; then
+if [ "$DRONE" = flow ] || [ "$DRONE" = cage ]; then
+  MODEL_SDF="$PX4_DIR/Tools/simulation/gz/models/x500_flow/model.sdf"
+  [ "$DRONE" = cage ] && MODEL_SDF="$REPO_DIR/models/x500_flow_cage/model.sdf"
   # x500_flow: we spawn it ourselves under the name x500_0, then PX4 (airframe 4021: GPS off,
   # EKF2 on optical flow + range finder) attaches to it.
   IFS=, read -r SX SY SZ <<<"$SPAWN"
-  echo "[3/4] PX4 SITL x500_flow (no GPS) at $SPAWN  (log: $LOG_DIR/px4.log)"
+  echo "[3/4] PX4 SITL $(basename "$(dirname "$MODEL_SDF")") (no GPS) at $SPAWN  (log: $LOG_DIR/px4.log)"
   gz service -s "/world/$WORLD/create" --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean \
-    --timeout 10000 --req "sdf_filename: \"$PX4_DIR/Tools/simulation/gz/models/x500_flow/model.sdf\", name: \"x500_0\", allow_renaming: false, pose: {position: {x: $SX, y: $SY, z: $SZ}}" >/dev/null
+    --timeout 10000 --req "sdf_filename: \"$MODEL_SDF\", name: \"x500_0\", allow_renaming: false, pose: {position: {x: $SX, y: $SY, z: $SZ}}" >/dev/null
   (
     cd "$PX4_WD"
     PX4_SYS_AUTOSTART=4021 PX4_GZ_MODEL_NAME=x500_0 PX4_GZ_WORLD="$WORLD" \
@@ -135,9 +151,11 @@ echo "      PX4 ready"
 # ESC failure detection: the sim has no real ESC telemetry; a broken prop (CaveAero) was read as an
 # ESC failure -> flight termination, latched until a PX4 restart ("Flight termination active").
 "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set FD_ESCS_EN 0 >/dev/null 2>&1 || true
+# the SITL battery sometimes reports "Battery unhealthy" (full charge, no fault) -> failsafe, no takeoff
+"$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set CBRK_SUPPLY_CHK 894281 >/dev/null 2>&1 || true
 # MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
 # the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
-if [ "$DRONE" = flow ]; then
+if [ "$DRONE" = flow ] || [ "$DRONE" = cage ]; then
   # EKF2 without GPS: optical flow for horizontal velocity, range finder for height above the
   # floor (baro stays the height reference: the lidar also sees steps, not one flat ground)
   for kv in "EKF2_GPS_CTRL 0" "EKF2_OF_CTRL 1" "EKF2_RNG_CTRL 1" "COM_ARM_WO_GPS 1"; do
