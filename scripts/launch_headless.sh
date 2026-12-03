@@ -86,7 +86,17 @@ trap cleanup EXIT INT TERM
 
 # ---- 1. Gazebo server (headless). PX4 sees it running and just spawns the drone.
 echo "[1/4] gz sim -s $WORLD  (log: $LOG_DIR/gz.log)"
-gz sim -s -r --headless-rendering -v "${GZ_VERBOSE:-2}" "$WORLD_SDF" > "$LOG_DIR/gz.log" 2>&1 &
+# Rendering (flow camera, range finder): headless EGL needs a /dev/dri render node, which WSL has
+# not, so it falls back to CPU software rendering (kms_swrast). GZ_GPU=1 renders through WSLg's
+# display with Mesa's d3d12 driver instead: tried 2026-12-03 on Intel Arc, 10x SLOWER (RTF 0.014
+# vs 0.15) and the flow camera gave quality 0. So it is off by default.
+RENDER_ARGS=(--headless-rendering)
+if [ "${GZ_GPU:-0}" = 1 ] && [ -e /dev/dxg ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  export GALLIUM_DRIVER=d3d12 MESA_LOADER_DRIVER_OVERRIDE=d3d12
+  RENDER_ARGS=()
+  echo "      rendering on the GPU (WSLg + d3d12)"
+fi
+gz sim -s -r "${RENDER_ARGS[@]}" -v "${GZ_VERBOSE:-2}" "$WORLD_SDF" > "$LOG_DIR/gz.log" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 60); do
   gz service -l 2>/dev/null | grep -q "^/world/$WORLD/scene/info" && break

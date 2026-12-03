@@ -465,7 +465,9 @@ def apartment(meta_path, height=2.6):
             parts.append(rbox(f"wall_{i}", (x1 + x2) / 2, (y1 + y2) / 2, height / 2, L, t, height,
                               math.atan2(y2 - y1, x2 - x1), "0.85 0.84 0.8"))
     w, h = meta["size_m"]
-    parts.append(floor_tiles(0.0, math.ceil(w / 2) * 2, -math.ceil(h / 2) * 2, 0.0))
+    # 4 m tiles: 20 visuals instead of 72 (software rendering in WSL is the bottleneck). 512 px over
+    # 4 m = 8 mm per pixel, the same as the flow camera's own pixel on the floor at 1.1 m (100 px, 42 deg).
+    parts.append(floor_tiles(0.0, math.ceil(w / 4) * 4, -math.ceil(h / 4) * 4, 0.0, size=4.0))
     return "".join(parts)
 
 

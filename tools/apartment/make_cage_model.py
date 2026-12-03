@@ -59,8 +59,19 @@ def main():
     x500 = x500.replace("model://x500_base", "model://x500_cage_base").replace("name='x500'", "name='x500_cage'")
     write("x500_cage", x500)
 
+    # Rendered sensors (flow camera, downward range finder) at SENSOR_HZ instead of 50: in WSL they are
+    # rendered on the CPU and that is the bottleneck. A real MTF-01 runs flow ~50-100 Hz, so 25 Hz
+    # is coarser than reality; set SENSOR_HZ=50 for the stock rate.
+    hz = os.environ.get("SENSOR_HZ", "25")
+    of = (PX4 / "optical_flow/model.sdf").read_text()
+    of = of.replace("<update_rate>50</update_rate>", f"<update_rate>{hz}</update_rate>")
+    of = of.replace("<model name='optical_flow'>", "<model name='optical_flow_lite'>", 1)   # sensor names stay (PX4 topics)
+    write("optical_flow_lite", of)
+
     flow = (PX4 / "x500_flow/model.sdf").read_text()
     flow = flow.replace("<uri>x500</uri>", "<uri>model://x500_cage</uri>").replace("name='x500_flow'", "name='x500_flow_cage'")
+    flow = flow.replace("model://optical_flow</uri>", "model://optical_flow_lite</uri>")
+    flow = flow.replace("<update_rate>50</update_rate>", f"<update_rate>{hz}</update_rate>")
     write("x500_flow_cage", flow)
 
 
