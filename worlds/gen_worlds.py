@@ -477,11 +477,17 @@ def main():
     # (ground effect, wall pull), dust is off: a flat is not a dusty cave. Prop strike is off: the
     # drone there is the 36 cm cage (models/x500_flow_cage), the props sit inside it; CaveAero's strike
     # rays assume the bare x500 props (38 cm from the centre). Crash = cage touching a wall.
+    # 2026-12-03: the near-wall air effects (CaveAero, literature placeholder coefficients, not yet
+    # calibrated) turned the drone and crashed Yaron's strategy at ~70 s; without them it flew 265 s
+    # with no crash. So yaron_flat = effects OFF (default); yaron_flat_aero = effects ON, for A/B.
     flat = HERE / "yaron_flat.json"
     if flat.exists():
-        (HERE / "yaron_flat.sdf").write_text(world("yaron_flat", apartment(flat), dust=False, prop_strike=False),
+        body = apartment(flat)
+        (HERE / "yaron_flat.sdf").write_text(world("yaron_flat", body, dust=False, prop_strike=False, effects=False),
                                              encoding="utf-8", newline="\n")
-        print("wrote", HERE / "yaron_flat.sdf")
+        (HERE / "yaron_flat_aero.sdf").write_text(world("yaron_flat_aero", body, dust=False, prop_strike=False),
+                                                  encoding="utf-8", newline="\n")
+        print("wrote", HERE / "yaron_flat.sdf", "and yaron_flat_aero.sdf")
     bb, bm = blind_3pillars()
     (HERE / "blind_3pillars.json").write_text(json.dumps(bm, indent=1, ensure_ascii=False), encoding="utf-8", newline=chr(10))
     (HERE / "blind_3pillars.sdf").write_text(world("blind_3pillars", bb), encoding="utf-8", newline=chr(10))
