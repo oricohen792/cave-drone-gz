@@ -163,6 +163,9 @@ echo "      PX4 ready"
 "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set FD_ESCS_EN 0 >/dev/null 2>&1 || true
 # the SITL battery sometimes reports "Battery unhealthy" (full charge, no fault) -> failsafe, no takeoff
 "$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set CBRK_SUPPLY_CHK 894281 >/dev/null 2>&1 || true
+# the SITL battery drains to SIM_BAT_MIN_PCT (50 %) in SIM_BAT_DRAIN (60 s): "battery warning" ->
+# failsafe right at takeoff. Keep it full (flight time is not what we test here).
+"$PX4_BUILD/bin/px4-param" --instance "$INSTANCE" set SIM_BAT_MIN_PCT 100 >/dev/null 2>&1 || true
 # MPC_POS_MODE 0 = stick -> velocity directly (crisp stop when the key is released) instead of
 # the default smoothed/jerk-limited mode, which needed ~0.65 m to stop in a 2 m wide tunnel.
 if [ "$DRONE" = flow ] || [ "$DRONE" = cage ]; then
