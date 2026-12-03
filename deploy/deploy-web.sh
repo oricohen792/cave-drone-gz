@@ -11,6 +11,9 @@ cd "$(dirname "$0")/.."
 rm -rf /tmp/cave-web && mkdir -p /tmp/cave-web/tests
 cp web/*.html /tmp/cave-web/
 for f in logs/tests/test_*.mp4 logs/tests/blind_*.mp4 logs/final/*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/tests/; done
+# Gazebo runs of Yaron's strategy in his flat (apartment-drone-sim GZ_RECORD): .../gazebo/<name>.mp4
+mkdir -p /tmp/cave-web/gazebo
+for f in logs/gazebo/*.mp4; do [ -f "$f" ] && cp "$f" /tmp/cave-web/gazebo/; done
 PYTHON=$(for c in python python3; do "$c" -c 1 >/dev/null 2>&1 && { echo "$c"; break; }; done)
 D=$(cygpath -w /tmp/cave-web/tests 2>/dev/null || echo /tmp/cave-web/tests) "$PYTHON" - <<'PY'
 import glob, json, os
