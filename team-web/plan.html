@@ -62,7 +62,7 @@
       <tr><th>מי</th><th>שלב</th><th>מה</th><th>סטטוס</th></tr>
       <tr><td class="who y">ירון</td><td>1</td><td>תיקון ה-ESCAPE (בלימה ליד קיר), בדיקה ב-2D ואז ב-Gazebo</td><td><span class="pill now">בעבודה</span></td></tr>
       <tr><td class="who g">גל</td><td>2</td><td>הרכבת V0: ArduPilot + MTF-01 + Pi, מתג LOITER/GUIDED. דגם בקר הטיסה – כבר עכשיו אם אפשר</td><td><span class="pill now">בעבודה</span></td></tr>
-      <tr><td class="who c">קלוד</td><td>3</td><td>סקריפט V0 בדוק בסימולציה של ArduPilot + פרמטרים לגל</td><td><span class="pill now">בעבודה</span></td></tr>
+      <tr><td class="who o">אורי</td><td>3</td><td>סקריפט V0 בדוק בסימולציה של ArduPilot + פרמטרים לגל</td><td><span class="pill now">בעבודה</span></td></tr>
       <tr><td class="who o">אורי</td><td>4</td><td>מועד לזום של מתקן הקיבוע, כש-2 ו-3 מוכנים</td><td><span class="pill next">מחכה</span></td></tr>
     </table>
     <p class="crit" style="margin:8px 0 0">סיימתם? תגידו לאורי – הטבלה מתעדכנת כאן, באותו לינק.</p>
@@ -122,7 +122,7 @@
     <div class="num">3</div>
     <div>
       <h3>סקריפט V0 ופרמטרים <span class="pill now">עכשיו</span></h3>
-      <span class="who c">קלוד</span> · <span class="who o">אורי</span>
+      <span class="who o">אורי</span>
       <ul>
         <li>סקריפט קצר: המראה ל-0.5 מ' ← מטר ימינה ← מטר שמאלה ← נחיתה.</li>
         <li>הגבלת מהירות בתוך הקוד (בערך 0.3 מ'/ש') וגדר וירטואלית, כדי שבאג לא יזרוק את הרחפן לקיר.</li>
@@ -139,7 +139,7 @@
     <div class="num">4</div>
     <div>
       <h3>V0 על מתקן קיבוע <span class="pill next">אחרי 2+3 · אולי יום ראשון 6.12</span></h3>
-      <span class="who g">גל</span> בבית, <span class="who y">ירון</span> + <span class="who o">אורי</span> + <span class="who c">קלוד</span> בזום
+      <span class="who g">גל</span> בבית, <span class="who y">ירון</span> + <span class="who o">אורי</span> בזום
       <ul>
         <li>הרחפן מקובע – רק המנועים מסתובבים.</li>
         <li>בודקים שהקוד שלנו מדבר עם הבקר: פקודות מגיעות, המנועים מגיבים בכיוון הנכון.</li>
@@ -168,7 +168,7 @@
     <div class="num">6</div>
     <div>
       <h3>כיול הסימולציות לפי המציאות <span class="pill next">אחרי 5</span></h3>
-      <span class="who c">קלוד</span> · <span class="who y">ירון</span>
+      <span class="who o">אורי</span> · <span class="who y">ירון</span>
       <ul>
         <li>מהלוג האמיתי: כמה הרחפן נסחף, כמה מהר הוא מגיב ובולם.</li>
         <li>מעדכנים לפיו את הרעש ב-2D של ירון וב-Gazebo – במקום מספרים שניחשנו.</li>
@@ -198,10 +198,8 @@
       <ul><li>כותב את האסטרטגיה, והיחיד שמשנה אותה</li><li>בודק ב-2D ובפיזיקה (Gazebo)</li><li>מחליט על התיקונים לפי הלוגים</li></ul></div>
     <div class="card"><h3 class="g">גל – המעבדה</h3>
       <ul><li>מרכיב, מכייל ומגדיר את ArduPilot</li><li>טייס בטיחות: מחזיק שלט ומתג</li><li>שולח לוגים אחרי כל טיסה</li></ul></div>
-    <div class="card"><h3 class="o">אורי – תיאום</h3>
-      <ul><li>קובע זום ומועדים עם גל</li><li>מאשר מעבר בין שלבים</li></ul></div>
-    <div class="card"><h3 class="c">קלוד – תשתית</h3>
-      <ul><li>סימולציות והחיבור בין הקוד לרחפן</li><li>סקריפט V0 ופרמטרים ל-ArduPilot</li><li>ניתוח לוגים וכיול</li></ul></div>
+    <div class="card"><h3 class="o">אורי – תיאום ותשתית</h3>
+      <ul><li>קובע זום ומועדים עם גל</li><li>מאשר מעבר בין שלבים</li><li>סימולציות והחיבור בין הקוד לרחפן</li><li>סקריפט V0, פרמטרים ל-ArduPilot, ניתוח לוגים וכיול</li></ul></div>
   </div>
 
   <h2>החלטות פתוחות</h2>
@@ -222,7 +220,6 @@
     </ul>
   </div>
 
-  <p class="foot">🤖 הוכן ע"י הבוט של אורי</p>
 </main>
 </body>
 </html>
