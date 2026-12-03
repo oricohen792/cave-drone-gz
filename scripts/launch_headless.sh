@@ -62,7 +62,7 @@ set +u; . "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
 # ---- Gazebo environment: PX4's models/plugins + ours
 set +u; . "$PX4_BUILD/rootfs/gz_env.sh"; set -u
 export GZ_SIM_RESOURCE_PATH="$REPO_DIR/worlds:$REPO_DIR/models:${GZ_SIM_RESOURCE_PATH:-}"
-if [ "$DRONE" = cage ] && [ ! -f "$REPO_DIR/models/x500_flow_cage/model.sdf" ]; then
+if [[ "$DRONE" == cage* ]] && [ ! -f "$REPO_DIR/models/x500_flow_cage/model.sdf" ]; then
   python3 "$REPO_DIR/tools/apartment/make_cage_model.py"
 fi
 export GZ_SIM_SYSTEM_PLUGIN_PATH="$REPO_DIR/build/cave_aero:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
@@ -116,18 +116,22 @@ if [ "$INSTANCE" != 0 ]; then PX4_WD="$PX4_BUILD/instance_$INSTANCE"; mkdir -p "
 
 # ---- 3. PX4 SITL
 # The drone is always named x500_0 (CaveAero, keyboard_fly, autopilot look for that name).
-if [ "$DRONE" = flow ] || [ "$DRONE" = cage ]; then
+if [ "$DRONE" = flow ] || [ "$DRONE" = cage ] || [ "$DRONE" = cage_gps ]; then
   MODEL_SDF="$PX4_DIR/Tools/simulation/gz/models/x500_flow/model.sdf"
   [ "$DRONE" = cage ] && MODEL_SDF="$REPO_DIR/models/x500_flow_cage/model.sdf"
+  AUTOSTART=4021; NAV="no GPS"
+  # cage_gps: the same 36 cm cage with simulated GPS (airframe 4001): near-perfect position,
+  # a clean baseline for a strategy (no optical-flow drift)
+  if [ "$DRONE" = cage_gps ]; then MODEL_SDF="$REPO_DIR/models/x500_cage/model.sdf"; AUTOSTART=4001; NAV="GPS"; fi
   # x500_flow: we spawn it ourselves under the name x500_0, then PX4 (airframe 4021: GPS off,
   # EKF2 on optical flow + range finder) attaches to it.
   IFS=, read -r SX SY SZ <<<"$SPAWN"
-  echo "[3/4] PX4 SITL $(basename "$(dirname "$MODEL_SDF")") (no GPS) at $SPAWN  (log: $LOG_DIR/px4.log)"
+  echo "[3/4] PX4 SITL $(basename "$(dirname "$MODEL_SDF")") ($NAV) at $SPAWN  (log: $LOG_DIR/px4.log)"
   gz service -s "/world/$WORLD/create" --reqtype gz.msgs.EntityFactory --reptype gz.msgs.Boolean \
     --timeout 10000 --req "sdf_filename: \"$MODEL_SDF\", name: \"x500_0\", allow_renaming: false, pose: {position: {x: $SX, y: $SY, z: $SZ}}" >/dev/null
   (
     cd "$PX4_WD"
-    PX4_SYS_AUTOSTART=4021 PX4_GZ_MODEL_NAME=x500_0 PX4_GZ_WORLD="$WORLD" \
+    PX4_SYS_AUTOSTART=$AUTOSTART PX4_GZ_MODEL_NAME=x500_0 PX4_GZ_WORLD="$WORLD" \
       exec "$PX4_BUILD/bin/px4" -i "$INSTANCE" -d "$PX4_BUILD/etc" > "$LOG_DIR/px4.log" 2>&1
   ) &
 else
