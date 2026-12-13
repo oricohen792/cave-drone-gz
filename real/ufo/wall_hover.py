@@ -1,9 +1,8 @@
 """Wall hover (phase 3): lock a front-camera wall reference when climb has stopped, then hold with
 clamped PD + slow trim so gradual stick offsets still beat natural drift.
 
-Wait for real takeoff motion (|vy| >= 40 px/s), then lock when vy stays near zero (|vy_ema| <= 12 for 4 samples).
-If not locked by 6 s after start (and motion was seen), command mild throttle-down until calm, then lock.
-Every frame is saved and pushed.
+Detect first climb (vy > ~40 px/s). 0.5 s later command throttle-down to stop gaining altitude, then lock
+when |vy_ema| stays <= 12 px/s for 4 samples. Every frame is saved and pushed.
 
 Signs (front camera, same as vision_hold / rise10):
   picture right (x > 0)  -> drone drifted left  -> roll right  (+)
@@ -304,14 +303,13 @@ def fence(m, min_ok):
     return None
 
 
-# Lock when climb (image-y rate) has nearly stopped — but only after real takeoff motion.
-# ~12 px/s ≈ 0.5 px/frame at 25 fps — well below the 50–200 px/s climb rates in 154947 logs.
+# Lock when climb (image-y rate) has nearly stopped — after actively cutting the climb.
+# Picture-down (y > 0) means the drone climbed. ~12 px/s is well below climb rates in flight logs.
 VY_LOCK_THRESH_PX_S = 12.0
-VY_MOTION_PX_S = 40.0  # must see |vy| above this once before a calm lock is allowed
+VY_CLIMB_PX_S = 40.0  # first climb = vy above this (not |vy|; ignores pad noise / brief dips)
 VY_LOCK_STREAK = 4  # consecutive calm samples (~0.3–0.5 s)
-LOCK_EARLIEST_S = 1.0  # do not lock during the first second after start
-LOCK_DESCEND_AFTER_S = 6.0  # if still climbing, command mild descent until calm
-DESCEND_THR = -20  # stick offset while seeking a calm lock
+STOP_CLIMB_AFTER_S = 0.5  # after first climb, wait this long then cut throttle
+STOP_CLIMB_THR = -20  # stick offset to stop gaining altitude
 LOCK_GIVE_UP_S = 20.0  # abort if never calm enough to lock
 
 
@@ -329,11 +327,9 @@ def frame_to_frame_shift(rise, prev_gray, frame):
 
 
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
-    """Takeoff, wait for climb motion, lock when image-y velocity is near zero, then PD+trim hold.
+    """Takeoff, cut climb 0.5s after first upward vy, lock when |vy| is near zero, then PD+trim hold.
 
     `settle` is kept as CLI compatibility but ignored for lock timing (vy-based lock).
-    Calm lock is armed only after |vy| exceeds VY_MOTION_PX_S (avoids locking on the pad).
-    After LOCK_DESCEND_AFTER_S without a lock (and motion was seen), throttle is nudged down until calm.
     """
     from ufo_fly import TAKEOFF, TAKEOFF_S
 
@@ -341,9 +337,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     anchor, rise = make_anchor(matcher_path)
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
-        f"pitch_bias={ctrl.pitch_bias:+.0f} | wait |vy|>={VY_MOTION_PX_S:.0f} px/s then lock when "
-        f"|vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
-        f"descend after {LOCK_DESCEND_AFTER_S:.0f}s if needed"
+        f"pitch_bias={ctrl.pitch_bias:+.0f} | after first climb (vy>={VY_CLIMB_PX_S:.0f}) wait "
+        f"{STOP_CLIMB_AFTER_S:.1f}s then thr {STOP_CLIMB_THR:+d}; lock when "
+        f"|vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames"
     )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
@@ -351,7 +347,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     log.writerow(
         (
             "t phase ok x y s n rekeys "
-            "vx vy vs vy_ff vy_ema vy_streak seen_motion "
+            "vx vy vs vy_ff vy_ema vy_streak seen_climb "
             "roll pitch thr trim_r trim_p trim_t"
         ).split()
     )
@@ -376,7 +372,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     vy_ema = 0.0
     vy_streak = 0
     ff_n = 0
-    seen_motion = False  # require real climb/motion before a calm (pre-takeoff) lock
+    climb_t = None  # wall-clock when first positive climb was seen
+    stopping = False
 
     while time.time() < end and reason is None:
         if msvcrt is not None and msvcrt.kbhit():
@@ -408,32 +405,30 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         pitch = int(ctrl.pitch_bias)
         m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
         info = dict(vx=0.0, vy=0.0, vs=0.0, trim_r=ctrl.trim[0], trim_p=ctrl.trim[1], trim_t=ctrl.trim[2])
-        phase = "hold" if locked else "wait_vy"
+        phase = "hold" if locked else "wait_climb"
 
         # Frame-to-frame vertical rate (picture down = climbed) for lock decision + logging.
         p_ff = frame_to_frame_shift(rise, prev_gray, fr) if dt > 0.02 else None
         if p_ff is not None and p_ff[3] >= getattr(rise, "min_ok", 8):
             vy_ff = p_ff[1] / dt
             ff_n = p_ff[3]
-            vy_ema = 0.6 * vy_ema + 0.4 * vy_ff if vy_ema or vy_streak else vy_ff
-            if abs(vy_ema) >= VY_MOTION_PX_S:
-                if not seen_motion:
-                    note(f"wall_hover: motion seen at t={t_rel:.2f}s (vy_ema={vy_ema:+.1f} px/s)")
-                seen_motion = True
-            if seen_motion and abs(vy_ema) <= VY_LOCK_THRESH_PX_S:
+            vy_ema = 0.6 * vy_ema + 0.4 * vy_ff if climb_t is not None or vy_streak else vy_ff
+            if climb_t is None and vy_ema >= VY_CLIMB_PX_S:
+                climb_t = now
+                note(f"wall_hover: climb seen at t={t_rel:.2f}s (vy_ema={vy_ema:+.1f} px/s)")
+            if stopping and abs(vy_ema) <= VY_LOCK_THRESH_PX_S:
                 vy_streak += 1
             else:
                 vy_streak = 0
         else:
             vy_ff = float("nan")
             ff_n = 0 if p_ff is None else p_ff[3]
-            # Do not break streak on a single failed match; only reset when we have a clear fast climb.
+            # Do not break streak on a single failed match; update climb / reset on clear fast climb.
             if p_ff is not None and p_ff[3] >= 4 and dt > 0.02:
                 rough = p_ff[1] / dt
-                if abs(rough) >= VY_MOTION_PX_S:
-                    if not seen_motion:
-                        note(f"wall_hover: motion seen at t={t_rel:.2f}s (vy_rough={rough:+.1f} px/s)")
-                    seen_motion = True
+                if climb_t is None and rough >= VY_CLIMB_PX_S:
+                    climb_t = now
+                    note(f"wall_hover: climb seen at t={t_rel:.2f}s (vy_rough={rough:+.1f} px/s)")
                 if abs(rough) > 2 * VY_LOCK_THRESH_PX_S:
                     vy_streak = 0
                     vy_ema = 0.6 * vy_ema + 0.4 * rough
@@ -441,19 +436,21 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         prev_gray = rise._gray(fr)
 
         if not locked:
-            # Descend only after takeoff motion was seen; otherwise we are still on the ground.
-            descending = seen_motion and t_rel >= LOCK_DESCEND_AFTER_S
-            if not seen_motion:
-                phase = "wait_motion"
-            elif descending:
-                phase = "descend_lock"
+            if climb_t is None:
+                phase = "wait_climb"
+            elif now < climb_t + STOP_CLIMB_AFTER_S:
+                phase = "coast_climb"
             else:
-                phase = "wait_vy"
-            if descending:
-                thr = DESCEND_THR
+                if not stopping:
+                    note(
+                        f"wall_hover: stop-climb at t={t_rel:.2f}s "
+                        f"({STOP_CLIMB_AFTER_S:.1f}s after climb; thr {STOP_CLIMB_THR:+d})"
+                    )
+                stopping = True
+                phase = "stop_climb"
+                thr = STOP_CLIMB_THR
             calm = (
-                seen_motion
-                and t_rel >= LOCK_EARLIEST_S
+                stopping
                 and vy_streak >= VY_LOCK_STREAK
                 and abs(vy_ema) <= VY_LOCK_THRESH_PX_S
             )
@@ -471,13 +468,13 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     phase = "hold"
                     note(
                         f"wall_hover: LOCKED at t={t_rel:.2f}s on {n} points "
-                        f"(vy_ema={vy_ema:+.1f} px/s, streak={vy_streak}"
-                        f"{', after descend' if descending else ''})"
+                        f"(vy_ema={vy_ema:+.1f} px/s, streak={vy_streak})"
                     )
             elif t_rel >= LOCK_GIVE_UP_S:
                 reason = (
                     f"no calm lock in {LOCK_GIVE_UP_S:.0f}s "
-                    f"(seen_motion={int(seen_motion)} vy_ema={vy_ema:+.1f} px/s streak={vy_streak})"
+                    f"(seen_climb={int(climb_t is not None)} stopping={int(stopping)} "
+                    f"vy_ema={vy_ema:+.1f} px/s streak={vy_streak})"
                 )
         else:
             m = anchor.update(fr)
@@ -506,7 +503,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 f"{vy_ff:.1f}" if vy_ff == vy_ff else "",
                 f"{vy_ema:.1f}",
                 vy_streak,
-                int(seen_motion),
+                int(climb_t is not None),
                 roll,
                 pitch,
                 thr,
@@ -521,7 +518,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         elif int(t_rel * 5) != int((t_rel - dt) * 5):
             print(
                 f"{phase:12} t={t_rel:5.2f} vy_ema={vy_ema:+6.1f} streak={vy_streak} "
-                f"motion={int(seen_motion)} ok={m['ok']} x{m['x']:+6.1f} y{m['y']:+6.1f} "
+                f"climb={int(climb_t is not None)} stop={int(stopping)} "
+                f"ok={m['ok']} x{m['x']:+6.1f} y{m['y']:+6.1f} "
                 f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d}"
             )
 
