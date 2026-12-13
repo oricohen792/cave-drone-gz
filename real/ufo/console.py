@@ -392,7 +392,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog"></select>
- <select id="takeoff" title="איך ממריאים"><option value="program">המראה: תוכנית הרחפן</option><option value="arm">המראה: ARM, הקוד ממריא בגז</option></select>
+ <select id="takeoff" title="איך ממריאים"><option value="arm" selected>המראה: רק ARM, הקוד ממריא לבד</option><option value="program">המראה: תוכנית הרחפן</option></select>
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
@@ -575,7 +575,7 @@ class H(BaseHTTPRequestHandler):
             valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
             if S["running"] or not ready or not valid:
                 self._send(409, b'{"ok":false}'); return
-            takeoff = "arm" if d.get("takeoff") == "arm" else "program"
+            takeoff = "program" if d.get("takeoff") == "program" else "arm"
             threading.Thread(target=run_flight, args=(prog, takeoff), daemon=True).start()
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
