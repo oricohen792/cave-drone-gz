@@ -53,18 +53,15 @@ finally:
             subprocess.run([FF, "-nostdin", "-loglevel", "error", "-y", "-i", os.path.join(d, "video.mp4"),
                             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "scale=640:480:flags=neighbor", mp4])
             shutil.copy(os.path.join(d, "log.csv"), os.path.join(dst, name + ".csv"))
-            ref = os.path.join(d, "reference.jpg")
+            ref = os.path.join(d, "reference.jpg")              # wall_hover saves the frame it locked on (Yaron, 4a0bd6d)
             if os.path.exists(ref):
                 shutil.copy(ref, os.path.join(dst, name + "-reference.jpg"))
-                print("shared reference:", os.path.join(dst, name + "-reference.jpg"))
-            frames = os.path.join(d, "frames")
+            frames = os.path.join(d, "frames")                  # every frame the matcher saw (Yaron, f1eb313)
             if os.path.isdir(frames):
                 shared_frames = os.path.join(dst, name + "-frames")
                 if os.path.isdir(shared_frames):
                     shutil.rmtree(shared_frames)
                 shutil.copytree(frames, shared_frames)
-                n = len([f for f in os.listdir(shared_frames) if f.lower().endswith(".jpg")])
-                print(f"shared frames: {n} jpgs -> {shared_frames}")
             print("shared:", mp4)
         if new:
             repo = os.path.dirname(os.path.dirname(HERE))

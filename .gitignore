@@ -5,3 +5,7 @@ real/ufo/flights/
 yolov8n.pt
 real/ufo/sniff/
 real/ufo/sniffer/ufo_sniff/build/
+real/ufo/yaron_videos/
+calls/
+real/ufo/_yaron_*.py
+real/ufo/*_last.txt

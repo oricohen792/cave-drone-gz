@@ -110,9 +110,10 @@ python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
 python ufo_session.py rise10.py --hover 120 --pitch-trim -30
 ```
 
-`--hover` / `wall_hover.py --fly N`: hold for N seconds after lock (default 120). After the first climb (vy ≥ ~40
-px/s) wait 0.5 s, command throttle-down to stop gaining altitude, then lock when |vy| ≤ ~12 px/s for a few frames.
-Every frame is saved and pushed with the run.
+`--hover` / `wall_hover.py --fly N`: hold for N seconds after lock (default 120). Takeoff: TAKEOFF flag when not
+armed; if `drone.armed` (console ARM), ramp throttle until climb. After the first climb (vy ≥ ~40 px/s) wait 0.5 s,
+cut climb (armed: hold around liftoff thr − 10), then lock when |vy| ≤ ~12 px/s for a few frames. Every frame is
+saved and pushed with the run.
 `--pitch-trim` is a constant pitch stick offset from center 128 (negative = lean back). `Anchor` keeps the lock
 alive with intermediate frames when the match gets thin.
 

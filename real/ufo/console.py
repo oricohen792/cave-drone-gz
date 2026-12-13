@@ -1,0 +1,599 @@
+"""Local flight console: a wrapper around flight logics.  http://localhost:8765     python console.py
+
+The console owns the link to the drone (stick packets + video) and only wraps the logic: pick a run option in the
+combo, fly it, watch the live video with the choices of this run and the black-box values as they are written,
+and on landing the run is packed into the flight log at the bottom (version, result, video, CSV, reference).
+
+Run options (the combo):
+  ref    ref_hover.py  one fixed reference picture from liftoff, sideways error on the yaw stick   (ours)
+  orb    rise10.py     picture locked in the air 2 s after takeoff, ORB + anchor frames           (ours)
+  <sha>  wall_hover.py at that commit of origin/wall-hover-pd-trim (Yaron), newest first
+
+Around a commit's logic, without touching it: its file is written to _yaron_<sha>.py and imported from there, its
+git push is switched off (the console shares the run after landing), every black-box row is flushed so the page
+can show it live, and the landing keeps the lean-back. STOP (or the space bar on the page) cuts the motors.
+The flight log is flights/console_runs.json; a copy goes to results/<day>/runs.json in the repo.
+"""
+import importlib.util, json, os, shutil, subprocess, threading, time, traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cv2
+
+import rise10, ref_hover
+import ufo_fly
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+PORT, BRANCH = 8765, "origin/wall-hover-pd-trim"
+SSID, HOME_SSID = "WIFI-UFO-b08741", "Ori"
+RUNS = os.path.join(HERE, "flights", "console_runs.json")
+FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
+OURS = {"ref": "שלנו: תמונת ייחוס קבועה + תיקון סיבוב | הייחוס של אורי (15:14, מקרמה במרכז)",
+        "refy": "שלנו: תמונת ייחוס קבועה + תיקון סיבוב | הייחוס שירון בחר (15:49, מקרמה ושולחן)",
+        "orb": "שלנו: נעילה באוויר, ORB (rise10)"}
+REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png"}
+
+drone = video = None
+S = dict(running=False, pre=False, arming=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
+video_t, ssid_t = [0.0], [0.0]
+
+
+class WebKeys:
+    """Stands in for msvcrt: the page's STOP / LAND buttons arrive here as key presses."""
+
+    def __init__(self):
+        self.q = []
+
+    def kbhit(self):
+        return bool(self.q)
+
+    def getch(self):
+        return self.q.pop(0) if self.q else b""
+
+
+keys = WebKeys()
+
+
+class _FlushWriter:
+    def __init__(self, w, f):
+        self.w, self.f = w, f
+
+    def writerow(self, row):
+        self.w.writerow(row); self.f.flush()
+
+
+class FlushCsv:
+    """csv, with a writer that flushes each row: the black box on disk is then never behind the flight."""
+    import csv as _csv
+
+    def __getattr__(self, name):
+        return getattr(self._csv, name)
+
+    def writer(self, f, *a, **k):
+        return _FlushWriter(self._csv.writer(f, *a, **k), f)
+
+
+rise10.csv = ref_hover.csv = FlushCsv()
+
+
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + str(msg)
+    print(line)
+    S["log"] = (S["log"] + [line])[-60:]
+    try:                                                   # kept on disk: who pressed what, and when
+        with open(os.path.join(HERE, "console_last.txt"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def sh(cmd, cwd=None, timeout=60):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, shell=isinstance(cmd, str))
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return 1, repr(e)
+
+
+def wifi_now():
+    for ln in sh("netsh wlan show interfaces")[1].splitlines():
+        if " SSID" in ln and "BSSID" not in ln:
+            return ln.split(":", 1)[1].strip()
+    return ""
+
+
+def switch_wifi(name):
+    """Windows refuses a profile it has not seen in its last scan ("not available to connect"), and it barely
+    scans while connected. So: disconnect first (that starts a scan), then retry the connect for half a minute."""
+    log("מחליף לרשת " + name + "...")
+    sh("netsh wlan disconnect")
+    for attempt in range(8):
+        time.sleep(3 if attempt == 0 else 4)
+        code, out = sh(f'netsh wlan connect name="{name}" ssid="{name}"')
+        for _ in range(6):
+            if wifi_now() == name:
+                S["ssid"] = name; log("מחובר לרשת " + name); return True
+            time.sleep(1)
+    log("לא הצלחתי להתחבר לרשת " + name + ": " + out.strip()[:120])
+    return False
+
+
+def refresh_commits(fetch=True):
+    if fetch:
+        code, _ = sh(["git", "fetch", "-q", "origin"], cwd=REPO, timeout=25)
+        S["fetch_note"] = "" if code == 0 else "לא הצלחתי למשוך מ-GitHub (אין אינטרנט?). מוצגים הקומיטים שכבר במחשב."
+    code, out = sh(["git", "log", BRANCH, "-15", "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
+    S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
+    refresh_ours()
+
+
+OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "orb": "rise10.py"}
+our_sha = {}
+
+
+def refresh_ours():
+    """The commit each of our own run options is at: the last commit on this checkout that touched its file
+    (with a + when the file on disk has changes that are not committed yet)."""
+    for prog, fname in OUR_FILES.items():
+        code, out = sh(["git", "log", "-1", "--format=%h", "--", "real/ufo/" + fname], cwd=REPO)
+        dirty = sh(["git", "status", "--porcelain", "--", "real/ufo/" + fname], cwd=REPO)[1].strip() != ""
+        our_sha[prog] = (out.strip() or "?") + ("+" if dirty else "")
+
+
+def options():
+    """One row per commit, commit number first."""
+    ours = [[k, f"{our_sha.get(k, '?')} | {v}"] for k, v in OURS.items()]
+    return ours + [[c["sha"], f"{c['sha']} | ירון | {c['time']} | {c['subject']}"] for c in S["commits"]]
+
+
+def label_of(program):
+    return next((text for key, text in options() if key == program), program)
+
+
+def load_runs():
+    try:
+        return json.load(open(RUNS, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def save_runs(runs):
+    os.makedirs(os.path.dirname(RUNS), exist_ok=True)
+    json.dump(runs, open(RUNS, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
+def land_like_code():
+    """What wall_hover's main() does after run_loop (ufo_fly.Drone.land_and_stop): LAND 1 s, neutral sticks with
+    throttle 0 for 2.5 s, motors off. Only difference: the drone link is not closed, the console keeps it."""
+    drone.press(ufo_fly.LAND, 1.0)
+    t = time.time()
+    while time.time() - t < 3.5:
+        if keys.kbhit() and keys.getch() == b" ":
+            break
+        if time.time() - t >= 1.0:
+            with drone.lock:
+                drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+        time.sleep(0.05)
+    drone.emergency(); time.sleep(1.6)
+
+
+def code_default(src, flag, fallback):
+    """The default a commit's own main() gives a command-line option, read from its source."""
+    import re
+    m = re.search(r'arg\(\s*"' + re.escape(flag) + r'"\s*,\s*(-?[0-9.]+)', src)
+    return float(m.group(1)) if m else fallback
+
+
+def load_commit(sha):
+    """-> (module, source). Imported from the commit's own file, unchanged."""
+    code, src = sh(["git", "show", f"{sha}:real/ufo/wall_hover.py"], cwd=REPO)
+    if code != 0:
+        raise RuntimeError("cannot read wall_hover.py at " + sha)
+    path = os.path.join(HERE, f"_yaron_{sha}.py")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(src)
+    spec = importlib.util.spec_from_file_location(f"_yaron_{sha}", path)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    for name in ("push_flight_artifacts_to_git", "push_reference_to_git"):        # never git-push in the air
+        if hasattr(mod, name):
+            setattr(mod, name, lambda out_dir: None)
+    mod.csv = FlushCsv()
+    real_note = mod.note
+    mod.note = lambda m: (real_note(m), log(m))[0]
+    return mod, src
+
+
+def newest_flight_dir(since):
+    best = None
+    for name in os.listdir(os.path.join(HERE, "flights")):
+        p = os.path.join(HERE, "flights", name)
+        if os.path.isdir(p) and os.path.getmtime(p) >= since - 1 and (best is None or name > os.path.basename(best)):
+            best = p
+    return best
+
+
+def telemetry():
+    """While a run flies: the last black-box row of its folder, plus the sticks that are going out right now."""
+    while True:
+        cur = S["current"]
+        if S["running"] and cur:
+            d = cur.get("dir") or newest_flight_dir(cur["started"])
+            if d:
+                cur["dir"] = d
+                try:
+                    with open(os.path.join(d, "log.csv"), encoding="utf-8", errors="replace") as f:
+                        lines = [ln for ln in f.read().splitlines() if ln.strip()]
+                    if len(lines) >= 2:
+                        S["tele"] = dict(zip(lines[0].replace(",", " ").split(), lines[-1].split(",")))
+                except OSError:
+                    pass
+            st = dict(drone.sticks)
+            S["tele"] = dict(S["tele"], out_roll=st.get("roll", 128) - 128, out_pitch=st.get("pitch", 128) - 128,
+                             out_yaw=st.get("yaw", 128) - 128, out_thr=st.get("thr", 128) - 128)
+        time.sleep(0.15)
+
+
+def pack(entry, out_dir):
+    """After landing: copy the run to results/<day>/ (h264 so it plays in a browser), add it to the flight log, push."""
+    try:
+        name = os.path.basename(out_dir); day = name[:8]
+        dst = os.path.join(HERE, "results", day); os.makedirs(dst, exist_ok=True)
+        src = os.path.join(out_dir, "video.mp4")
+        if os.path.exists(src) and os.path.getsize(src) > 20000:
+            subprocess.run([FF, "-nostdin", "-loglevel", "error", "-y", "-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-vf", "scale=640:480:flags=neighbor", os.path.join(dst, name + ".mp4")], timeout=120)
+            entry["video"] = f"{day}/{name}.mp4"
+        if os.path.exists(os.path.join(out_dir, "log.csv")):
+            shutil.copy(os.path.join(out_dir, "log.csv"), os.path.join(dst, name + ".csv")); entry["csv"] = f"{day}/{name}.csv"
+        if os.path.exists(os.path.join(out_dir, "reference.jpg")):
+            shutil.copy(os.path.join(out_dir, "reference.jpg"), os.path.join(dst, name + "-reference.jpg"))
+            entry["reference"] = f"{day}/{name}-reference.jpg"
+        fr = os.path.join(out_dir, "frames")
+        if os.path.isdir(fr):
+            shutil.rmtree(os.path.join(dst, name + "-frames"), ignore_errors=True); shutil.copytree(fr, os.path.join(dst, name + "-frames"))
+        runs = load_runs(); runs.append(entry); save_runs(runs)
+        json.dump(runs, open(os.path.join(dst, "runs.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        sh(["git", "add", "real/ufo/results"], cwd=REPO)
+        sh(["git", "commit", "-q", "-m", f"Toy drone flight {name} ({entry['program']})"], cwd=REPO)
+        code, _ = sh(["git", "push", "-q"], cwd=REPO, timeout=60)
+        S["note"] = f"הטיסה {name} נארזה ליומן" + (" ועלתה למאגר" if code == 0 else ", ההעלאה למאגר נכשלה (אין אינטרנט?)")
+    except Exception as e:
+        S["note"] = "אריזת הטיסה נכשלה: " + repr(e)
+    log(S["note"])
+
+
+def run_flight(program):
+    """Film, run, pack. Everything the flight does (time in the air, pitch, lock, landing) is the chosen code's
+    own: the options its main() gets when it is run with no arguments."""
+    refresh_ours()
+    mod = src = None
+    if program in REF_FILES:
+        secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
+    elif program == "orb":
+        secs, trim = rise10.HOVER_DEFAULT_S, 0                  # rise10 main(): --hover, --pitch-trim 0
+    else:
+        mod, src = load_commit(program)
+        secs, trim = code_default(src, "--fly", 10.0), int(code_default(src, "--pitch-trim", 0.0))
+    entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, commit=our_sha.get(program, program),
+                 label=label_of(program), secs=secs, trim=trim,
+                 result="", held="")
+    keys.q.clear()
+    S.update(running=True, pre=True, tele={}, note="", current=dict(entry, started=time.time() + 1.0, dir=None))
+    log("מצלם שנייה לפני ההמראה")
+    t_pre = time.time()
+    while time.time() - t_pre < 1.0:                     # camera only: no packets beyond the usual keep-alive
+        if keys.q:                                       # stopped before takeoff: nothing flew, nothing to pack
+            keys.q.clear(); S.update(running=False, pre=False); log("בוטל לפני ההמראה"); return
+        time.sleep(0.02)
+    # ARM by the infrastructure (the throttle gesture found on 2026-12-13): no takeoff program from here on.
+    # The code gets armed, idling motors and drone.armed = True; a TAKEOFF flag it sends is not passed on.
+    S["pre"] = False; S["arming"] = True
+    log("ARM: גז 0, 255, 0")
+    for thr_arm, secs_arm in ((0, 1.0), (255, 0.5), (0, 1.5)):
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr_arm)
+        t_arm = time.time()
+        while time.time() - t_arm < secs_arm:
+            if keys.q:
+                k = keys.q.pop(0); keys.q.clear()
+                drone.emergency(); time.sleep(1.6)
+                S.update(running=False, arming=False); log("נעצר בזמן ה-ARM, מנועים כבויים"); return
+            time.sleep(0.02)
+    S["arming"] = False
+    drone.armed = True
+    real_press = drone.press
+    drone.press = lambda flag, secs: log("דגל המראה לא נשלח (מצב ARM)") if flag == ufo_fly.TAKEOFF else real_press(flag, secs)
+    S["current"]["started"] = time.time()
+    out_dir, reason = None, ""
+    log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
+    try:
+        if program in REF_FILES:
+            ref = cv2.imread(os.path.join(HERE, REF_FILES[program]))
+            reason, out_dir = ref_hover.fly(drone, video, secs, ref_hover.Control(pitch_trim=trim), ref_hover.RefTracker(ref), keys)
+        elif program == "orb":
+            reason, out_dir = rise10.hover_flight(drone, video, secs, trim, keys)
+        else:                                    # as in its main(): controller, matcher, run_loop, then its landing
+            ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
+            kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
+            reason, out_dir = mod.run_loop(drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys, fly=True, **kw)
+            if reason != "stop":
+                land_like_code()
+    except BaseException as e:                           # also SystemExit from a program's die()
+        reason = "שגיאה בקוד: " + repr(e)
+        log(traceback.format_exc()[-600:])
+        try:
+            land_like_code()
+        except Exception:
+            drone.emergency()
+    drone.armed = False
+    try:
+        del drone.press                                  # back to the class method
+    except AttributeError:
+        pass
+    out_dir = out_dir or (S["current"] or {}).get("dir")
+    held = next((ln.split("held", 1)[1].split("|")[0].strip() for ln in reversed(S["log"]) if "held" in ln), "")
+    entry.update(result=str(reason), held=held, id=os.path.basename(out_dir) if out_dir else "", airtime=round(time.time() - S["current"]["started"], 1))
+    S.update(running=False)
+    log("נחת: " + str(reason))
+    if out_dir and os.path.isdir(out_dir):
+        threading.Thread(target=pack, args=(entry, out_dir), daemon=True).start()
+    else:
+        runs = load_runs(); runs.append(entry); save_runs(runs)
+
+
+_rise_note = rise10.note
+rise10.note = ref_hover.note = lambda m: (_rise_note(m), log(m))[0]
+
+PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>רחפן - הרצות</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{font-family:system-ui,Arial;margin:0;background:#14171c;color:#e8eaed}
+ .page{max-width:1180px;margin:0 auto;padding:10px}
+ .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#1f242c;border-radius:10px;padding:10px;margin-bottom:10px}
+ select,input{font-size:16px;padding:9px;border-radius:8px;border:1px solid #3a4150;background:#14171c;color:#e8eaed}
+ select{flex:1;min-width:260px}input{width:64px}
+ label{font-size:13px;color:#cfd6e4;display:flex;flex-direction:column;gap:2px}
+ button{font-size:17px;font-weight:700;padding:11px 16px;border-radius:10px;border:0;color:#fff;cursor:pointer}
+ button:disabled{background:#3a4150 !important;color:#8b93a3;cursor:default}
+ #fly{background:#2fa84f}#stop{background:#e03e3e}#land{background:#b7791f}.small{font-size:13px;padding:8px 10px;background:#2b3340;font-weight:500}
+ .live{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+ @media(min-width:900px){.live{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
+ img#cam{display:block;width:100%;max-height:60vh;object-fit:contain;border-radius:10px;background:#000}
+ .card{background:#1f242c;border-radius:10px;padding:10px 12px}
+ h2{font-size:14px;margin:0 0 8px;color:#aab;font-weight:600}
+ #status{font-size:17px;font-weight:700;margin-bottom:8px}
+ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:5px 6px;text-align:right;border-bottom:1px solid #2b3340;vertical-align:top}
+ th{color:#aab;font-weight:600}.num{direction:ltr;text-align:left;font-family:Consolas,monospace}
+ .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:14px}.kv b{color:#aab;font-weight:500}.kv span{direction:ltr;text-align:right;font-family:Consolas,monospace}
+ #log{font-family:Consolas,monospace;font-size:12px;background:#0f1216;border-radius:8px;padding:8px;height:110px;overflow:auto;direction:ltr;text-align:left;white-space:pre-wrap;margin-top:8px}
+ .note{font-size:13px;color:#f0b429;margin:6px 2px}
+ tr.run{cursor:pointer}tr.run:hover{background:#232c3d}
+ video{width:100%;max-height:50vh;border-radius:10px;background:#000;margin-top:8px}
+ a{color:#7fb0ff}
+ .quad{position:relative;width:210px;height:170px;margin:4px auto}
+ .mot{position:absolute;width:62px;height:62px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid #3a4150}
+ .mot span{font-size:16px;direction:ltr}
+ .body{position:absolute;left:83px;top:63px;width:44px;height:44px;border-radius:8px;background:#2b3340;display:flex;align-items:center;justify-content:center;font-size:20px}
+ .nose{position:absolute;left:96px;top:0;font-size:12px;color:#aab}
+ .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
+ .bar{height:10px;background:#14171c;border-radius:5px;position:relative}.bar i{position:absolute;top:0;height:10px;border-radius:5px}
+ .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+</style></head><body><div class="page">
+<div class="bar">
+ <select id="prog"></select>
+ <button id="fly" onclick="runStop()">הרצה</button>
+ <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
+ <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
+ <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
+ <span id="lamps" style="display:flex;gap:6px"></span>
+ <span id="net" style="font-size:13px;color:#aab"></span>
+</div>
+<div class="note" id="note"></div>
+<div class="live">
+ <div><img id="cam" src="/stream" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video></div>
+ <div class="card"><div id="status">מתחבר...</div>
+  <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
+  <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
+  <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
+  <div id="log"></div></div>
+</div>
+<div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
+ <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
+ </div>
+</div>
+<script>
+const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
+const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
+const key=k=>post('/key',{k});
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let isRunning=false;
+function runStop(){
+ if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
+ if(isRunning){ key('land'); return; }
+ const o=$('prog').selectedOptions[0]; if(o&&confirm('להריץ את: '+o.textContent+'?')) post('/fly',{program:$('prog').value});
+}
+document.addEventListener('keydown',e=>{ if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
+let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
+function live(){ mode='live'; rec=null; const v=$('rv'); v.pause(); v.style.display='none'; $('cam').style.display='block'; }
+async function openRun(i){
+ const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
+ if(isRunning) return;                                   // never while something flies
+ mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block';
+ v.src='/media/'+x.video; v.currentTime=0;
+ recRows=[]; recHead=[];
+ if(x.csv){ const t=await (await fetch('/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
+ showRec(); window.scrollTo({top:0,behavior:'smooth'});
+}
+function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
+function showRec(){
+ const x=rec; if(!x) return;
+ { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); }
+ $('cur').innerHTML=kv({'קומיט':x.commit||x.program,'מה רץ':x.label,'מתי':x.when,'שניות (קוד)':x.secs,'נטייה (קוד)':x.trim,'איך נגמר':x.result,'החזיק':x.held});
+ const t=recRow()||{};
+ const pick={'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,'סיבוב':t.yaw,'גלגול':t.roll,'עלרוד':t.pitch,'גז':t.thr};
+ Object.keys(pick).forEach(k=>{ if(pick[k]===undefined||pick[k]==='') delete pick[k]; });
+ $('tele').innerHTML=Object.keys(pick).length?kv(pick):'<b>אין קופסה שחורה לריצה הזו</b><span></span>';
+ const v=$('rv'); $('status').textContent='צפייה בריצה '+x.when+' | '+v.currentTime.toFixed(1)+' / '+(isFinite(v.duration)?v.duration.toFixed(1):'?')+' שניות'; $('status').style.color='#7fb0ff';
+}
+$('rv').addEventListener('timeupdate',()=>{ if(mode==='replay') showRec(); });
+const recBtn=()=>{ if(mode!=='replay') return; const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; };
+['play','playing','pause','ended'].forEach(e=>$('rv').addEventListener(e,recBtn));
+$('rv').addEventListener('ended',()=>{ if(mode==='replay') showRec(); });
+function drawMix(r,p,t,y){
+ const el=$('mix'); if([r,p,t,y].every(v=>v===undefined||v===null||isNaN(v))){ el.innerHTML='<div class="mixnote">יופיע כשהקוד ישלח פקודות</div>'; return; }
+ r=+r||0; p=+p||0; t=+t||0; y=+y||0;
+ // stick offsets from 128. pitch negative = lean back (nose up: front motors faster), roll positive = right (left motors faster)
+ const M={FL:t-p+r, FR:t-p-r, RL:t+p+r, RR:t+p-r};
+ const col=v=>{const a=Math.min(1,Math.abs(v)/60); return v>=0?'rgba(60,207,90,'+(0.15+0.75*a)+')':'rgba(242,87,87,'+(0.15+0.75*a)+')';};
+ const mot=(k,name,x,yy)=>'<div class="mot" style="left:'+x+'px;top:'+yy+'px;background:'+col(M[k])+'">'+name+'<span>'+(M[k]>0?'+':'')+Math.round(M[k])+'</span></div>';
+ const yawTxt=y?('<div class="body" title="סיבוב">'+(y>0?'↻':'↺')+'</div>'):'<div class="body">·</div>';
+ const bar=(name,v,txt)=>{const w=Math.min(50,Math.abs(v)/127*50); return '<span>'+name+'</span><div class="bar"><i style="background:'+(v>=0?'#3ccf5a':'#f25757')+';'+(v>=0?'left:50%':'right:50%')+';width:'+w+'%"></i></div><span style="direction:ltr">'+(v>0?'+':'')+Math.round(v)+' '+txt+'</span>';};
+ el.innerHTML='<div class="quad"><div class="nose">▲ קדימה</div>'+mot('FL','שמאל-קדימה',0,14)+mot('FR','ימין-קדימה',148,14)+mot('RL','שמאל-אחורה',0,106)+mot('RR','ימין-אחורה',148,106)+yawTxt+'</div>'
+  +'<div class="sticks">'+bar('גז',t,t>0?'למעלה':(t<0?'למטה':''))+bar('עלרוד',p,p<0?'אחורה':(p>0?'קדימה':''))+bar('גלגול',r,r>0?'ימינה':(r<0?'שמאלה':''))+bar('סיבוב',y,y>0?'ימינה':(y<0?'שמאלה':''))+'</div>'
+  +'<div class="mixnote">המספרים במנועים הם הערכה: ערבוב X רגיל של הפקודות שהקוד שלח (סטייה מ-128). הבקר של הרחפן מערבב בעצמו ומוסיף ייצוב, ומהירות המנועים בפועל לא נמדדת.</div>';
+}
+const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
+async function runs(){
+ const r=await (await fetch('/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
+ RUNS=r; $('runs').innerHTML=r.slice().reverse().map((x,i)=>'<tr class="run" onclick="openRun('+(r.length-1-i)+')">'+
+  '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
+  '<td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td>'+
+  (x.video?'<span style="color:#7fb0ff">וידאו</span> ':'')+
+  (x.csv?'<a href="/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
+  || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
+}
+async function tick(){
+ try{
+  const s=await (await fetch('/state')).json();
+  const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
+    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; }
+  $('prog').onchange=()=>{ if(mode==='replay') live(); };
+  const ok=s.drone_age<2&&s.video_age<2, c=s.current;
+  isRunning=s.running;
+  if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
+  if(mode==='replay'){ const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
+  $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
+  $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
+  $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
+  $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
+  const onD=s.ssid===s.drone_ssid;
+  $('w_drone').style.display=onD?'none':''; $('w_drone').disabled=s.running;
+  const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
+  $('lamps').innerHTML=lamp(ok,'רחפן')+lamp(s.internet,'אינטרנט');
+  $('net').textContent=onD?(ok?'':'מחכה לתשובה ולווידאו מהרחפן...'):'המחשב לא מחובר לרשת של הרחפן';
+  $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
+  const t=s.tele||{};
+  if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
+  $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
+     'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
+  $('note').textContent=[s.fetch_note,s.note].filter(Boolean).join(' | ');
+  const l=s.log.join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
+  runs();
+ }catch(e){$('status').textContent='השרת לא עונה';}
+ setTimeout(tick,300);
+}
+tick();
+</script></body></html>"""
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/":
+            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif self.path == "/state":
+            cur = S["current"]
+            st = dict(S, options=options(),
+                      elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
+                      drone_ssid=SSID, home_ssid=HOME_SSID,
+                      drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
+                      video_age=time.time() - video_t[0] if video_t[0] else 99)
+            self._send(200, json.dumps(st).encode())
+        elif self.path == "/runs":
+            self._send(200, json.dumps(load_runs()).encode())
+        elif self.path.startswith("/media/"):
+            rel = self.path[len("/media/"):].split("?")[0]
+            allowed = {r.get(k) for r in load_runs() for k in ("video", "csv", "reference")}
+            path = os.path.join(HERE, "results", *rel.split("/"))
+            if rel not in allowed or not os.path.isfile(path):
+                self.send_error(404); return
+            ctype = {"mp4": "video/mp4", "csv": "text/plain; charset=utf-8", "jpg": "image/jpeg"}.get(rel.rsplit(".", 1)[-1], "application/octet-stream")
+            self._send(200, open(path, "rb").read(), ctype)
+        elif self.path == "/stream":
+            self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f"); self.end_headers()
+            prev = None
+            try:
+                while True:
+                    fr = video.frame
+                    if fr is not None and fr is not prev:
+                        prev = fr
+                        ok, buf = cv2.imencode(".jpg", cv2.resize(fr, (640, 480)), [cv2.IMWRITE_JPEG_QUALITY, 75])
+                        if ok:
+                            b = buf.tobytes()
+                            self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(b)).encode() + b"\r\n\r\n" + b + b"\r\n")
+                    time.sleep(0.04)
+            except (BrokenPipeError, ConnectionError, OSError):
+                pass
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        try:
+            d = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        except ValueError:
+            d = {}
+        if self.path == "/key":
+            log(f"מקש מהדף: {d.get('k')} (מ-{self.client_address[0]}, דפדפן: {self.headers.get('User-Agent', '')[:40]})")
+            if d.get("k") == "stop":
+                keys.q.append(b" ")
+                if not S["running"]:
+                    drone.emergency()                    # also works with no program running
+                log("נלחץ: כבה מנועים")
+            else:
+                keys.q.append(b"l"); log("נלחץ: עצור (נחיתה וסיום הריצה)")
+        elif self.path == "/fly":
+            ready = drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2
+            prog = str(d.get("program", ""))
+            valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
+            if S["running"] or not ready or not valid:
+                self._send(409, b'{"ok":false}'); return
+            threading.Thread(target=run_flight, args=(prog,), daemon=True).start()
+        elif self.path == "/refresh":
+            threading.Thread(target=refresh_commits, daemon=True).start()
+        elif self.path == "/wifi":
+            if not S["running"]:
+                threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
+        else:
+            self.send_error(404); return
+        self._send(200, b'{"ok":true}')
+
+
+def watch():
+    prev = None
+    while True:
+        fr = video.frame
+        if fr is not None and fr is not prev:
+            prev, video_t[0] = fr, time.time()
+        if time.time() - ssid_t[0] > 3:
+            ssid_t[0] = time.time(); S["ssid"] = wifi_now()
+            # internet is a separate thing from the WiFi: with the iPhone on the cable the PC is on the drone's
+            # WiFi AND online at the same time
+            S["internet"] = "TTL=" in sh("ping -n 1 -w 700 1.1.1.1", timeout=5)[1]
+        time.sleep(0.1)
+
+
+if __name__ == "__main__":
+    drone, video = ufo_fly.Drone(), ufo_fly.Video()
+    refresh_ours()                                        # our commit numbers are local: show them from the start
+    for target in (watch, telemetry, refresh_commits):
+        threading.Thread(target=target, daemon=True).start()
+    print(f"flight console: http://localhost:{PORT}")
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

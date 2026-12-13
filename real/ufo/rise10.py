@@ -26,6 +26,7 @@ from vision_hold import VisionHold
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEACH = os.path.join(HERE, "rise10.json")
+HOVER_DEFAULT_S = 5.0    # --hover without a number: hold this long (the 15:14 flight held 5 s)
 MIN_POINTS = 60          # reference must have at least this many matched points to start
 LOST_S = 0.4             # picture lost this long -> land
 SIDE_FENCE_PX = 80       # slid this far sideways -> land
@@ -161,38 +162,24 @@ class Anchor:
         return out
 
 
-def hover(drone, video, secs, trim_p, msvcrt, settle=3.0, matcher=None):
-    """Take off, lock the picture `settle` seconds after start (default 3), hold with PD+trim."""
-    from wall_hover import WallHoverControl, load_trim, run_loop, DEFAULT_MATCHER
-    mt = matcher or (DEFAULT_MATCHER if os.path.exists(DEFAULT_MATCHER) else None)
-    # When no matcher file is given, keep ORB via PluginRise only if a path was passed; else use Rise through
-    # wall_hover's PluginRise path requires a file — fall back to previous ORB Anchor if matcher is None.
-    if mt is None:
-        return _hover_orb(drone, video, secs, trim_p, msvcrt, settle=settle)
-    ctrl = WallHoverControl(pitch_bias=trim_p, trim=load_trim())
-    return run_loop(drone, video, secs, ctrl, mt, msvcrt, settle=settle, fly=True)
-
-
-def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=3.0):
-    """Legacy ORB hover with the same PD+trim controller (measurements from vision_hold / Rise)."""
+def hover_flight(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
+    """Take off with the drone's own program (it then holds its height by itself at throttle 128), lock the
+    picture in the air, and hold place against it for `secs`. Returns the reason it ended."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
-    from wall_hover import WallHoverControl, load_trim, save_trim, fence
     gains = dict(target_px=0, kp=0.25, kv=0.12, kp_y=0.5, kv_y=0.2, ks=160.0, kvs=8.0, limit=30, thr_up=30, thr_down=40)
-    r = Rise(**gains)
+    r = PluginRise(matcher, **gains) if matcher else Rise(**gains)
     a = Anchor(r)
-    ctrl = WallHoverControl(pitch_bias=trim_p, trim=load_trim())
-    note(f"hover: matcher = ORB (vision_hold.py) + WallHoverControl trim | lock_after={settle:.1f}s")
+    note(f"hover: matcher = {os.path.basename(matcher) if matcher else 'ORB (vision_hold.py)'}")
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-hover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
-    log.writerow("t phase ok x y s n rekeys roll pitch thr trim_r trim_p trim_t".split())
+    log.writerow("t phase ok x y s n rekeys roll pitch thr".split())
     vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
     drone.press(TAKEOFF, TAKEOFF_S)
     t0 = time.time()
-    t_lock = t0 + settle
+    t_lock = t0 + 1.5 + TAKEOFF_S + settle            # press() sends 1.5 s of neutral sticks first
     locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
-    end = t_lock + secs
-    ctrl.reset_motion()
+    prev, vel, end = None, np.zeros(3), t_lock + secs
     while time.time() < end and reason is None:
         if msvcrt.kbhit():
             if msvcrt.getch() == b" ":
@@ -203,15 +190,14 @@ def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=3.0):
             time.sleep(0.005); continue
         now = time.time(); dt = now - last_t; last, last_t = fr, now
         vw.write(cv2.resize(fr, (320, 240)))
-        roll = thr = 0; pitch = int(ctrl.pitch_bias); m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
-        info = dict(trim_r=ctrl.trim[0], trim_p=ctrl.trim[1], trim_t=ctrl.trim[2])
+        roll = thr = 0; pitch = trim_p; m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
         if not locked:
             if now >= t_lock:
                 n = a.lock(fr)
                 if n < getattr(r, "lock_min", MIN_POINTS):
                     reason = f"not enough detail in the air ({n} points)"
                 else:
-                    locked = True; ctrl.reset_motion(); note(f"hover: locked in the air on {n} points")
+                    locked = True; note(f"hover: locked in the air on {n} points")
         else:
             m = a.update(fr)
             if not m["ok"]:
@@ -220,18 +206,52 @@ def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=3.0):
                     reason = "picture lost for 1 s"
             else:
                 lost_since = None
-                (roll, pitch, thr), info = ctrl.step(m["x"], m["y"], m["s"], dt)
-                reason = fence(m, a.min_ok)
+                cur = np.array([m["x"], m["y"], m["s"]])
+                if prev is not None and dt > 0.02:
+                    vel = 0.6 * vel + 0.4 * (cur - prev) / dt
+                prev = cur
+                c = lambda v, lim: int(max(-lim, min(lim, v)))
+                roll = c(r.kp * m["x"] + r.kv * vel[0], r.limit)                      # picture right -> roll right
+                thr = c(-(r.kp_y * m["y"] + r.kv_y * vel[1]), 35)                     # picture down = climbed -> down
+                pitch = c(trim_p - (r.ks * (m["s"] - 1.0) + r.kvs * vel[2]), 90)      # grew = closer -> back
+                if abs(m["x"]) > 100: reason = f"slid sideways {m['x']:+.0f} px"
+                elif abs(m["y"]) > 100: reason = f"height changed {m['y']:+.0f} px"
+                elif m["n"] >= 2 * a.min_ok and m["s"] > 1.25: reason = f"got closer (x{m['s']:.2f})"
+                elif m["n"] >= 2 * a.min_ok and m["s"] < 0.75: reason = f"backed off (x{m['s']:.2f})"
         log.writerow([f"{now - t0:.2f}", "hold" if locked else "takeoff", int(m["ok"]), f"{m['x']:.1f}", f"{m['y']:.1f}",
-                      f"{m['s']:.3f}", m["n"], a.rekeys, roll, pitch, thr,
-                      f"{info.get('trim_r', 0):.2f}", f"{info.get('trim_p', 0):.2f}", f"{info.get('trim_t', 0):.2f}"])
+                      f"{m['s']:.3f}", m["n"], a.rekeys, roll, pitch, thr])
         with drone.lock:
             drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
-    vw.release()
     held = max(0.0, time.time() - t_lock)
     note(f"hover end: {reason or 'time is up'} | held {held:.1f} s of {secs:.0f} | new anchors {a.rekeys} | black box: {out}")
-    save_trim(ctrl.trim, source=out)
-    return reason or "time is up", out
+    # Land WITH the hold still running. 20261213-151450: the landing went back to neutral sticks, the lean-back
+    # trim was gone, and the drone drifted forward into the wall. So: LAND flag, keep correcting roll and pitch
+    # (never throttle) while the picture is still matched, fall back to the trim alone when it is lost.
+    from ufo_fly import LAND
+    drone.press(LAND, 1.0)
+    t_land, last = time.time(), None
+    while time.time() - t_land < 3.5:
+        if msvcrt.kbhit() and msvcrt.getch() == b" ":
+            drone.emergency(); note("SPACE: motors off"); time.sleep(1.6); vw.release(); return "stop", out
+        fr = video.frame
+        if fr is None or fr is last:
+            time.sleep(0.005); continue
+        last = fr
+        vw.write(cv2.resize(fr, (320, 240)))
+        roll, pitch = 0, trim_p
+        m = a.update(fr) if locked else dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
+        if m["ok"] and abs(m["x"]) < 120 and 0.7 < m["s"] < 1.3:
+            c = lambda v, lim: int(max(-lim, min(lim, v)))
+            roll = c(r.kp * m["x"], r.limit)
+            pitch = c(trim_p - r.ks * (m["s"] - 1.0), 90)
+        low = time.time() - t_land > 1.0                     # after the LAND flag: throttle down to settle
+        log.writerow([f"{time.time() - t0:.2f}", "land", int(m["ok"]), f"{m['x']:.1f}", f"{m['y']:.1f}", f"{m['s']:.3f}",
+                      m["n"], a.rekeys, roll, pitch, -128 if low else 0])
+        with drone.lock:
+            drone.sticks.update(roll=128 + roll, pitch=128 + pitch, yaw=128, thr=0 if low else 128)
+    drone.emergency(); time.sleep(1.6)
+    vw.release()
+    return "landed: " + (reason or "time is up"), out
 
 
 def selftest(path):
@@ -289,7 +309,8 @@ def main():
     fly, dry, teach = "--fly" in sys.argv, "--dry" in sys.argv, "--teach" in sys.argv
     if "--hover" in sys.argv:
         # REAL FLIGHT: own takeoff + own height hold, picture locked in the air, hold place for N seconds
-        secs = float(sys.argv[sys.argv.index("--hover") + 1])
+        i = sys.argv.index("--hover")
+        secs = float(sys.argv[i + 1]) if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("-") else HOVER_DEFAULT_S
         trim = int(float(sys.argv[sys.argv.index("--pitch-trim") + 1])) if "--pitch-trim" in sys.argv else 0
         drone, video = Drone(), Video()
         flown = False
@@ -301,14 +322,11 @@ def main():
             if input(f"REAL FLIGHT, hover {secs:.0f} s. Area clear, drone on the floor? Press Enter to FLY (n + Enter cancels): ").strip().lower() in ("n", "no"):
                 die("cancelled")
             flown = True
-            mt = sys.argv[sys.argv.index("--matcher") + 1] if "--matcher" in sys.argv else os.path.join(HERE, "wall_flow_v3.py")
+            mt = sys.argv[sys.argv.index("--matcher") + 1] if "--matcher" in sys.argv else None
             if mt and not os.path.isabs(mt):
                 mt = os.path.join(HERE, mt)
-            if mt and not os.path.exists(mt):
-                note(f"matcher missing ({mt}), falling back to ORB")
-                mt = None
-            if hover(drone, video, secs, trim, msvcrt, matcher=mt)[0] == "stop":
-                flown = False
+            hover_flight(drone, video, secs, trim, msvcrt, matcher=mt)
+            flown = False          # it landed and stopped the motors itself (or SPACE did)
         finally:
             if flown:
                 with drone.lock:
