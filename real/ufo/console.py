@@ -384,7 +384,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div class="note" id="note"></div>
 <div class="live">
- <div><img id="cam" src="/stream" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video></div>
+ <div><img id="cam" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video></div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
   <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
@@ -449,7 +449,9 @@ function drawMix(r,p,t,y){
   +'<div class="mixnote">המספרים במנועים הם הערכה: ערבוב X רגיל של הפקודות שהקוד שלח (סטייה מ-128). הבקר של הרחפן מערבב בעצמו ומוסיף ייצוב, ומהירות המנועים בפועל לא נמדדת.</div>';
 }
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
+let runsT=0;
 async function runs(){
+ if(Date.now()-runsT<3000) return; runsT=Date.now();
  const r=await (await fetch('/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
  RUNS=r; $('runs').innerHTML=r.slice().reverse().map((x,i)=>'<tr class="run" onclick="openRun('+(r.length-1-i)+')">'+
   '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
@@ -506,6 +508,7 @@ async function tick(){
  }catch(e){$('status').textContent='השרת לא עונה';}
  setTimeout(tick,300);
 }
+window.addEventListener('load',()=>setTimeout(()=>{$('cam').src='/stream';},50));
 tick();
 </script></body></html>"""
 
