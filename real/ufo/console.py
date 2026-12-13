@@ -340,8 +340,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div class="bar">
  <select id="prog"></select>
  <button id="fly" onclick="fly()">הרצה</button>
- <button id="stop" onclick="key('stop')">עצור מנועים (רווח)</button>
- <button id="land" onclick="key('land')">נחיתה</button>
+ <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
+ <button id="land" onclick="key('land')">עצור</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
  <span id="lamps" style="display:flex;gap:6px"></span>
@@ -462,9 +462,9 @@ class H(BaseHTTPRequestHandler):
                 keys.q.append(b" ")
                 if not S["running"]:
                     drone.emergency()                    # also works with no program running
-                log("נלחץ: עצור מנועים")
+                log("נלחץ: כבה מנועים")
             else:
-                keys.q.append(b"l"); log("נלחץ: נחיתה")
+                keys.q.append(b"l"); log("נלחץ: עצור (נחיתה וסיום הריצה)")
         elif self.path == "/fly":
             ready = drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2
             prog = str(d.get("program", ""))
