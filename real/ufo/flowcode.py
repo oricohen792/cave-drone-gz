@@ -14,7 +14,7 @@ import ast, json, os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 STICKS = {"roll", "pitch", "thr", "yaw"}
-FLAG = {"TAKEOFF": "דגל המראה", "LAND": "דגל נחיתה", "EMERG": "כיבוי מנועים", "CALIB": "כיול"}
+FLAG = {"TAKEOFF": "takeoff flag", "LAND": "land flag", "EMERG": "motors off", "CALIB": "calibrate"}
 
 # what each console option runs: file, flight function, how the console calls it, what comes after it
 OURS = {
@@ -22,7 +22,7 @@ OURS = {
     "refa": ("ref_hover.py", "fly", "fly(..., takeoff=\"arm\")", None),
     "orb": ("rise10.py", "hover_flight", "hover_flight(...)", None),
 }
-YARON = ("wall_hover.py", "run_loop", "run_loop(...) כמו ב-main() שלו", "main")
+YARON = ("wall_hover.py", "run_loop", "run_loop(...) as in its main()", "main")
 
 
 def src_of(program):
@@ -56,13 +56,13 @@ def remote_text(c):
     if n == "press" and c.args:
         flag = U(c.args[0]).split(".")[-1]
         secs = U(c.args[1]) if len(c.args) > 1 else ""
-        return f"שלט: {FLAG.get(flag, flag)} ({secs} ש')"
+        return f"remote: {FLAG.get(flag, flag)} ({secs} s)"
     if n == "emergency":
-        return "שלט: כיבוי מנועים"
+        return "remote: motors off"
     if n == "land_and_stop":
-        return "שלט: נחיתה (דגל נחיתה 1 ש', גז 0 עוד 2.5 ש', כיבוי מנועים)"
+        return "remote: land (land flag 1 s, throttle 0 for 2.5 s, motors off)"
     if n == "update" and owner.endswith("sticks"):
-        return "שלט: " + ", ".join(f"{k.arg} = {U(k.value)}" for k in c.keywords)
+        return "remote: " + ", ".join(f"{k.arg} = {U(k.value)}" for k in c.keywords)
     return None
 
 
@@ -110,45 +110,45 @@ class Flow:
         if not self.wants(s):
             return []
         if isinstance(s, ast.If):
-            node = dict(t="אם " + U(s.test) + ":", kids=self.block(s.body))
+            node = dict(t="if " + U(s.test) + ":", kids=self.block(s.body))
             out = [node]
             if s.orelse:
                 if len(s.orelse) == 1 and isinstance(s.orelse[0], ast.If) and self.wants(s.orelse[0]):
                     nxt = self.stmt(s.orelse[0])
                     if nxt:
-                        nxt[0]["t"] = "אחרת " + nxt[0]["t"]
+                        nxt[0]["t"] = "el" + nxt[0]["t"]
                     out += nxt
                 else:
                     els = self.block(s.orelse)
                     if els:
-                        out.append(dict(t="אחרת:", kids=els))
+                        out.append(dict(t="else:", kids=els))
             return out
         if isinstance(s, ast.While):
-            return [dict(t="חוזר על זה כל עוד " + U(s.test) + ":", kids=self.block(s.body), loop=True)]
+            return [dict(t="while " + U(s.test) + ":", kids=self.block(s.body), loop=True)]
         if isinstance(s, ast.For):
-            return [dict(t="לכל " + U(s.target) + " ב-" + U(s.iter) + ":", kids=self.block(s.body), loop=True)]
+            return [dict(t="for " + U(s.target) + " in " + U(s.iter) + ":", kids=self.block(s.body), loop=True)]
         if isinstance(s, (ast.With, ast.Try)):
             body = s.body + (sum((h.body for h in s.handlers), []) if isinstance(s, ast.Try) else []) + \
                 (s.finalbody if isinstance(s, ast.Try) else [])
             return self.block(body)
         if isinstance(s, ast.Break):
-            return [dict(t="יוצא מהלולאה", kids=[])]
+            return [dict(t="break (leave the loop)", kids=[])]
         if isinstance(s, ast.Return):
-            return [dict(t="מחזיר " + U(s.value) if s.value is not None else "חוזר", kids=[])]
+            return [dict(t="return " + U(s.value) if s.value is not None else "return", kids=[])]
         out = []
         for c in [n for n in ast.walk(s) if isinstance(n, ast.Call)]:
             r = remote_text(c)
             if r:
                 out.append(dict(t=r, kids=[], remote=True))
             elif call_name(c) == "lock":
-                out.append(dict(t="נועל ייחוס: " + U(c), kids=[]))
+                out.append(dict(t="lock reference: " + U(c), kids=[]))
             elif call_name(c) == "arm_motors":
                 out.append(dict(t="ARM: " + U(c), kids=[], remote=True))
             else:
                 h = self.helper(c)
                 if h is not None:
                     self.helpers.append(h)
-        if isinstance(s, (ast.Assign, ast.AugAssign)) and not any(o.get("remote") or o["t"].startswith("נועל ייחוס") for o in out):
+        if isinstance(s, (ast.Assign, ast.AugAssign)) and not any(o.get("remote") or o["t"].startswith("lock reference") for o in out):
             out.insert(0, dict(t=U(s), kids=[]))
         return out
 
@@ -183,7 +183,7 @@ def params(tree, src):
                 out.append(f"{c.name}.{arg.arg} = {U(d)}")
     for c in [n for n in ast.walk(tree) if isinstance(n, ast.Call) and call_name(n) == "arg" and len(n.args) >= 2]:
         if isinstance(c.args[0], ast.Constant) and str(c.args[0].value).startswith("--"):
-            out.append(f"{c.args[0].value} (ברירת מחדל) = {U(c.args[1])}")
+            out.append(f"{c.args[0].value} (default) = {U(c.args[1])}")
     return out
 
 
@@ -195,21 +195,21 @@ def helper_box(fl, f):
         for s in ast.walk(f):
             if isinstance(s, ast.Assign) and {x.id for x in ast.walk(s.targets[0]) if isinstance(x, ast.Name)} & STICKS:
                 lines.append(dict(t=U(s), kids=[]))
-    return dict(kind="helper", title=f.name, time="פונקציה", tree=lines)
+    return dict(kind="helper", title=f.name, time="function", tree=lines)
 
 
 SLOTS = [
-    ("קלט", "מה הקוד מקבל: תמונה, זמן, מקשים (הרחפן לא שולח נתונים אחרים)"),
-    ("מדידה", "מהתמונה למספרים: הצידה, גובה, גודל/מרחק, איכות"),
-    ("ייחוס", "מתי נועל תמונת ייחוס ומתי מחליף אותה"),
-    ("שלבים", "המצבים בטיסה ומה מעביר ביניהם"),
-    ("המראה", "איך יוצא מהרצפה"),
-    ("בקר לכל מקל", "כל מקל: לפי מה הוא זז, הגברים, הגבולות, הטיה וכיול"),
-    ("התנהגויות מיוחדות", "חוקים שנוספים מעל הבקר"),
-    ("בטיחות וסיום", "מתי עוצר: גדרות, זמן, מקש"),
-    ("נחיתה", "איך יורד"),
-    ("פלט לשלט", "מה נשלח לרחפן"),
-    ("רישום ולמידה", "מה נשמר לפעם הבאה"),
+    ("Input", "what the code gets: camera frame, time, keys (the drone sends nothing else)"),
+    ("Measurement", "frame to numbers: sideways, height, size/distance, quality"),
+    ("Reference", "when the reference picture is locked and when it is replaced"),
+    ("Stages", "the flight states and what moves between them"),
+    ("Takeoff", "how it leaves the floor"),
+    ("Controller per stick", "each stick: what drives it, gains, limits, bias, trim"),
+    ("Special behaviors", "rules on top of the controller"),
+    ("Safety and ending", "when it stops: fences, time, keys"),
+    ("Landing", "how it comes down"),
+    ("Output to the remote", "what is sent to the drone"),
+    ("Recording and learning", "what is saved for next time"),
 ]
 MEASURE_CALLS = ("update", "measure", "match", "track", "locate", "detect", "estimate")
 RECORD_CALLS = ("writerow", "write", "imwrite", "VideoWriter", "save_trim", "load_trim", "save_reference_frame",
@@ -232,7 +232,7 @@ class Slots:
         self.main_loop = None
 
     def add(self, slot, conds, text):
-        line = (" › ".join(f"אם {c}" for c in conds) + " → " if conds else "") + text
+        line = (" › ".join(f"if {c}" for c in conds) + " → " if conds else "") + text
         if line not in self.out[slot]:
             self.out[slot].append(line)
 
@@ -245,35 +245,35 @@ class Slots:
             t = U(st.test)
             self.walk(st.body, conds + [t], where)
             if st.orelse:
-                neg = t[4:] if t.startswith("not ") and " and " not in t and " or " not in t else f"לא ({t})"
+                neg = t[4:] if t.startswith("not ") and " and " not in t and " or " not in t else f"not ({t})"
                 self.walk(st.orelse, conds + [neg], where)
             self.facts_in(st.test, conds, where)
             return
         if isinstance(st, ast.While):
             if self.main_loop is None and where == "flight":
                 self.main_loop = U(st.test)
-                self.add(3, [], "בכל תמונה, כל עוד " + self.main_loop)
-                self.add(7, [], "הלולאה נגמרת כש-" + self.main_loop + " לא מתקיים")
+                self.add(3, [], "every frame, while " + self.main_loop)
+                self.add(7, [], "the loop ends when (" + self.main_loop + ") is false")
                 self.walk(st.body, conds, where)
             else:
-                self.walk(st.body, conds + ["חוזר כל עוד " + U(st.test)], where)
+                self.walk(st.body, conds + ["while " + U(st.test)], where)
             return
         if isinstance(st, ast.For):
-            self.walk(st.body, conds + [f"לכל {U(st.target)} ב-{U(st.iter)}"], where)
+            self.walk(st.body, conds + [f"for {U(st.target)} in {U(st.iter)}"], where)
             return
         if isinstance(st, ast.With):
             self.walk(st.body, conds, where); return
         if isinstance(st, ast.Try):
             self.walk(st.body, conds, where)
             for h in st.handlers:
-                self.walk(h.body, conds + ["שגיאה"], where)
+                self.walk(h.body, conds + ["error"], where)
             self.walk(st.finalbody, conds, where); return
         if isinstance(st, ast.Break):
-            self.add(7, conds, "יוצא מהלולאה"); return
+            self.add(7, conds, "break (leave the loop)"); return
         if isinstance(st, ast.Return):
             if where != "flight" and st.value is not None and (isinstance(st.value, ast.JoinedStr) or (
                     isinstance(st.value, ast.Constant) and isinstance(st.value.value, str))):
-                self.add(7, conds, f"{where}() מחזיר סיבת סיום: {U(st.value)}")
+                self.add(7, conds, f"{where}() returns end reason: {U(st.value)}")
             return
         if isinstance(st, (ast.Assign, ast.AugAssign)):
             self.assign(st, conds, where)
@@ -305,7 +305,7 @@ class Slots:
             elif any(w in ctx.lower() for w in TAKEOFF_WORDS) and "alt_locked" not in " ".join(conds[-1:]):
                 self.add(4, conds, line)
             elif not conds:
-                self.add(5, conds, line + "   (ברירת מחדל בכל תמונה)")
+                self.add(5, conds, line + "   (default every frame)")
             else:
                 self.add(6, conds, line)
             return
@@ -331,11 +331,11 @@ class Slots:
                     self.add(9, conds, r)
                 continue
             if n == "lock":
-                self.add(2, conds, "נועל ייחוס: " + U(c))
+                self.add(2, conds, "lock reference: " + U(c))
             elif n == "arm_motors":
                 self.add(4, conds, "ARM: " + U(c))
             elif n in ("kbhit", "getch"):
-                self.inputs.append(f"מקש: {owner}.{n}()")
+                self.inputs.append(f"key: {owner}.{n}()")
             elif n in RECORD_CALLS or n.startswith("save_") or n.startswith("load_"):
                 self.add(10, [], U(c))
             elif n in self.funcs and n not in self.expanded and n not in ("note", "log", "die", "wait_frame") \
@@ -344,9 +344,9 @@ class Slots:
                 self.walk(self.funcs[n].body, conds, n)
         for a in [x for x in ast.walk(node) if isinstance(x, ast.Attribute)]:
             if a.attr == "frame":
-                self.inputs.append(f"תמונה: {U(a)}")
+                self.inputs.append(f"frame: {U(a)}")
         if any(isinstance(x, ast.Call) and U(x.func) == "time.time" for x in ast.walk(node)):
-            self.inputs.append("זמן: time.time()")
+            self.inputs.append("time: time.time()")
 
 
 def param_slot(name):
@@ -373,21 +373,21 @@ def build(program):
     sl = Slots(tree)
     sl.walk(sl.funcs[func].body, [], "flight")
     out = sl.out
-    out[0] = sorted(set(sl.inputs)) + (["(האתר) לפני: מצלם שנייה, הרחפן כבוי, ואז קורא ל-" + how])
+    out[0] = sorted(set(sl.inputs)) + (["(console) before: films 1 s with motors off, then calls " + how])
     if after == "main":
-        out[8].append("(האתר, כמו main() שלו) drone.land_and_stop(): דגל נחיתה 1 ש', גז 0 עוד 2.5 ש', כיבוי מנועים")
+        out[8].append("(console, as its main()) drone.land_and_stop(): land flag 1 s, throttle 0 for 2.5 s, motors off")
     # which sticks are used at all: a stick sent as a constant is "not used"
     for c in [n for n in ast.walk(sl.funcs[func]) if isinstance(n, ast.Call) and remote_text(n) and call_name(n) == "update"]:
         for k in c.keywords:
             if isinstance(k.value, ast.Constant):
-                out[5].insert(0, f"{k.arg}: לא בשימוש (נשלח {k.value.value} קבוע)")
+                out[5].insert(0, f"{k.arg}: not used (always sent {k.value.value})")
     for p in params(tree, src):
-        out[param_slot(p.split(" ")[0])].append("פרמטר: " + p)
+        out[param_slot(p.split(" ")[0])].append("param: " + p)
     blocks = []
     for i, (title, what) in enumerate(SLOTS):
-        lines = out[i] or ["לא קיים בקוד"]
+        lines = out[i] or ["not in this code"]
         blocks.append(dict(kind="slot" if out[i] else "empty", title=f"{i + 1}. {title}", time=what,
-                           tree=[dict(t=l, kids=[], remote=l.startswith("שלט") or "→ שלט" in l) for l in lines]))
+                           tree=[dict(t=l, kids=[], remote=l.startswith("remote") or "→ remote" in l) for l in lines]))
     return dict(program=program, file=fname, func=func, blocks=blocks, source="code-11")
 
 

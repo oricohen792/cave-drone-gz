@@ -402,8 +402,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .fcol h3{font-size:13px;margin:0 0 6px;color:#cfd6e4;font-weight:600}
  .fb{border-radius:10px;padding:8px 10px;border:1px solid #3a4150;background:#1a1f27}
  .fb.code{border-color:#5b4fc4;background:#211f38}.fb.end{border-color:#b55a3a;background:#2e1f1a}
- .fb .ft{font-weight:700;font-size:14px}.fb .tm{font-size:12px;color:#aab;margin-right:6px;direction:ltr;display:inline-block}
- .fb ul{margin:4px 0 0;padding-right:18px;font-size:13px;direction:rtl}.fb li{text-align:right;font-size:13px;margin:1px 0}
+ .fb .ft{font-weight:700;font-size:14px}.fb .tm{font-size:12px;color:#aab;margin-left:8px;direction:ltr;display:inline-block}
+ .fb ul{margin:4px 0 0;padding-left:18px;padding-right:0;font-size:13px;direction:ltr}.fb li{text-align:left;font-size:13px;margin:1px 0}
  .fb li b{font-weight:600;color:#cfd6e4}.fb .sg{unicode-bidi:isolate;display:inline}.fb .cd{direction:ltr;unicode-bidi:isolate;display:inline;font-family:Consolas,monospace;font-size:12px}
  .fb.slot{border-color:#5b4fc4;background:#211f38}.fb.empty{opacity:.55}
  .fb .tm{font-size:12px}.fb li.chg{background:#5a4a12;border-radius:4px}
@@ -428,12 +428,12 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
-<div class="card" style="margin-top:10px"><h2>תרשים זרימה של האפשרות שנבחרה</h2>
+<div class="card" style="margin-top:10px"><h2 dir="ltr" style="text-align:left">Flowchart of the selected option</h2>
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-  <span style="font-size:13px;color:#aab">השווה ל:</span><select id="cmp" style="flex:1;min-width:220px"></select>
+  <span style="font-size:13px;color:#aab">Compare to:</span><select id="cmp" style="flex:1;min-width:220px"></select>
   </div>
- <div class="mixnote" id="flowhead"></div>
- <div id="flow" class="flow"></div>
+ <div class="mixnote" id="flowhead" dir="ltr" style="text-align:left"></div>
+ <div id="flow" class="flow" dir="ltr"></div>
 </div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
  <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
@@ -534,17 +534,15 @@ async function flowLoad(){
 const GH='https://github.com/oricohen792/cave-drone-gz/commit/';
 const shaOf=d=>String(d.commit||'').replace('+','');
 const flat=(t,o=[])=>{ (t||[]).forEach(n=>{ o.push(n.t); flat(n.kids,o); }); return o; };
-const KW=/^(אחרת אם |אם |אחרת:|חוזר על זה כל עוד |לכל |מחזיר |נועל ייחוס: |שלט: |ARM: |יוצא מהלולאה|חוזר$)(.*)$/;
-const HEB=/^[\u0590-\u05FF]/;
-const part=x=>HEB.test(x)?'<span>'+esc(x)+'</span>':'<span class="cd">'+esc(x)+'</span>';
+const KW=/^(elif |if |else:|while |for |return |lock reference: |remote: |ARM: |param: |frame: |time: |key: )(.*)$/;
+const part=x=>'<span class="cd">'+esc(x)+'</span>';
 function segHtml(t){
- let m=/^אם לא \\((.*)\\)$/.exec(t); if(m) return '<b>אם לא</b> <span class="cd">'+esc(m[1])+'</span>';
- m=KW.exec(t); if(!m) return part(t);
+ const m=KW.exec(t); if(!m) return part(t);
  return '<b>'+esc(m[1].trim())+'</b> '+(m[2]?part(m[2]):'');
 }
 function lineHtml(t){                                   // each condition and the action isolated: Hebrew RTL, code LTR
  const [conds,act]=t.includes(' → ')?[t.slice(0,t.lastIndexOf(' → ')),t.slice(t.lastIndexOf(' → ')+3)]:['',t];
- const cs=conds?conds.split(' › ').map(c=>'<span class="sg">'+segHtml(c)+'</span>').join(' <b>›</b> ')+' <b>←</b> ':'';
+ const cs=conds?conds.split(' › ').map(c=>'<span class="sg">'+segHtml(c)+'</span>').join(' <b>›</b> ')+' <b>→</b> ':'';
  return cs+'<span class="sg">'+segHtml(act)+'</span>';
 }
 function treeHtml(t,olines){
@@ -552,25 +550,25 @@ function treeHtml(t,olines){
 }
 function blockHtml(b,other,sha){
  const same=other&&other.find(x=>x.title===b.title), olines=other?(same?flat(same.tree):[]):null;
- return '<div class="fb '+b.kind+'"><span class="ft">'+esc(b.title)+'</span><span class="tm">'+esc(b.time)+'</span><span class="tm" style="float:left">'+esc(sha)+'</span>'+treeHtml(b.tree,olines)+'</div>';
+ return '<div class="fb '+b.kind+'"><span class="ft">'+esc(b.title)+'</span><span class="tm">'+esc(b.time)+'</span><span class="tm" style="float:right">'+esc(sha)+'</span>'+treeHtml(b.tree,olines)+'</div>';
 }
 function colHtml(r,other,name){
  if(!r) return '';
- if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'לא הצלחתי לקרוא את הקוד: '+esc(r.error):'טוען...')+'</div></div>';
+ if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'Could not read the code: '+esc(r.error):'Loading...')+'</div></div>';
  const d=r.doc;
  const sha=shaOf(d), dirty=String(d.commit||'').includes('+');
- const head='<div style="font-size:15px;font-weight:700;margin-bottom:2px">קומיט <a href="'+GH+sha+'" target="_blank" style="direction:ltr;display:inline-block">'+esc(sha)+(dirty?' (+ שינויים שלא נשמרו)':'')+'</a></div>';
+ const head='<div style="font-size:15px;font-weight:700;margin-bottom:2px">commit <a href="'+GH+sha+'" target="_blank" style="direction:ltr;display:inline-block">'+esc(sha)+(dirty?' (+ uncommitted changes)':'')+'</a></div>';
  return '<div class="fcol"><h3>'+head+esc(d.label)+'</h3>'+d.blocks.map(b=>blockHtml(b,other&&other.blocks,sha)).join('<div class="farr">▼</div>')+'</div>';
 }
 function drawFlow(ra,rb){
  const two=!!$('cmp').value; $('flow').className='flow'+(two?' two':'');
  const d=(ra&&ra.doc)||(rb&&rb.doc);
- $('flowhead').textContent=d?('נקרא מקוד המקור בלבד (שום דבר לא רץ), מסודר ב-11 הקוביות הקבועות של כל קוד טיסה. כל שורה: התנאים בדרך → שורת הקוד. בירוק = פקודה לשלט. '+(two?'בצהוב = שורות שאין בגרסה השנייה.':'')):'';
+ $('flowhead').textContent=d?('Read from the source code only (nothing is run), in the 11 fixed building blocks of a flight code. Each line: the conditions on the way → the code line. Green = a command to the remote. '+(two?'Yellow = lines the other version does not have.':'')):'';
  $('flow').innerHTML=colHtml(ra,two&&rb&&rb.doc,(ra&&ra.doc&&ra.doc.label)||$('prog').selectedOptions[0]?.textContent||'')+(two?colHtml(rb,ra&&ra.doc,$('cmp').selectedOptions[0]?.textContent||''):'');
 }
 function flowOptions(opts){
  const keep=$('cmp').value;
- $('cmp').innerHTML='<option value="">בלי השוואה</option>'+opts.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
+ $('cmp').innerHTML='<option value="">No comparison</option>'+opts.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
  $('cmp').value=keep; $('cmp').onchange=flowLoad;
 }
 async function tick(){
@@ -732,7 +730,7 @@ class H(BaseHTTPRequestHandler):
             from urllib.parse import unquote
             prog = unquote(self.path.split("=", 1)[1])
             doc = flow_doc(prog)
-            self._send(200, json.dumps(dict(doc=doc, building=False, queued=False, error=None if doc else (flow_err.get(prog) or "אין תרשים"),
+            self._send(200, json.dumps(dict(doc=doc, building=False, queued=False, error=None if doc else (flow_err.get(prog) or "no flowchart"),
                                             flying=False), ensure_ascii=False).encode("utf-8"))
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
