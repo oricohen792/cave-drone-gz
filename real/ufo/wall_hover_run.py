@@ -30,4 +30,12 @@ def land_and_stop(self):
 
 
 ufo_fly.Drone.land_and_stop = land_and_stop
+
+# wall_hover (4a0bd6d) pushes the reference frame to git at the end of run_loop, which is BEFORE the landing:
+# the drone would stay in the air on its last stick values for as long as git add/commit/push take (no timeout,
+# and no internet on the drone WiFi). The reference is still saved to results/<day>/; ufo_session pushes that
+# folder after the landing, once the PC is back on the home WiFi.
+if hasattr(wall_hover, "push_reference_to_git"):
+    wall_hover.push_reference_to_git = lambda out_dir: wall_hover.note("reference push deferred until after landing")
+
 wall_hover.main()

@@ -145,6 +145,72 @@ def save_trim(trim, path=TRIM_PATH, source="wall_hover"):
     note(f"saved trim {payload['trim']} -> {path}")
 
 
+def save_reference_frame(frame, out_dir):
+    """Write the lock frame under the flight folder and under results/<day>/."""
+    import shutil
+
+    local = os.path.join(out_dir, "reference.jpg")
+    cv2.imwrite(local, frame)
+    name = os.path.basename(out_dir)
+    day = name[:8] if len(name) >= 8 else time.strftime("%Y%m%d")
+    dst_dir = os.path.join(HERE, "results", day)
+    os.makedirs(dst_dir, exist_ok=True)
+    shared = os.path.join(dst_dir, name + "-reference.jpg")
+    shutil.copy2(local, shared)
+    note(f"reference saved: {local} and {shared}")
+    return local, shared
+
+
+def push_reference_to_git(out_dir):
+    """Commit and push results/<day>/*-reference.jpg (and any sibling share files) for this run."""
+    import subprocess
+
+    name = os.path.basename(out_dir)
+    day = name[:8] if len(name) >= 8 else time.strftime("%Y%m%d")
+    rel = os.path.join("real", "ufo", "results", day)
+    repo = os.path.dirname(os.path.dirname(HERE))  # cave-drone-gz root
+    ref_rel = os.path.join(rel, name + "-reference.jpg")
+    abs_ref = os.path.join(repo, ref_rel)
+    if not os.path.exists(abs_ref):
+        note(f"skip git push: no shared reference at {abs_ref}")
+        return False
+    try:
+        for cmd in (
+            ["git", "add", "--", ref_rel],
+            [
+                "git",
+                "commit",
+                "-q",
+                "-m",
+                "Wall hover reference " + name,
+            ],
+            ["git", "push", "-q"],
+        ):
+            r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True)
+            if r.returncode != 0 and cmd[1] == "commit":
+                # Nothing new to commit is fine (e.g. re-run).
+                if "nothing to commit" in (r.stdout or "") + (r.stderr or ""):
+                    note("git: nothing new to commit for reference")
+                    return False
+                note("git commit failed: " + ((r.stderr or r.stdout or "").strip() or str(r.returncode)))
+                return False
+            if r.returncode != 0 and cmd[1] == "push":
+                note(
+                    "git push failed (often no internet on drone WiFi). "
+                    "Reference is local; ufo_session will push after returning home. "
+                    + ((r.stderr or r.stdout or "").strip())
+                )
+                return False
+            if r.returncode != 0 and cmd[1] == "add":
+                note("git add failed: " + ((r.stderr or r.stdout or "").strip()))
+                return False
+        note(f"pushed reference to git: {ref_rel}")
+        return True
+    except OSError as e:
+        note(f"git push error: {e}")
+        return False
+
+
 def note(msg):
     print(msg)
     with open(os.path.join(HERE, "wall_hover_last.txt"), "a", encoding="utf-8") as f:
@@ -229,7 +295,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=2.0, fly=Tru
                     drone.emergency()
                 note("SPACE: motors off")
                 time.sleep(1.6)
-                return "stop", out
+                reason = "stop"
+                break
             reason = "key: land"
             break
 
@@ -255,6 +322,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=2.0, fly=Tru
                 else:
                     locked = True
                     ctrl.reset_motion()
+                    save_reference_frame(fr, out)
                     note(f"wall_hover: locked on {n} points")
         else:
             m = anchor.update(fr)
@@ -300,12 +368,15 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=2.0, fly=Tru
 
     vw.release()
     held = max(0.0, time.time() - t_lock) if locked else 0.0
+    end_reason = reason or "time is up"
     note(
-        f"wall_hover end: {reason or 'time is up'} | held {held:.1f}s/{secs:.0f}s | "
+        f"wall_hover end: {end_reason} | held {held:.1f}s/{secs:.0f}s | "
         f"anchors {anchor.rekeys} | black box: {out}"
     )
     save_trim(ctrl.trim, source=out)
-    return reason or "time is up", out
+    if locked and os.path.exists(os.path.join(out, "reference.jpg")):
+        push_reference_to_git(out)
+    return end_reason, out
 
 
 def selftest():
