@@ -161,7 +161,7 @@ class Anchor:
         return out
 
 
-def hover(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
+def hover_flight(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
     """Take off with the drone's own program (it then holds its height by itself at throttle 128), lock the
     picture in the air, and hold place against it for `secs`. Returns the reason it ended."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
@@ -297,7 +297,7 @@ def main():
             mt = sys.argv[sys.argv.index("--matcher") + 1] if "--matcher" in sys.argv else None
             if mt and not os.path.isabs(mt):
                 mt = os.path.join(HERE, mt)
-            if hover(drone, video, secs, trim, msvcrt, matcher=mt)[0] == "stop":
+            if hover_flight(drone, video, secs, trim, msvcrt, matcher=mt)[0] == "stop":
                 flown = False
         finally:
             if flown:
