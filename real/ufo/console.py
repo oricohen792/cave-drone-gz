@@ -120,13 +120,30 @@ def refresh_commits(fetch=True):
         S["fetch_note"] = "" if code == 0 else "לא הצלחתי למשוך מ-GitHub (אין אינטרנט?). מוצגים הקומיטים שכבר במחשב."
     code, out = sh(["git", "log", BRANCH, "-15", "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
     S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
+    refresh_ours()
+
+
+OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "orb": "rise10.py"}
+our_sha = {}
+
+
+def refresh_ours():
+    """The commit each of our own run options is at: the last commit on this checkout that touched its file
+    (with a + when the file on disk has changes that are not committed yet)."""
+    for prog, fname in OUR_FILES.items():
+        code, out = sh(["git", "log", "-1", "--format=%h", "--", "real/ufo/" + fname], cwd=REPO)
+        dirty = sh(["git", "status", "--porcelain", "--", "real/ufo/" + fname], cwd=REPO)[1].strip() != ""
+        our_sha[prog] = (out.strip() or "?") + ("+" if dirty else "")
+
+
+def options():
+    """One row per commit, commit number first."""
+    ours = [[k, f"{our_sha.get(k, '?')} | {v}"] for k, v in OURS.items()]
+    return ours + [[c["sha"], f"{c['sha']} | ירון | {c['time']} | {c['subject']}"] for c in S["commits"]]
 
 
 def label_of(program):
-    if program in OURS:
-        return OURS[program]
-    c = next((c for c in S["commits"] if c["sha"] == program), None)
-    return f"ירון {program}: {c['subject']}" if c else program
+    return next((text for key, text in options() if key == program), program)
 
 
 def load_runs():
@@ -232,7 +249,9 @@ def pack(entry, out_dir):
 
 
 def run_flight(program, secs, trim):
-    entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, label=label_of(program), secs=secs, trim=trim,
+    refresh_ours()
+    entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, commit=our_sha.get(program, program),
+                 label=label_of(program), secs=secs, trim=trim,
                  result="", held="")
     S.update(running=True, tele={}, note="", current=dict(entry, started=time.time(), dir=None))
     keys.q.clear()
@@ -319,7 +338,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <div id="log"></div></div>
 </div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
- <table><thead><tr><th>מתי</th><th>מה הורץ</th><th>שניות</th><th>נטייה</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
+ <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות</th><th>נטייה</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
  <video id="player" controls style="display:none"></video><div class="note" id="playing"></div></div>
 </div>
 <script>
@@ -334,11 +353,11 @@ const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</s
 async function runs(){
  const r=await (await fetch('/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
  $('runs').innerHTML=r.slice().reverse().map(x=>'<tr class="run">'+
-  '<td class="num">'+esc(x.when)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
+  '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
   '<td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td>'+
   (x.video?'<a href="#" onclick="play(\\''+x.video+'\\',\\''+esc(x.when)+' '+esc(x.label).replace(/'/g,'')+'\\');return false">וידאו</a> ':'')+
   (x.csv?'<a href="/media/'+x.csv+'" target="_blank">CSV</a> ':'')+(x.reference?'<a href="/media/'+x.reference+'" target="_blank">ייחוס</a>':'')+'</td></tr>').join('')
-  || '<tr><td colspan="7">עוד אין טיסות ביומן</td></tr>';
+  || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
 }
 async function tick(){
  try{
@@ -354,7 +373,7 @@ async function tick(){
   $('w_drone').textContent=onD?'רשת הרחפן ✓':'רשת הרחפן'; $('w_home').textContent=onH?'רשת הבית ✓':'רשת הבית';
   $('w_drone').disabled=$('w_home').disabled=s.running;
   $('net').textContent=onD?(ok?'מחובר לרחפן, אפשר להמריא':'מחובר לרשת של הרחפן, מחכה לתשובה ולווידאו...'):(onH?'ברשת הבית: לחץ "רשת הרחפן" כדי להמריא':'מחליף רשת...');
-  $('cur').innerHTML=c?kv({'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
+  $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
   const t=s.tele||{};
   $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
      'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
@@ -381,7 +400,7 @@ class H(BaseHTTPRequestHandler):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/state":
             cur = S["current"]
-            st = dict(S, options=[[k, v] for k, v in OURS.items()] + [[c["sha"], f"ירון {c['sha']} ({c['time']}): {c['subject']}"] for c in S["commits"]],
+            st = dict(S, options=options(),
                       elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
                       drone_ssid=SSID, home_ssid=HOME_SSID,
                       drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
