@@ -308,10 +308,13 @@ def fence(m, min_ok):
 
 # t=0 reference; ignore altitude (image-y) until this many seconds after liftoff, then re-lock and enable y.
 ALT_RELOCK_S = 1.0
-# Armed (console): no TAKEOFF flag — ramp thr hard until the wall picture shows climb, then hover_thr.
-# Past flights needed near-max stick after ARM (128+55 did not lift); start high and step fast.
-CLIMB_START, CLIMB_STEP, CLIMB_GIVE_UP = 100, 15, 8.0
-LIFT_PX = 12  # picture-down vs t0 ref this far => left the floor
+# Armed (console): no TAKEOFF flag — keep raising thr until the wall picture shows climb, then hover_thr.
+# Many small steps (not 2–3 big ones): +3 every 0.15 s from +40 up to +127, then hold max until lift/give-up.
+CLIMB_START = 40
+CLIMB_STEP = 3
+CLIMB_STEP_S = 0.15
+CLIMB_GIVE_UP = 15.0  # stay at max stick this long if still not up
+LIFT_PX = 20  # picture-down vs t0 ref this far => left the floor (avoid false lift)
 HOVER_BELOW = 10  # hover_thr = liftoff_ramp - HOVER_BELOW
 
 
@@ -477,8 +480,14 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 ignore_y = False
 
         if armed and not lifted:
-            # Direct throttle until the wall picture shows climb (console blocks TAKEOFF).
-            ramp = min(127, CLIMB_START + int(t_rel / 0.5) * CLIMB_STEP)
+            # Keep increasing thr until lift (or max); do not stop after two bumps.
+            new_ramp = min(
+                127,
+                CLIMB_START + int(t_rel / CLIMB_STEP_S) * CLIMB_STEP,
+            )
+            if new_ramp != ramp:
+                note(f"wall_hover: thr ramp {ramp:+d} -> {new_ramp:+d} at t={t_rel:.2f}s")
+            ramp = new_ramp
             thr = ramp
             if t_rel >= CLIMB_GIVE_UP:
                 reason = f"no liftoff in {CLIMB_GIVE_UP:.0f}s (throttle reached {ramp:+d})"
