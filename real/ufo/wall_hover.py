@@ -1,5 +1,8 @@
-"""Wall hover (phase 3): lock a front-camera wall reference, measure with wall_flow_v3, hold with
+"""Wall hover (phase 3): lock a front-camera wall reference when climb has stopped, then hold with
 clamped PD + slow trim so gradual stick offsets still beat natural drift.
+
+Lock when frame-to-frame image-y velocity stays near zero (|vy_ema| <= 12 px/s for 4 samples).
+If not locked by 6 s, command mild throttle-down until calm, then lock. Every frame is saved and pushed.
 
 Signs (front camera, same as vision_hold / rise10):
   picture right (x > 0)  -> drone drifted left  -> roll right  (+)
