@@ -110,5 +110,19 @@
   "airtime": 25.2,
   "video": "20261213/20261213-170026-wallhover.mp4",
   "csv": "20261213/20261213-170026-wallhover.csv"
+ },
+ {
+  "id": "20261213-170355-refhover",
+  "when": "2026-12-13 17:03:50",
+  "program": "refy",
+  "commit": "4434124",
+  "label": "4434124 | שלנו: תמונת ייחוס קבועה + תיקון סיבוב | הייחוס שירון בחר (15:49, מקרמה ושולחן)",
+  "secs": 20.0,
+  "trim": -30,
+  "result": "no liftoff in 6 s (throttle reached +127)",
+  "held": "0.0 s of 20",
+  "airtime": 11.3,
+  "video": "20261213/20261213-170355-refhover.mp4",
+  "csv": "20261213/20261213-170355-refhover.csv"
  }
 ]
