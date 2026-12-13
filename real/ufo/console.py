@@ -547,17 +547,21 @@ async function flowLoad(){
  flowA=ra&&ra.doc; flowB=rb&&rb.doc; drawFlow(ra,rb);
  if((ra&&!ra.doc&&!ra.error)||(b&&rb&&!rb.doc&&!rb.error)) flowWait=setTimeout(flowLoad,3000);
 }
-function blockHtml(b,other){
+const GH='https://github.com/oricohen792/cave-drone-gz/commit/';
+const shaOf=d=>String(d.commit||'').replace('+','');
+function blockHtml(b,other,sha){
  const same=other&&other.find(x=>x.title===b.title), olines=same?same.lines:null;
  const li=b.lines.map(l=>'<li'+(other&&(!olines||!olines.includes(l))?' class="chg"':'')+'>'+esc(l)+'</li>').join('');
  const nt=(b.notes||[]).length?'<div class="nt">'+esc(b.notes.join('\\n'))+'</div>':'';
- return '<div class="fb '+b.kind+'"><span class="ft">'+esc(PH[b.title]||b.title)+'</span><span class="tm">'+esc(b.time)+'</span><ul>'+li+'</ul>'+nt+'</div>';
+ return '<div class="fb '+b.kind+'"><span class="ft">'+esc(PH[b.title]||b.title)+'</span><span class="tm">'+esc(b.time)+'</span><span class="tm" style="float:left">'+esc(sha)+'</span><ul>'+li+'</ul>'+nt+'</div>';
 }
 function colHtml(r,other,name){
  if(!r) return '';
  if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'לא הצלחתי לבנות: '+esc(r.error):(r.flying?'ייבנה אחרי הטיסה':'בונה תרשים (הרצה על הקלטה, בלי רחפן)... כ-20 שניות'))+'</div></div>';
  const d=r.doc;
- return '<div class="fcol"><h3>'+esc(d.label)+'</h3>'+d.blocks.map(b=>blockHtml(b,other&&other.blocks)).join('<div class="farr">▼</div>')+'</div>';
+ const sha=shaOf(d), dirty=String(d.commit||'').includes('+');
+ const head='<div style="font-size:15px;font-weight:700;margin-bottom:2px">קומיט <a href="'+GH+sha+'" target="_blank" style="direction:ltr;display:inline-block">'+esc(sha)+(dirty?' (+ שינויים שלא נשמרו)':'')+'</a></div>';
+ return '<div class="fcol"><h3>'+head+esc(d.label)+'</h3>'+d.blocks.map(b=>blockHtml(b,other&&other.blocks,sha)).join('<div class="farr">▼</div>')+'</div>';
 }
 function drawFlow(ra,rb){
  const two=!!$('cmp').value; $('flow').className='flow'+(two?' two':'');
