@@ -154,5 +154,21 @@
   "video": "20261213/20261213-171211-wallhover.mp4",
   "csv": "20261213/20261213-171211-wallhover.csv",
   "reference": "20261213/20261213-171211-wallhover-reference.jpg"
+ },
+ {
+  "id": "20261213-171522-wallhover",
+  "when": "2026-12-13 17:15:18",
+  "program": "3e2afd7",
+  "commit": "3e2afd7",
+  "label": "3e2afd7 | ירון | 13/12 17:14 | Ramp armed takeoff harder until wall climb is seen.",
+  "secs": 120.0,
+  "trim": 0,
+  "takeoff": "arm",
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 10.5,
+  "video": "20261213/20261213-171522-wallhover.mp4",
+  "csv": "20261213/20261213-171522-wallhover.csv",
+  "reference": "20261213/20261213-171522-wallhover-reference.jpg"
  }
 ]
