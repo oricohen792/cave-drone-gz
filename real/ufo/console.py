@@ -498,6 +498,7 @@ def watch():
 
 if __name__ == "__main__":
     drone, video = ufo_fly.Drone(), ufo_fly.Video()
+    refresh_ours()                                        # our commit numbers are local: show them from the start
     for target in (watch, telemetry, refresh_commits):
         threading.Thread(target=target, daemon=True).start()
     print(f"flight console: http://localhost:{PORT}")
