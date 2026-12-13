@@ -57,3 +57,28 @@ conclusion was that over WiFi only the takeoff program starts them. That was wro
 `--fly --manual` arms, raises the throttle until the camera sees the floor frame move, then holds the taught
 height against the reference frame. `ufo_session.py SCRIPT args` joins the drone WiFi, runs one script and always
 returns to the home WiFi; run it in a terminal you can see. Not yet achieved: a controlled 10 cm climb.
+
+## Live page and guided hand test (2026-12-13)
+
+`python rise10_live.py`, then open http://localhost:8765 (PC on the drone WiFi, motors off). It shows the upright
+camera picture with the measurement drawn on it and has one Start button: the page then tells you each step
+(lift 10 cm, back, 10 cm right, back, 10 cm closer, back) with a countdown and a beep, and shows the result.
+
+Hand test result, drone about 1 m from a small round table (`results/20261213/`):
+
+| Move by hand | Measured against the floor reference frame | |
+|---|---|---|
+| 10 cm up | picture moved 57 px down | right direction |
+| 10 cm right | picture moved a further 34 px left | right direction |
+| 10 cm closer | picture grew 9 % | right direction |
+
+- **The reference frame does not survive the move.** On the floor about 450 ORB points match; held 10 cm higher
+  only 29 did. This is why both flights that lifted lost the picture within 0.2 s. Farther from the scene, or
+  keeping intermediate frames (Yaron's idea), should help; not tested yet.
+- **Yaw and sideways motion look the same** to one camera: the lift also showed 74 px sideways with almost no
+  picture rotation, and it stayed after the drone was back on the floor.
+- The pixels-per-10-cm value in `rise10.json` (47.5) came from a lift that was not straight; treat it as rough.
+
+Flights of the day (`results/20261213/*.csv`, columns: t, matched, tx, ty, scale, points, roll, pitch, throttle,
+lifted): auto takeoff climbed about 40 cm/s and flew toward the picture; manual arm lifted only at full throttle,
+3.4 s into the ramp, then jumped about 50 cm/s; later the same throttle did not lift it at all (battery).

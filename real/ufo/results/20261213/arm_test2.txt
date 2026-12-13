@@ -1,0 +1,5 @@
+14:11:17 gesture A up-down: watch the propellers
+14:11:20 gesture B down-up-down: watch the propellers
+14:11:25 gesture C up-down twice: watch the propellers
+14:11:29 all gestures sent
+14:11:31 emergency stop sent, motors off

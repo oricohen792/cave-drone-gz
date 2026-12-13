@@ -253,7 +253,11 @@ def main():
                     roll, pitch, thr = 0, 0, thr_ramp
             if fly and manual and lifted and hover is not None:
                 thr = max(-127, min(127, hover + max(-80, min(20, thr))))
-            pitch = max(-100, min(100, pitch + trim_p))
+            # the lean-back trim only once it flies: on the floor at full throttle a strong pitch command can only
+            # slow two motors down, which takes away lift (trim -60: no liftoff at 255 in 20261213-142057 / -142301,
+            # trim -30: liftoff in 20261213-141715)
+            if lifted:
+                pitch = max(-100, min(100, pitch + trim_p))
             log.writerow([f"{now - t0:.2f}", int(m["ok"]), f"{m['tx']:.1f}", f"{m['ty']:.1f}", f"{m['s']:.3f}", m["n"],
                           roll, pitch, thr, int(lifted)])
             if fly and now > airborne_from:

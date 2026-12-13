@@ -1,0 +1,14 @@
+14:03:44 teach: reference points 428
+14:03:57 10 cm up = picture moved +47.5 px down (-97.4 px sideways), 10/10 frames matched
+14:07:00 end: got closer (picture x1.16) | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-140650-rise10
+14:13:46 STOP: cancelled
+14:15:20 STOP: cancelled
+14:15:35 STOP: cancelled
+14:17:22 liftoff seen at +3.43 s, throttle offset was +127
+14:17:23 end: picture lost | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-141715-rise10
+14:18:56 end: no liftoff in 8 s | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-141844-rise10
+14:19:27 end: key: land | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-141919-rise10
+14:21:10 end: no liftoff in 8 s | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-142057-rise10
+14:23:14 end: no liftoff in 8 s | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-142301-rise10
+14:24:18 end: no liftoff in 6 s | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-142408-rise10
+14:25:33 end: no liftoff in 6 s | black box: C:\dev\cave-drone-gz\real\ufo\flights\20261213-142522-rise10
