@@ -239,7 +239,7 @@ def blocks(tr):
         meas = {k: meas_at(ts, k) for k in MEAS}
         lines = []
         for e in tr["events"]:
-            if t0 <= e["t"] <= t1 + 0.05:
+            if t0 <= e["t"] <= t1 + 0.05 and e["t"] < end - 0.01:     # what comes after the code is the landing block
                 lines.append(f"{FLAG_HE.get(e['kind'], e['kind'])} {e['secs']:g} ש' (ב-{e['t']:.1f})")
         if arm_t and t0 <= arm_t <= t1 + 0.05:
             lines.append(f"ARM במחוות גז (נגמר ב-{arm_t:.1f})")
