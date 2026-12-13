@@ -80,6 +80,11 @@ def log(msg):
     line = time.strftime("%H:%M:%S ") + str(msg)
     print(line)
     S["log"] = (S["log"] + [line])[-60:]
+    try:                                                   # kept on disk: who pressed what, and when
+        with open(os.path.join(HERE, "console_last.txt"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
 
 
 def sh(cmd, cwd=None, timeout=60):
@@ -471,6 +476,7 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             d = {}
         if self.path == "/key":
+            log(f"מקש מהדף: {d.get('k')} (מ-{self.client_address[0]}, דפדפן: {self.headers.get('User-Agent', '')[:40]})")
             if d.get("k") == "stop":
                 keys.q.append(b" ")
                 if not S["running"]:
