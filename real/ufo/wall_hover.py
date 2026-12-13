@@ -300,8 +300,8 @@ def fence(m, min_ok):
     return None
 
 
-def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=5.0, fly=True):
-    """Takeoff (if fly), lock wall reference after `settle` seconds from start (default 5), then PD+trim hold."""
+def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
+    """Takeoff (if fly), lock wall reference after `settle` seconds from start (default 3), then PD+trim hold."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
 
     anchor, rise = make_anchor(matcher_path)
@@ -502,7 +502,7 @@ def main():
                 pass
 
     pitch_bias = arg("--pitch-trim", 0.0, float)
-    settle = arg("--settle", 5.0, float)
+    settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
         matcher = os.path.join(HERE, matcher)
