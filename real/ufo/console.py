@@ -98,6 +98,22 @@ def wifi_now():
     return ""
 
 
+def switch_wifi(name):
+    """Windows refuses a profile it has not seen in its last scan ("not available to connect"), and it barely
+    scans while connected. So: disconnect first (that starts a scan), then retry the connect for half a minute."""
+    log("מחליף לרשת " + name + "...")
+    sh("netsh wlan disconnect")
+    for attempt in range(8):
+        time.sleep(3 if attempt == 0 else 4)
+        code, out = sh(f'netsh wlan connect name="{name}" ssid="{name}"')
+        for _ in range(6):
+            if wifi_now() == name:
+                S["ssid"] = name; log("מחובר לרשת " + name); return True
+            time.sleep(1)
+    log("לא הצלחתי להתחבר לרשת " + name + ": " + out.strip()[:120])
+    return False
+
+
 def refresh_commits(fetch=True):
     if fetch:
         code, _ = sh(["git", "fetch", "-q", "origin"], cwd=REPO, timeout=25)
@@ -425,8 +441,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/wifi":
             if not S["running"]:
                 name = SSID if d.get("to") == "drone" else HOME_SSID
-                S["ssid"] = ""                          # shown as "switching" until the next check sees the new network
-                threading.Thread(target=lambda: (sh(f'netsh wlan connect name="{name}"'), log("מתחבר לרשת " + name)), daemon=True).start()
+                threading.Thread(target=switch_wifi, args=(name,), daemon=True).start()
         else:
             self.send_error(404); return
         self._send(200, b'{"ok":true}')
