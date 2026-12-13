@@ -15,6 +15,7 @@ fs.mkdirSync(MEDIA, { recursive: true });
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(DIR, f), "utf8")); } catch { return d; } };
 let page = fs.existsSync(path.join(DIR, "page.html")) ? fs.readFileSync(path.join(DIR, "page.html"), "utf8") : null;
 let runs = readJson("runs.json", []);
+let flows = readJson("flows.json", {});
 let state = null, stateT = 0, frame = null, frameT = 0;
 const viewers = new Set();
 
@@ -69,6 +70,10 @@ const server = http.createServer(async (req, res) => {
       if (p === "/") return send(res, 200, viewPage(), "text/html; charset=utf-8");
       if (p === "/state") return send(res, 200, JSON.stringify(viewState()));
       if (p === "/runs") return send(res, 200, JSON.stringify(runs));
+      if (p === "/flow") {                          // flowcharts are made on the drone PC and pushed here
+        const doc = flows[url.searchParams.get("p") || ""] || null;
+        return send(res, 200, JSON.stringify({ doc, building: false, queued: !doc, error: null, flying: false }));
+      }
       if (p.startsWith("/media/")) {
         const rel = decodeURIComponent(p.slice(7));
         const f = path.join(MEDIA, rel);
@@ -110,6 +115,7 @@ const server = http.createServer(async (req, res) => {
         const d = JSON.parse((await body(req, 2e6)).toString("utf8"));
         state = d.state; stateT = Date.now();
         if (d.runs) { runs = d.runs; fs.writeFileSync(path.join(DIR, "runs.json"), JSON.stringify(runs)); }
+        if (d.flows) { flows = d.flows; fs.writeFileSync(path.join(DIR, "flows.json"), JSON.stringify(flows)); }
         return send(res, 200, "{}");
       }
       if (p === "/push/page") {

@@ -130,6 +130,8 @@ def refresh_commits(fetch=True):
     code, out = sh(["git", "log", BRANCH, "-" + str(SHOW_COMMITS), "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
     S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
     refresh_ours()
+    for prog, _ in options():                            # every option gets its flowchart (new versions too)
+        flow_want(prog)
 
 
 OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py"}
@@ -153,6 +155,48 @@ def options():
 
 def label_of(program):
     return next((text for key, text in options() if key == program), program)
+
+
+# ---- flowchart of each run option, made by flowtrace.py from what the code does (fake drone, recorded flight) ----
+FLOW_DIR = os.path.join(HERE, "flights", "flow")
+flow_q, flow_busy, flow_err = [], [None], {}
+
+
+def flow_key(program):
+    commit = our_sha.get(program) if program in OURS else program
+    return f"{program}-{commit}".replace("+", "dirty")
+
+
+def flow_doc(program):
+    """The flowchart of this option at its current version, if made (and made by the current flowtrace.py)."""
+    f = os.path.join(FLOW_DIR, flow_key(program) + ".json")
+    try:
+        if os.path.getmtime(f) < os.path.getmtime(os.path.join(HERE, "flowtrace.py")):
+            return None
+        return json.load(open(f, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def flow_want(program, force=False):
+    if force:
+        try:
+            os.remove(os.path.join(FLOW_DIR, flow_key(program) + ".json"))
+        except OSError:
+            pass
+    if program not in flow_q and flow_busy[0] != program and (force or flow_doc(program) is None):
+        flow_q.append(program); flow_err.pop(program, None)
+
+
+def flow_worker():
+    while True:
+        if flow_q and not S["running"]:
+            prog = flow_q.pop(0); flow_busy[0] = prog
+            code, out = sh(["python", os.path.join(HERE, "flowtrace.py"), prog], cwd=HERE, timeout=240)
+            if code != 0 or flow_doc(prog) is None:
+                flow_err[prog] = out.strip()[-300:] or "failed"
+            flow_busy[0] = None
+        time.sleep(0.5)
 
 
 def load_runs():
@@ -372,6 +416,14 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .bar{height:10px;background:#14171c;border-radius:5px;position:relative}.bar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+ .flow{display:grid;grid-template-columns:1fr;gap:10px}.flow.two{grid-template-columns:1fr 1fr}
+ .fcol h3{font-size:13px;margin:0 0 6px;color:#cfd6e4;font-weight:600}
+ .fb{border-radius:10px;padding:8px 10px;border:1px solid #3a4150;background:#1a1f27}
+ .fb.code{border-color:#5b4fc4;background:#211f38}.fb.end{border-color:#b55a3a;background:#2e1f1a}
+ .fb .ft{font-weight:700;font-size:14px}.fb .tm{font-size:12px;color:#aab;margin-right:6px;direction:ltr;display:inline-block}
+ .fb ul{margin:4px 0 0;padding-right:18px;font-size:13px}.fb li.chg{background:#5a4a12;border-radius:4px}
+ .fb .nt{font-size:11px;color:#8b93a3;direction:ltr;text-align:left;margin-top:4px;white-space:pre-wrap}
+ .farr{text-align:center;color:#6b7383;font-size:14px;line-height:12px;margin:2px 0}
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog"></select>
@@ -391,6 +443,14 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
+<div class="card" style="margin-top:10px"><h2>תרשים זרימה של האפשרות שנבחרה</h2>
+ <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+  <span style="font-size:13px;color:#aab">השווה ל:</span><select id="cmp" style="flex:1;min-width:220px"></select>
+  <button class="small" id="rebuild" onclick="post('/flow',{program:$('prog').value}).then(()=>flowLoad())">בנה מחדש</button>
+ </div>
+ <div class="mixnote" id="flowhead"></div>
+ <div id="flow" class="flow"></div>
+</div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
  <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
  </div>
@@ -401,7 +461,7 @@ const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; const VIEW=!!window.VIEW;
-if(VIEW){ ['stop','w_drone'].forEach(i=>$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
+if(VIEW){ ['stop','w_drone','rebuild'].forEach(i=>$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
  if(VIEW) return;
@@ -463,7 +523,7 @@ async function runs(){
 function viewTick(s){
  // same page as the PC, but nothing here touches the drone
  const pc=s.pc_age<5, ok=pc&&s.drone_age<2&&s.video_age<2, c=s.current, t=s.tele||{};
- $('fly').style.display='none'; $('prog').disabled=true;
+ $('fly').style.display='none'; $('prog').disabled=!!s.running;
  const sel=s.options.find(o=>c&&o[0]===c.program); if(s.running&&sel) $('prog').value=sel[0];
  $('status').textContent=!pc?'המחשב שמחובר לרחפן לא מחובר כרגע':(s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('בטיסה: '+Math.floor(s.elapsed)+' שניות')):(ok?'הרחפן מוכן (צפייה בלבד)':'אין קשר לרחפן'));
  $('status').style.color=!pc?'#f25757':(s.running?'#f0b429':(ok?'#3ccf5a':'#f25757'));
@@ -477,12 +537,46 @@ function viewTick(s){
  $('note').textContent='';
  const l=(s.log||[]).join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
 }
+// ---- flowchart: the selected option, optionally next to another one; lines that differ are marked ----
+const PH={takeoff:'המראה',hold:'החזקה',climb:'טיפוס',search:'חיפוש הייחוס',land:'נחיתה של הקוד',flight:'טיסה',wait_ref:'מחכה לייחוס',rise:'עלייה',lock:'נעילה'};
+let flowA=null, flowB=null, flowWait=null, flowSel='';
+async function getFlow(p){ if(!p) return null; try{ return await (await fetch('/flow?p='+encodeURIComponent(p))).json(); }catch(e){ return null; } }
+async function flowLoad(){
+ clearTimeout(flowWait); const a=$('prog').value, b=$('cmp').value;
+ const [ra,rb]=await Promise.all([getFlow(a),getFlow(b)]);
+ flowA=ra&&ra.doc; flowB=rb&&rb.doc; drawFlow(ra,rb);
+ if((ra&&!ra.doc&&!ra.error)||(b&&rb&&!rb.doc&&!rb.error)) flowWait=setTimeout(flowLoad,3000);
+}
+function blockHtml(b,other){
+ const same=other&&other.find(x=>x.title===b.title), olines=same?same.lines:null;
+ const li=b.lines.map(l=>'<li'+(other&&(!olines||!olines.includes(l))?' class="chg"':'')+'>'+esc(l)+'</li>').join('');
+ const nt=(b.notes||[]).length?'<div class="nt">'+esc(b.notes.join('\\n'))+'</div>':'';
+ return '<div class="fb '+b.kind+'"><span class="ft">'+esc(PH[b.title]||b.title)+'</span><span class="tm">'+esc(b.time)+'</span><ul>'+li+'</ul>'+nt+'</div>';
+}
+function colHtml(r,other,name){
+ if(!r) return '';
+ if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'לא הצלחתי לבנות: '+esc(r.error):(r.flying?'ייבנה אחרי הטיסה':'בונה תרשים (הרצה על הקלטה, בלי רחפן)... כ-20 שניות'))+'</div></div>';
+ const d=r.doc;
+ return '<div class="fcol"><h3>'+esc(d.label)+'</h3>'+d.blocks.map(b=>blockHtml(b,other&&other.blocks)).join('<div class="farr">▼</div>')+'</div>';
+}
+function drawFlow(ra,rb){
+ const two=!!$('cmp').value; $('flow').className='flow'+(two?' two':'');
+ const d=(ra&&ra.doc)||(rb&&rb.doc);
+ $('flowhead').textContent=d?('נבנה מההתנהגות של הקוד: הרצה על ההקלטה "'+d.recording+'" עם רחפן מדומה, ורישום כל פקודות השלט (גז, עלרוד, גלגול, סיבוב, דגלי המראה/נחיתה, כיבוי). '+(two?'שורות מסומנות = שונות בין שתי הגרסאות.':'')):'';
+ $('flow').innerHTML=colHtml(ra,two&&rb&&rb.doc,(ra&&ra.doc&&ra.doc.label)||$('prog').selectedOptions[0]?.textContent||'')+(two?colHtml(rb,ra&&ra.doc,$('cmp').selectedOptions[0]?.textContent||''):'');
+}
+function flowOptions(opts){
+ const keep=$('cmp').value;
+ $('cmp').innerHTML='<option value="">בלי השוואה</option>'+opts.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
+ $('cmp').value=keep; $('cmp').onchange=flowLoad;
+}
 async function tick(){
  try{
   const s=await (await fetch('/state')).json();
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
-    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; }
-  $('prog').onchange=()=>{ if(mode==='replay') live(); };
+    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; flowOptions(s.options); }
+  $('prog').onchange=()=>{ if(mode==='replay') live(); flowLoad(); };
+  if($('prog').value!==flowSel){ flowSel=$('prog').value; flowLoad(); }
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
   if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
@@ -554,7 +648,7 @@ class Relay:
 
 
 def relay_state(token):
-    R, page_sent, last_runs = Relay(token), False, None
+    R, page_sent, last_runs, last_flows = Relay(token), False, None, [None]
     while True:
         try:
             if not page_sent:
@@ -563,11 +657,15 @@ def relay_state(token):
             d = {"state": state_dict()}
             if rj != last_runs:
                 d["runs"] = runs
+            flows = {p: flow_doc(p) for p, _ in options()}
+            fj = json.dumps(flows, ensure_ascii=False)
+            if fj != last_flows[0]:
+                d["flows"] = flows; last_flows[0] = fj
             R.req("POST", "/push/state", json.dumps(d, ensure_ascii=False).encode("utf-8"), "application/json")
             last_runs = rj; S["relay"] = time.time()
             time.sleep(0.4)
         except Exception:
-            page_sent = False; last_runs = None; time.sleep(3)
+            page_sent = False; last_runs = None; last_flows[0] = None; time.sleep(3)
 
 
 def relay_frames(token):
@@ -627,6 +725,14 @@ class H(BaseHTTPRequestHandler):
             self._send(200, json.dumps(state_dict()).encode())
         elif self.path == "/runs":
             self._send(200, json.dumps(load_runs()).encode())
+        elif self.path.startswith("/flow?p="):
+            from urllib.parse import unquote
+            prog = unquote(self.path.split("=", 1)[1])
+            doc = flow_doc(prog)
+            if doc is None and prog in [o[0] for o in options()]:
+                flow_want(prog)
+            self._send(200, json.dumps(dict(doc=doc, building=prog == flow_busy[0], queued=prog in flow_q,
+                                            error=flow_err.get(prog), flying=S["running"]), ensure_ascii=False).encode("utf-8"))
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
             allowed = {r.get(k) for r in load_runs() for k in ("video", "csv", "reference")}
@@ -676,6 +782,10 @@ class H(BaseHTTPRequestHandler):
             threading.Thread(target=run_flight, args=(prog,), daemon=True).start()
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
+        elif self.path == "/flow":
+            prog = str(d.get("program", ""))
+            if prog in [o[0] for o in options()]:
+                flow_want(prog, force=True)
         elif self.path == "/wifi":
             if not S["running"]:
                 threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
@@ -701,7 +811,7 @@ def watch():
 if __name__ == "__main__":
     drone, video = ufo_fly.Drone(), ufo_fly.Video()
     refresh_ours()                                        # our commit numbers are local: show them from the start
-    for target in (watch, telemetry, refresh_commits):
+    for target in (watch, telemetry, refresh_commits, flow_worker):
         threading.Thread(target=target, daemon=True).start()
     start_relay()
     print(f"flight console: http://localhost:{PORT}")
