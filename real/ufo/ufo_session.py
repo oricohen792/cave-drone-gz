@@ -15,6 +15,7 @@ def on(s):
     return f": {s}" in sh("netsh wlan show interfaces")
 
 
+T_START = time.time()
 input(f"Press Enter to switch the PC to the drone WiFi and run {sys.argv[1]} ...")
 try:
     for _ in range(4):
@@ -38,4 +39,27 @@ finally:
         if on(HOME):
             print("back on", HOME)
             break
+    # share what was flown: every flight recorded in this sitting goes to results/<day>/ in the repo (h264, so it
+    # plays in a browser) and is pushed, so the team can watch it. Needs the internet, hence after the WiFi switch.
+    try:
+        import glob, shutil
+        FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
+        new = [d for d in glob.glob(os.path.join(HERE, "flights", "*")) if os.path.getmtime(d) >= T_START
+               and os.path.exists(os.path.join(d, "video.mp4")) and os.path.getsize(os.path.join(d, "video.mp4")) > 50000]
+        for d in new:
+            name = os.path.basename(d); day = name[:8]
+            dst = os.path.join(HERE, "results", day); os.makedirs(dst, exist_ok=True)
+            mp4 = os.path.join(dst, name + ".mp4")
+            subprocess.run([FF, "-nostdin", "-loglevel", "error", "-y", "-i", os.path.join(d, "video.mp4"),
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "scale=640:480:flags=neighbor", mp4])
+            shutil.copy(os.path.join(d, "log.csv"), os.path.join(dst, name + ".csv"))
+            print("shared:", mp4)
+        if new:
+            repo = os.path.dirname(os.path.dirname(HERE))
+            for cmd in (["git", "add", "real/ufo/results"], ["git", "commit", "-q", "-m", "Toy drone flight recordings " + time.strftime("%Y-%m-%d %H:%M")],
+                        ["git", "push", "-q"]):
+                subprocess.run(cmd, cwd=repo)
+            print("pushed", len(new), "flight(s) to the repo: real/ufo/results/")
+    except Exception as e:
+        print("could not share the flight:", repr(e))
     print("DONE.")

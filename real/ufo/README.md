@@ -103,3 +103,15 @@ To test a new version, replace `wall_flow_v3.py` (it must keep `fit(a, b)` and `
 at throttle 128), the picture is locked IN THE AIR 2 s later, and `Anchor` keeps the position alive with
 intermediate frames: when the match gets thin but is still good, the current frame becomes the new reference
 and the offset so far is carried over.
+
+## Flying with your own matcher, and watching the flight afterwards
+
+- **Your matcher in the real flight:** put a file next to `rise10.py` with the same two functions as
+  `wall_flow_v3.py` (`fit`, `similarity`) and push it. It is then flown with
+  `python ufo_session.py rise10.py --hover 10 --pitch-trim -40 --matcher your_file.py`.
+  Check it first on the recordings with `compare_matchers.py` (above); a matcher that raises anything other than
+  `SystemExit`, or takes more than about 30 ms a frame, will not hold the drone.
+- **The flight afterwards:** `ufo_session.py` copies every flight of the sitting to `results/<day>/` as
+  `<time>-hover.mp4` (h264, plays in the browser on GitHub) and `<time>-hover.csv`, and pushes them.
+  CSV columns of a hover: t, phase, matched, x, y (picture shift in px since the lock), s (size ratio), points,
+  new anchors so far, and the roll / pitch / throttle offsets that were sent.

@@ -91,6 +91,46 @@ class Rise:
 
 
 
+class PluginRise(Rise):
+    """Same interface as Rise, but the frame-to-frame measurement comes from another file (--matcher FILE.py).
+
+    The file must have fit(gray_a, gray_b) -> (wide, points_a, points_b, H or None), raising SystemExit when it
+    cannot match, and similarity(points_a, points_b) -> complex scale*rotation. Yaron's wall_flow_v3.py is the model.
+    """
+    rekey_below, min_ok, lock_min = 14, 8, 15     # this matcher keeps ~25-35 points on a good frame: lower limits
+
+    def __init__(self, path, **kw):
+        super().__init__(**kw)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("matcher_plugin", path)
+        self.m = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.m)
+
+    @staticmethod
+    def _gray(frame):
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    def lock(self, frame):
+        self.ref = self.prev = self._gray(frame)
+        p = cv2.goodFeaturesToTrack(self.ref, 300, .01, 10, blockSize=5)
+        return 0 if p is None else len(p)
+
+    def measure(self, frame):
+        g = self._gray(frame)
+        if self.ref is None:
+            return None, g
+        try:
+            wide, x, y, H = self.m.fit(self.ref, g)
+        except SystemExit:
+            return None, g
+        sc = self.m.similarity(x, y)
+        c = (np.array(g.shape[::-1]) - 1) / 2
+        if H is None:
+            A = np.array([[sc.real, -sc.imag], [sc.imag, sc.real]]); sh = A @ (c - x.mean(0)) + y.mean(0) - c
+        else:
+            sh = cv2.perspectiveTransform(c.reshape(1, 1, 2), H).ravel() - c
+        return (float(sh[0]), float(sh[1]), float(abs(sc)), len(x)), g
+
+
 class Anchor:
     """Position against the frame locked IN THE AIR, kept alive with intermediate frames (Yaron's idea).
 
@@ -99,8 +139,10 @@ class Anchor:
     measured so far is carried over. The position is always "offset so far" + "this frame against the reference".
     """
 
-    def __init__(self, rise, rekey_below=90, min_ok=25):
-        self.r, self.rekey_below, self.min_ok = rise, rekey_below, min_ok
+    def __init__(self, rise, rekey_below=None, min_ok=None):
+        self.r = rise
+        self.rekey_below = rekey_below if rekey_below is not None else getattr(rise, "rekey_below", 90)
+        self.min_ok = min_ok if min_ok is not None else getattr(rise, "min_ok", 25)
         self.off = np.zeros(2); self.scale = 1.0; self.rekeys = 0
 
     def lock(self, frame):
@@ -119,12 +161,14 @@ class Anchor:
         return out
 
 
-def hover(drone, video, secs, trim_p, msvcrt, settle=2.0):
+def hover(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
     """Take off with the drone's own program (it then holds its height by itself at throttle 128), lock the
     picture in the air, and hold place against it for `secs`. Returns the reason it ended."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
-    r = Rise(target_px=0, kp=0.25, kv=0.12, kp_y=0.5, kv_y=0.2, ks=160.0, kvs=8.0, limit=30, thr_up=30, thr_down=40)
+    gains = dict(target_px=0, kp=0.25, kv=0.12, kp_y=0.5, kv_y=0.2, ks=160.0, kvs=8.0, limit=30, thr_up=30, thr_down=40)
+    r = PluginRise(matcher, **gains) if matcher else Rise(**gains)
     a = Anchor(r)
+    note(f"hover: matcher = {os.path.basename(matcher) if matcher else 'ORB (vision_hold.py)'}")
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-hover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
@@ -149,7 +193,7 @@ def hover(drone, video, secs, trim_p, msvcrt, settle=2.0):
         if not locked:
             if now >= t_lock:
                 n = a.lock(fr)
-                if n < MIN_POINTS:
+                if n < getattr(r, "lock_min", MIN_POINTS):
                     reason = f"not enough detail in the air ({n} points)"
                 else:
                     locked = True; note(f"hover: locked in the air on {n} points")
@@ -171,8 +215,8 @@ def hover(drone, video, secs, trim_p, msvcrt, settle=2.0):
                 pitch = c(trim_p - (r.ks * (m["s"] - 1.0) + r.kvs * vel[2]), 90)      # grew = closer -> back
                 if abs(m["x"]) > 100: reason = f"slid sideways {m['x']:+.0f} px"
                 elif abs(m["y"]) > 100: reason = f"height changed {m['y']:+.0f} px"
-                elif m["n"] >= 40 and m["s"] > 1.25: reason = f"got closer (x{m['s']:.2f})"
-                elif m["n"] >= 40 and m["s"] < 0.75: reason = f"backed off (x{m['s']:.2f})"
+                elif m["n"] >= 2 * a.min_ok and m["s"] > 1.25: reason = f"got closer (x{m['s']:.2f})"
+                elif m["n"] >= 2 * a.min_ok and m["s"] < 0.75: reason = f"backed off (x{m['s']:.2f})"
         log.writerow([f"{now - t0:.2f}", "hold" if locked else "takeoff", int(m["ok"]), f"{m['x']:.1f}", f"{m['y']:.1f}",
                       f"{m['s']:.3f}", m["n"], a.rekeys, roll, pitch, thr])
         with drone.lock:
@@ -250,7 +294,10 @@ def main():
             if input(f"REAL FLIGHT, hover {secs:.0f} s. Area clear, drone on the floor? Press Enter to FLY (n + Enter cancels): ").strip().lower() in ("n", "no"):
                 die("cancelled")
             flown = True
-            if hover(drone, video, secs, trim, msvcrt)[0] == "stop":
+            mt = sys.argv[sys.argv.index("--matcher") + 1] if "--matcher" in sys.argv else None
+            if mt and not os.path.isabs(mt):
+                mt = os.path.join(HERE, mt)
+            if hover(drone, video, secs, trim, msvcrt, matcher=mt)[0] == "stop":
                 flown = False
         finally:
             if flown:
