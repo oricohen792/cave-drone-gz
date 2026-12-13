@@ -339,7 +339,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog"></select>
- <button id="fly" onclick="fly()">המראה</button>
+ <button id="fly" onclick="fly()">הרצה</button>
  <button id="stop" onclick="key('stop')">עצור מנועים (רווח)</button>
  <button id="land" onclick="key('land')">נחיתה</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
@@ -364,7 +364,7 @@ const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns=
 const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>post('/key',{k});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function fly(){ const o=$('prog').selectedOptions[0]; if(o&&confirm('להמריא עם: '+o.textContent+'?')) post('/fly',{program:$('prog').value}); }
+function fly(){ const o=$('prog').selectedOptions[0]; if(o&&confirm('להריץ את: '+o.textContent+'?')) post('/fly',{program:$('prog').value}); }
 document.addEventListener('keydown',e=>{ if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 function play(v,t){ const p=$('player'); p.style.display='block'; p.src='/media/'+v; p.play(); $('playing').textContent='מנגן: '+t; p.scrollIntoView({block:'nearest'}); }
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
@@ -383,7 +383,7 @@ async function tick(){
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
     $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; }
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
-  $('status').textContent=s.running?('באוויר: '+Math.floor(s.elapsed)+' שניות'):(ok?'מוכן להמראה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
+  $('status').textContent=s.running?('רץ: '+Math.floor(s.elapsed)+' שניות'):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   $('fly').disabled=s.running||!ok; $('prog').disabled=s.running;
   const onD=s.ssid===s.drone_ssid;
