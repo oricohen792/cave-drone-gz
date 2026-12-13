@@ -90,6 +90,99 @@ class Rise:
         return None
 
 
+
+class Anchor:
+    """Position against the frame locked IN THE AIR, kept alive with intermediate frames (Yaron's idea).
+
+    One reference frame does not survive much motion (2026-12-13: 450 points on the floor, 29 after a 10 cm lift).
+    So when the match gets thin but is still good, the current frame becomes the new reference and the offset
+    measured so far is carried over. The position is always "offset so far" + "this frame against the reference".
+    """
+
+    def __init__(self, rise, rekey_below=90, min_ok=25):
+        self.r, self.rekey_below, self.min_ok = rise, rekey_below, min_ok
+        self.off = np.zeros(2); self.scale = 1.0; self.rekeys = 0
+
+    def lock(self, frame):
+        self.off[:] = 0; self.scale = 1.0; self.rekeys = 0
+        return self.r.lock(frame)
+
+    def update(self, frame):
+        """-> dict(ok, x, y, s, n) : picture shift in px and size ratio since the lock."""
+        p, f = self.r.measure(frame)
+        if p is None or p[3] < self.min_ok:
+            return dict(ok=False, x=float(self.off[0]), y=float(self.off[1]), s=self.scale, n=0 if p is None else p[3])
+        tx, ty, s, n = p
+        out = dict(ok=True, x=float(self.off[0] + tx), y=float(self.off[1] + ty), s=self.scale * s, n=n)
+        if n < self.rekey_below and f is not None:          # thin but good: move the anchor here
+            self.off += (tx, ty); self.scale *= s; self.r.ref = f; self.rekeys += 1
+        return out
+
+
+def hover(drone, video, secs, trim_p, msvcrt, settle=2.0):
+    """Take off with the drone's own program (it then holds its height by itself at throttle 128), lock the
+    picture in the air, and hold place against it for `secs`. Returns the reason it ended."""
+    from ufo_fly import TAKEOFF, TAKEOFF_S
+    r = Rise(target_px=0, kp=0.25, kv=0.12, kp_y=0.5, kv_y=0.2, ks=160.0, kvs=8.0, limit=30, thr_up=30, thr_down=40)
+    a = Anchor(r)
+    out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-hover")
+    os.makedirs(out)
+    log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
+    log.writerow("t phase ok x y s n rekeys roll pitch thr".split())
+    vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
+    drone.press(TAKEOFF, TAKEOFF_S)
+    t0 = time.time()
+    t_lock = t0 + 1.5 + TAKEOFF_S + settle            # press() sends 1.5 s of neutral sticks first
+    locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
+    prev, vel, end = None, np.zeros(3), t_lock + secs
+    while time.time() < end and reason is None:
+        if msvcrt.kbhit():
+            if msvcrt.getch() == b" ":
+                drone.emergency(); note("SPACE: motors off"); time.sleep(1.6); return "stop", out
+            reason = "key: land"; break
+        fr = video.frame
+        if fr is None or fr is last:
+            time.sleep(0.005); continue
+        now = time.time(); dt = now - last_t; last, last_t = fr, now
+        vw.write(cv2.resize(fr, (320, 240)))
+        roll = thr = 0; pitch = trim_p; m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
+        if not locked:
+            if now >= t_lock:
+                n = a.lock(fr)
+                if n < MIN_POINTS:
+                    reason = f"not enough detail in the air ({n} points)"
+                else:
+                    locked = True; note(f"hover: locked in the air on {n} points")
+        else:
+            m = a.update(fr)
+            if not m["ok"]:
+                lost_since = lost_since or now
+                if now - lost_since > 1.0:
+                    reason = "picture lost for 1 s"
+            else:
+                lost_since = None
+                cur = np.array([m["x"], m["y"], m["s"]])
+                if prev is not None and dt > 0.02:
+                    vel = 0.6 * vel + 0.4 * (cur - prev) / dt
+                prev = cur
+                c = lambda v, lim: int(max(-lim, min(lim, v)))
+                roll = c(r.kp * m["x"] + r.kv * vel[0], r.limit)                      # picture right -> roll right
+                thr = c(-(r.kp_y * m["y"] + r.kv_y * vel[1]), 35)                     # picture down = climbed -> down
+                pitch = c(trim_p - (r.ks * (m["s"] - 1.0) + r.kvs * vel[2]), 90)      # grew = closer -> back
+                if abs(m["x"]) > 100: reason = f"slid sideways {m['x']:+.0f} px"
+                elif abs(m["y"]) > 100: reason = f"height changed {m['y']:+.0f} px"
+                elif m["n"] >= 40 and m["s"] > 1.25: reason = f"got closer (x{m['s']:.2f})"
+                elif m["n"] >= 40 and m["s"] < 0.75: reason = f"backed off (x{m['s']:.2f})"
+        log.writerow([f"{now - t0:.2f}", "hold" if locked else "takeoff", int(m["ok"]), f"{m['x']:.1f}", f"{m['y']:.1f}",
+                      f"{m['s']:.3f}", m["n"], a.rekeys, roll, pitch, thr])
+        with drone.lock:
+            drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
+    vw.release()
+    held = max(0.0, time.time() - t_lock)
+    note(f"hover end: {reason or 'time is up'} | held {held:.1f} s of {secs:.0f} | new anchors {a.rekeys} | black box: {out}")
+    return reason or "time is up", out
+
+
 def selftest(path):
     img = cv2.imread(path)
     if img is None:
@@ -143,6 +236,29 @@ def main():
     import msvcrt
     from ufo_fly import Drone, Video, TAKEOFF, LAND, TAKEOFF_S     # opens the link: 08 01 = motors off
     fly, dry, teach = "--fly" in sys.argv, "--dry" in sys.argv, "--teach" in sys.argv
+    if "--hover" in sys.argv:
+        # REAL FLIGHT: own takeoff + own height hold, picture locked in the air, hold place for N seconds
+        secs = float(sys.argv[sys.argv.index("--hover") + 1])
+        trim = int(float(sys.argv[sys.argv.index("--pitch-trim") + 1])) if "--pitch-trim" in sys.argv else 0
+        drone, video = Drone(), Video()
+        flown = False
+        try:
+            if not wait_frame(video):
+                die("no video from the drone (is the PC on the drone WiFi?)")
+            if not drone.last_reply or time.time() - drone.last_reply > 2:
+                die("NOT READY: no reply from the drone -> no takeoff")
+            if input(f"REAL FLIGHT, hover {secs:.0f} s. Area clear, drone on the floor? Press Enter to FLY (n + Enter cancels): ").strip().lower() in ("n", "no"):
+                die("cancelled")
+            flown = True
+            if hover(drone, video, secs, trim, msvcrt)[0] == "stop":
+                flown = False
+        finally:
+            if flown:
+                with drone.lock:
+                    drone.sticks.update(roll=128, pitch=128, yaw=128, thr=128)
+                drone.land_and_stop()
+            drone.stop.set(); video.stop.set()
+        return
     if fly + dry + teach != 1:
         sys.exit(__doc__)
     arg = lambda name, default: float(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default

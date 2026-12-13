@@ -82,3 +82,24 @@ Hand test result, drone about 1 m from a small round table (`results/20261213/`)
 Flights of the day (`results/20261213/*.csv`, columns: t, matched, tx, ty, scale, points, roll, pitch, throttle,
 lifted): auto takeoff climbed about 40 cm/s and flew toward the picture; manual arm lifted only at full throttle,
 3.4 s into the ramp, then jumped about 50 cm/s; later the same throttle did not lift it at all (battery).
+
+## Trying another matcher on real drone footage (no drone needed)
+
+`results/20261213/*.mp4` are the upright camera recordings of two flights (320x240, 20 fps); the first frame is
+the floor reference. `compare_matchers.py` runs two matchers on every frame against that first frame and prints
+them side by side: ours (ORB, `vision_hold.py`) and Yaron's `wall_flow_v3.py` (LK with a forward-backward check
+and a wide template search).
+
+    python compare_matchers.py wall_flow_v3.py . results/20261213/flight_141715_manual_arm_liftoff.mp4
+
+Result on both flights: the two agree on the shift within about 1 px, cost about 3 ms a frame each, and lose
+the reference at about the same moment (the drone moving 50 cm/s). Yaron's size estimate is steadier: where ORB
+said the picture grew 12-16 % on 20-40 points, his said 3-4 %, so our "got closer" fence fired too early.
+To test a new version, replace `wall_flow_v3.py` (it must keep `fit(a, b)` and `similarity(x, y)`).
+
+## Hover mode (not flown yet)
+
+`python ufo_session.py rise10.py --hover 10 --pitch-trim -40`: the drone's own takeoff (it then holds its height
+at throttle 128), the picture is locked IN THE AIR 2 s later, and `Anchor` keeps the position alive with
+intermediate frames: when the match gets thin but is still good, the current frame becomes the new reference
+and the offset so far is carried over.
