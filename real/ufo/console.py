@@ -156,7 +156,7 @@ def label_of(program):
 
 
 # ---- flowchart of each run option, read from its source code only (flowcode.py: nothing is run) ----
-import flowcode
+import flowlogic
 flow_cache, flow_err = {}, {}
 
 
@@ -172,8 +172,8 @@ def flow_doc(program):
     k = flow_key(program)
     if k not in flow_cache or program in OURS:              # ours may change on disk: read again (it is fast)
         try:
-            doc = flowcode.build(program)
-            doc.update(label=label_of(program), commit=our_sha.get(program, program))
+            doc = dict(program=program, logic=flowlogic.build(program), source="logic",
+                       label=label_of(program), commit=our_sha.get(program, program))
             flow_cache[k] = doc; flow_err.pop(program, None)
         except Exception as e:
             flow_err[program] = repr(e)[:300]
@@ -398,7 +398,10 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .bar{height:10px;background:#14171c;border-radius:5px;position:relative}.bar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
- .flow{display:grid;grid-template-columns:1fr;gap:10px}.flow.two{grid-template-columns:1fr 1fr}
+ .flow{display:block}
+ table.lt{width:100%;border-collapse:collapse;font-size:13px;direction:ltr}table.lt td,table.lt th{text-align:left;padding:4px 6px;border-bottom:1px solid #2a303a;vertical-align:top}
+ table.lt tr.bh td{background:#211f38;padding-top:8px}table.lt td.fk{color:#aab;white-space:nowrap}table.lt td.chg{background:#5a4a12}
+ .dn{color:#f0b429;font-size:12px}.sm{color:#3ccf5a;font-size:12px}
  .fcol h3{font-size:13px;margin:0 0 6px;color:#cfd6e4;font-weight:600}
  .fb{border-radius:10px;padding:8px 10px;border:1px solid #3a4150;background:#1a1f27}
  .fb.code{border-color:#5b4fc4;background:#211f38}.fb.end{border-color:#b55a3a;background:#2e1f1a}
@@ -428,7 +431,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
-<div class="card" style="margin-top:10px"><h2 dir="ltr" style="text-align:left">Flowchart of the selected option</h2>
+<div class="card" style="margin-top:10px"><h2 dir="ltr" style="text-align:left">Logical card of the selected option (11 building blocks)</h2>
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
   <span style="font-size:13px;color:#aab">Compare to:</span><select id="cmp" style="flex:1;min-width:220px"></select>
   </div>
@@ -533,38 +536,26 @@ async function flowLoad(){
 }
 const GH='https://github.com/oricohen792/cave-drone-gz/commit/';
 const shaOf=d=>String(d.commit||'').replace('+','');
-const flat=(t,o=[])=>{ (t||[]).forEach(n=>{ o.push(n.t); flat(n.kids,o); }); return o; };
-const KW=/^(elif |if |else:|while |for |return |lock reference: |remote: |ARM: |param: |frame: |time: |key: )(.*)$/;
-const part=x=>'<span class="cd">'+esc(x)+'</span>';
-function segHtml(t){
- const m=KW.exec(t); if(!m) return part(t);
- return '<b>'+esc(m[1].trim())+'</b> '+(m[2]?part(m[2]):'');
-}
-function lineHtml(t){                                   // each condition and the action isolated: Hebrew RTL, code LTR
- const [conds,act]=t.includes(' → ')?[t.slice(0,t.lastIndexOf(' → ')),t.slice(t.lastIndexOf(' → ')+3)]:['',t];
- const cs=conds?conds.split(' › ').map(c=>'<span class="sg">'+segHtml(c)+'</span>').join(' <b>›</b> ')+' <b>→</b> ':'';
- return cs+'<span class="sg">'+segHtml(act)+'</span>';
-}
-function treeHtml(t,olines){
- return '<ul>'+t.map(n=>'<li'+(olines&&!olines.includes(n.t)?' class="chg"':'')+(n.remote?' style="color:#8fd18f"':'')+'>'+lineHtml(n.t)+(n.kids&&n.kids.length?treeHtml(n.kids,olines):'')+'</li>').join('')+'</ul>';
-}
-function blockHtml(b,other,sha){
- const same=other&&other.find(x=>x.title===b.title), olines=other?(same?flat(same.tree):[]):null;
- return '<div class="fb '+b.kind+'"><span class="ft">'+esc(b.title)+'</span><span class="tm">'+esc(b.time)+'</span><span class="tm" style="float:right">'+esc(sha)+'</span>'+treeHtml(b.tree,olines)+'</div>';
-}
-function colHtml(r,other,name){
- if(!r) return '';
- if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'Could not read the code: '+esc(r.error):'Loading...')+'</div></div>';
- const d=r.doc;
- const sha=shaOf(d), dirty=String(d.commit||'').includes('+');
- const head='<div style="font-size:15px;font-weight:700;margin-bottom:2px">commit <a href="'+GH+sha+'" target="_blank" style="direction:ltr;display:inline-block">'+esc(sha)+(dirty?' (+ uncommitted changes)':'')+'</a></div>';
- return '<div class="fcol"><h3>'+head+esc(d.label)+'</h3>'+d.blocks.map(b=>blockHtml(b,other&&other.blocks,sha)).join('<div class="farr">▼</div>')+'</div>';
-}
+function fieldMap(d,i){ const o={}; ((d&&d.logic[i]||{}).fields||[]).forEach(f=>o[f.k]=f); return o; }
 function drawFlow(ra,rb){
- const two=!!$('cmp').value; $('flow').className='flow'+(two?' two':'');
- const d=(ra&&ra.doc)||(rb&&rb.doc);
- $('flowhead').textContent=d?('Read from the source code only (nothing is run), in the 11 fixed building blocks of a flight code. Each line: the conditions on the way → the code line. Green = a command to the remote. '+(two?'Yellow = lines the other version does not have.':'')):'';
- $('flow').innerHTML=colHtml(ra,two&&rb&&rb.doc,(ra&&ra.doc&&ra.doc.label)||$('prog').selectedOptions[0]?.textContent||'')+(two?colHtml(rb,ra&&ra.doc,$('cmp').selectedOptions[0]?.textContent||''):'');
+ const A=ra&&ra.doc, B=$('cmp').value?(rb&&rb.doc):null, two=!!$('cmp').value;
+ $('flowhead').textContent=A?('Logical card, read from the source code only (nothing is run): the 11 fixed building blocks, each with fixed fields recognized in the code, so different code that does the same thing shows the same. Hover a value to see the code it came from. '+(two?'Yellow = the two versions differ.':'')):'';
+ if(!A){ $('flow').innerHTML='<div class="mixnote">'+(ra&&ra.error?'Could not read the code: '+esc(ra.error):'Loading...')+'</div>'; return; }
+ if(two&&!B){ $('flow').innerHTML='<div class="mixnote">'+(rb&&rb.error?'Could not read the code: '+esc(rb.error):'Loading...')+'</div>'; return; }
+ const head=d=>{ const sha=String(d.commit||'').replace('+',''); return '<a href="'+GH+sha+'" target="_blank">'+esc(sha)+'</a>'+(String(d.commit||'').includes('+')?' (+ uncommitted)':''); };
+ let h='<table class="lt"><thead><tr><th style="width:20%">Field</th><th>'+head(A)+' <span class="mixnote">'+esc(A.label)+'</span></th>'+(two?'<th>'+head(B)+' <span class="mixnote">'+esc(B.label)+'</span></th>':'')+'</tr></thead><tbody>';
+ A.logic.forEach((blk,i)=>{
+  const fa=fieldMap(A,i), fb=two?fieldMap(B,i):{};
+  const keys=[...new Set(Object.keys(fa).concat(Object.keys(fb)))];
+  const ndiff=two?keys.filter(k=>String((fa[k]||{}).v)!==String((fb[k]||{}).v)).length:0;
+  h+='<tr class="bh"><td colspan="'+(two?3:2)+'"><b>'+esc(blk.title)+'</b> <span class="mixnote">'+esc(blk.what)+'</span>'+(two?(ndiff?' <span class="dn">'+ndiff+' different</span>':' <span class="sm">same</span>'):'')+'</td></tr>';
+  keys.forEach(k=>{
+   const x=fa[k], y=fb[k], diff=two&&String((x||{}).v)!==String((y||{}).v);
+   const cell=f=>'<td'+(diff?' class="chg"':'')+' title="'+esc(f&&f.ev||'')+'">'+esc(f?f.v:'—')+'</td>';
+   h+='<tr><td class="fk">'+esc(k)+'</td>'+cell(x)+(two?cell(y):'')+'</tr>';
+  });
+ });
+ $('flow').innerHTML=h+'</tbody></table>';
 }
 function flowOptions(opts){
  const keep=$('cmp').value;
