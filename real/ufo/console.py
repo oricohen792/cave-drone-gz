@@ -130,8 +130,6 @@ def refresh_commits(fetch=True):
     code, out = sh(["git", "log", BRANCH, "-" + str(SHOW_COMMITS), "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
     S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
     refresh_ours()
-    for prog, _ in options():                            # every option gets its flowchart (new versions too)
-        flow_want(prog)
 
 
 OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py"}
@@ -157,46 +155,30 @@ def label_of(program):
     return next((text for key, text in options() if key == program), program)
 
 
-# ---- flowchart of each run option, made by flowtrace.py from what the code does (fake drone, recorded flight) ----
-FLOW_DIR = os.path.join(HERE, "flights", "flow")
-flow_q, flow_busy, flow_err = [], [None], {}
+# ---- flowchart of each run option, read from its source code only (flowcode.py: nothing is run) ----
+import flowcode
+flow_cache, flow_err = {}, {}
 
 
 def flow_key(program):
     commit = our_sha.get(program) if program in OURS else program
-    return f"{program}-{commit}".replace("+", "dirty")
+    return f"{program}-{commit}"
 
 
 def flow_doc(program):
-    """The flowchart of this option at its current version, if made (and made by the current flowtrace.py)."""
-    f = os.path.join(FLOW_DIR, flow_key(program) + ".json")
-    try:
-        if os.path.getmtime(f) < os.path.getmtime(os.path.join(HERE, "flowtrace.py")):
-            return None
-        return json.load(open(f, encoding="utf-8"))
-    except (OSError, ValueError):
+    """The flowchart of this option at its current version (ours: the file on disk, Yaron: that commit)."""
+    if program not in [o[0] for o in options()]:
         return None
-
-
-def flow_want(program, force=False):
-    if force:
+    k = flow_key(program)
+    if k not in flow_cache or program in OURS:              # ours may change on disk: read again (it is fast)
         try:
-            os.remove(os.path.join(FLOW_DIR, flow_key(program) + ".json"))
-        except OSError:
-            pass
-    if program not in flow_q and flow_busy[0] != program and (force or flow_doc(program) is None):
-        flow_q.append(program); flow_err.pop(program, None)
-
-
-def flow_worker():
-    while True:
-        if flow_q and not S["running"]:
-            prog = flow_q.pop(0); flow_busy[0] = prog
-            code, out = sh(["python", os.path.join(HERE, "flowtrace.py"), prog], cwd=HERE, timeout=240)
-            if code != 0 or flow_doc(prog) is None:
-                flow_err[prog] = out.strip()[-300:] or "failed"
-            flow_busy[0] = None
-        time.sleep(0.5)
+            doc = flowcode.build(program)
+            doc.update(label=label_of(program), commit=our_sha.get(program, program))
+            flow_cache[k] = doc; flow_err.pop(program, None)
+        except Exception as e:
+            flow_err[program] = repr(e)[:300]
+            return None
+    return flow_cache[k]
 
 
 def load_runs():
@@ -421,7 +403,9 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .fb{border-radius:10px;padding:8px 10px;border:1px solid #3a4150;background:#1a1f27}
  .fb.code{border-color:#5b4fc4;background:#211f38}.fb.end{border-color:#b55a3a;background:#2e1f1a}
  .fb .ft{font-weight:700;font-size:14px}.fb .tm{font-size:12px;color:#aab;margin-right:6px;direction:ltr;display:inline-block}
- .fb ul{margin:4px 0 0;padding-right:18px;font-size:13px}.fb li.chg{background:#5a4a12;border-radius:4px}
+ .fb ul{margin:4px 0 0;padding-right:18px;font-size:13px;direction:rtl}.fb li{text-align:right;font-size:13px;margin:1px 0}
+ .fb li b{font-weight:600;color:#cfd6e4}.fb .cd{direction:ltr;unicode-bidi:isolate;display:inline;font-family:Consolas,monospace;font-size:12px}
+ .fb.params{border-color:#2f6f5f;background:#18262a}.fb.helper{border-color:#4a6fa8;background:#1b2433}.fb li.chg{background:#5a4a12;border-radius:4px}
  .fb .nt{font-size:11px;color:#8b93a3;direction:ltr;text-align:left;margin-top:4px;white-space:pre-wrap}
  .farr{text-align:center;color:#6b7383;font-size:14px;line-height:12px;margin:2px 0}
 </style></head><body><div class="page">
@@ -446,8 +430,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div class="card" style="margin-top:10px"><h2>תרשים זרימה של האפשרות שנבחרה</h2>
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
   <span style="font-size:13px;color:#aab">השווה ל:</span><select id="cmp" style="flex:1;min-width:220px"></select>
-  <button class="small" id="rebuild" onclick="post('/flow',{program:$('prog').value}).then(()=>flowLoad())">בנה מחדש</button>
- </div>
+  </div>
  <div class="mixnote" id="flowhead"></div>
  <div id="flow" class="flow"></div>
 </div>
@@ -461,7 +444,7 @@ const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; const VIEW=!!window.VIEW;
-if(VIEW){ ['stop','w_drone','rebuild'].forEach(i=>$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
+if(VIEW){ ['stop','w_drone'].forEach(i=>$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
  if(VIEW) return;
@@ -549,15 +532,24 @@ async function flowLoad(){
 }
 const GH='https://github.com/oricohen792/cave-drone-gz/commit/';
 const shaOf=d=>String(d.commit||'').replace('+','');
+const flat=(t,o=[])=>{ (t||[]).forEach(n=>{ o.push(n.t); flat(n.kids,o); }); return o; };
+const KW=/^(אחרת אם |אם |אחרת:|חוזר על זה כל עוד |לכל |מחזיר |נועל ייחוס: |שלט: |ARM: |יוצא מהלולאה|חוזר$)(.*)$/;
+const HEB=/^[\u0590-\u05FF]/;
+const part=x=>HEB.test(x)?'<span>'+esc(x)+'</span>':'<span class="cd">'+esc(x)+'</span>';
+function lineHtml(t){                                   // Hebrew words right-to-left, the code itself left-to-right
+ const m=KW.exec(t); if(!m) return part(t);
+ return '<b>'+esc(m[1].trim())+'</b> '+(m[2]?part(m[2]):'');
+}
+function treeHtml(t,olines){
+ return '<ul>'+t.map(n=>'<li'+(olines&&!olines.includes(n.t)?' class="chg"':'')+(n.remote?' style="color:#8fd18f"':'')+'>'+lineHtml(n.t)+(n.kids&&n.kids.length?treeHtml(n.kids,olines):'')+'</li>').join('')+'</ul>';
+}
 function blockHtml(b,other,sha){
- const same=other&&other.find(x=>x.title===b.title), olines=same?same.lines:null;
- const li=b.lines.map(l=>'<li'+(other&&(!olines||!olines.includes(l))?' class="chg"':'')+'>'+esc(l)+'</li>').join('');
- const nt=(b.notes||[]).length?'<div class="nt">'+esc(b.notes.join('\\n'))+'</div>':'';
- return '<div class="fb '+b.kind+'"><span class="ft">'+esc(PH[b.title]||b.title)+'</span><span class="tm">'+esc(b.time)+'</span><span class="tm" style="float:left">'+esc(sha)+'</span><ul>'+li+'</ul>'+nt+'</div>';
+ const same=other&&other.find(x=>x.title===b.title), olines=other?(same?flat(same.tree):[]):null;
+ return '<div class="fb '+b.kind+'"><span class="ft">'+esc(b.title)+'</span><span class="tm">'+esc(b.time)+'</span><span class="tm" style="float:left">'+esc(sha)+'</span>'+treeHtml(b.tree,olines)+'</div>';
 }
 function colHtml(r,other,name){
  if(!r) return '';
- if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'לא הצלחתי לבנות: '+esc(r.error):(r.flying?'ייבנה אחרי הטיסה':'בונה תרשים (הרצה על הקלטה, בלי רחפן)... כ-20 שניות'))+'</div></div>';
+ if(!r.doc) return '<div class="fcol"><h3>'+esc(name)+'</h3><div class="mixnote">'+(r.error?'לא הצלחתי לקרוא את הקוד: '+esc(r.error):'טוען...')+'</div></div>';
  const d=r.doc;
  const sha=shaOf(d), dirty=String(d.commit||'').includes('+');
  const head='<div style="font-size:15px;font-weight:700;margin-bottom:2px">קומיט <a href="'+GH+sha+'" target="_blank" style="direction:ltr;display:inline-block">'+esc(sha)+(dirty?' (+ שינויים שלא נשמרו)':'')+'</a></div>';
@@ -566,7 +558,7 @@ function colHtml(r,other,name){
 function drawFlow(ra,rb){
  const two=!!$('cmp').value; $('flow').className='flow'+(two?' two':'');
  const d=(ra&&ra.doc)||(rb&&rb.doc);
- $('flowhead').textContent=d?('נבנה מההתנהגות של הקוד: הרצה על ההקלטה "'+d.recording+'" עם רחפן מדומה, ורישום כל פקודות השלט (גז, עלרוד, גלגול, סיבוב, דגלי המראה/נחיתה, כיבוי). '+(two?'שורות מסומנות = שונות בין שתי הגרסאות.':'')):'';
+ $('flowhead').textContent=d?('נקרא מקוד המקור בלבד (שום דבר לא רץ): התנאים והלולאות שמובילים לפקודות השלט. בירוק = פקודה לשלט (דגלי המראה/נחיתה, כיבוי, מקלות). '+(two?'בצהוב = שורות שאין בגרסה השנייה.':'')):'';
  $('flow').innerHTML=colHtml(ra,two&&rb&&rb.doc,(ra&&ra.doc&&ra.doc.label)||$('prog').selectedOptions[0]?.textContent||'')+(two?colHtml(rb,ra&&ra.doc,$('cmp').selectedOptions[0]?.textContent||''):'');
 }
 function flowOptions(opts){
@@ -733,10 +725,8 @@ class H(BaseHTTPRequestHandler):
             from urllib.parse import unquote
             prog = unquote(self.path.split("=", 1)[1])
             doc = flow_doc(prog)
-            if doc is None and prog in [o[0] for o in options()]:
-                flow_want(prog)
-            self._send(200, json.dumps(dict(doc=doc, building=prog == flow_busy[0], queued=prog in flow_q,
-                                            error=flow_err.get(prog), flying=S["running"]), ensure_ascii=False).encode("utf-8"))
+            self._send(200, json.dumps(dict(doc=doc, building=False, queued=False, error=None if doc else (flow_err.get(prog) or "אין תרשים"),
+                                            flying=False), ensure_ascii=False).encode("utf-8"))
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
             allowed = {r.get(k) for r in load_runs() for k in ("video", "csv", "reference")}
@@ -786,10 +776,6 @@ class H(BaseHTTPRequestHandler):
             threading.Thread(target=run_flight, args=(prog,), daemon=True).start()
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
-        elif self.path == "/flow":
-            prog = str(d.get("program", ""))
-            if prog in [o[0] for o in options()]:
-                flow_want(prog, force=True)
         elif self.path == "/wifi":
             if not S["running"]:
                 threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
@@ -815,7 +801,7 @@ def watch():
 if __name__ == "__main__":
     drone, video = ufo_fly.Drone(), ufo_fly.Video()
     refresh_ours()                                        # our commit numbers are local: show them from the start
-    for target in (watch, telemetry, refresh_commits, flow_worker):
+    for target in (watch, telemetry, refresh_commits):
         threading.Thread(target=target, daemon=True).start()
     start_relay()
     print(f"flight console: http://localhost:{PORT}")
