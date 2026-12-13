@@ -34,7 +34,7 @@ OURS = {"ref": "שלנו: תמונת ייחוס קבועה + תיקון סיבו
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png"}
 
 drone = video = None
-S = dict(running=False, pre=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
+S = dict(running=False, pre=False, arming=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -286,7 +286,25 @@ def run_flight(program):
         if keys.q:                                       # stopped before takeoff: nothing flew, nothing to pack
             keys.q.clear(); S.update(running=False, pre=False); log("בוטל לפני ההמראה"); return
         time.sleep(0.02)
-    S["pre"] = False
+    # ARM by the infrastructure (the throttle gesture found on 2026-12-13): no takeoff program from here on.
+    # The code gets armed, idling motors and drone.armed = True; a TAKEOFF flag it sends is not passed on.
+    S["pre"] = False; S["arming"] = True
+    log("ARM: גז 0, 255, 0")
+    for thr_arm, secs_arm in ((0, 1.0), (255, 0.5), (0, 1.5)):
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr_arm)
+        t_arm = time.time()
+        while time.time() - t_arm < secs_arm:
+            if keys.q:
+                k = keys.q.pop(0); keys.q.clear()
+                drone.emergency(); time.sleep(1.6)
+                S.update(running=False, arming=False); log("נעצר בזמן ה-ARM, מנועים כבויים"); return
+            time.sleep(0.02)
+    S["arming"] = False
+    drone.armed = True
+    real_press = drone.press
+    drone.press = lambda flag, secs: log("דגל המראה לא נשלח (מצב ARM)") if flag == ufo_fly.TAKEOFF else real_press(flag, secs)
     S["current"]["started"] = time.time()
     out_dir, reason = None, ""
     log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
@@ -309,6 +327,11 @@ def run_flight(program):
             land_like_code()
         except Exception:
             drone.emergency()
+    drone.armed = False
+    try:
+        del drone.press                                  # back to the class method
+    except AttributeError:
+        pass
     out_dir = out_dir or (S["current"] or {}).get("dir")
     held = next((ln.split("held", 1)[1].split("|")[0].strip() for ln in reversed(S["log"]) if "held" in ln), "")
     entry.update(result=str(reason), held=held, id=os.path.basename(out_dir) if out_dir else "", airtime=round(time.time() - S["current"]["started"], 1))
@@ -452,7 +475,7 @@ async function tick(){
   if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
   if(mode==='replay'){ const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
-  $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
+  $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
   const onD=s.ssid===s.drone_ssid;

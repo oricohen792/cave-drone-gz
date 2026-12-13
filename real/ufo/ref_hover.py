@@ -30,6 +30,10 @@ MIN_OK = 25            # matched points needed to trust a measurement
 REKEY_BELOW = 90       # carry frame refreshed when its own match gets this thin
 LIFTOFF_S = 2.6        # seconds after the takeoff command before matching starts (liftoff is at about 2.8)
 FIND_BY_S = 6.5        # land if the reference was never seen by then
+# armed by the infrastructure (no takeoff program): direct throttle, the code lifts off itself
+CLIMB_START, CLIMB_STEP, CLIMB_GIVE_UP = 60, 10, 6.0   # throttle offset, +step every 0.5 s, give up after (s)
+LIFT_PX = 6            # the floor picture moved this much = it left the floor
+HOVER_BELOW = 10       # after liftoff the throttle is centred this much under the liftoff value
 YAW_LIMIT, YAW_TRIM_LIMIT = 45, 40
 
 
@@ -104,9 +108,12 @@ def fly(drone, video, secs, ctl, tracker, msvcrt):
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
     log.writerow("t phase ok how x y s n yaw pitch thr yaw_trim".split())
     vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
-    drone.press(TAKEOFF, TAKEOFF_S)
+    armed = bool(getattr(drone, "armed", False))
+    if not armed:
+        drone.press(TAKEOFF, TAKEOFF_S)
     t0 = time.time()
-    last, last_t, lost_since, reason, found_t, phase, t_land = None, t0, None, None, None, "takeoff", None
+    last, last_t, lost_since, reason, found_t, phase, t_land = None, t0, None, None, None, ("climb" if armed else "takeoff"), None
+    floor_f, ramp, hover_thr, t_lift = None, 0, 0, None
     while True:
         now = time.time()
         if phase != "land" and (reason is not None or (found_t is not None and now - found_t > secs)):
@@ -127,7 +134,35 @@ def fly(drone, video, secs, ctl, tracker, msvcrt):
         t = now - t0
         yaw, pitch, thr = 0, 0, 0
         m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0, how="floor")
-        if t >= LIFTOFF_S:
+        if armed and phase == "climb":
+            # level sticks, throttle ramps up until the floor picture moves: that is liftoff
+            ramp = min(127, CLIMB_START + int(t / 0.5) * CLIMB_STEP); thr = ramp
+            f = tracker.r.vh._feat(fr)
+            if floor_f is None:
+                floor_f = f
+            elif f is not None:
+                q = tracker.r.vh._between(floor_f, f)
+                if q is not None and q[3] >= 25 and (abs(q[0]) > LIFT_PX or abs(q[1]) > LIFT_PX):
+                    hover_thr, t_lift, phase = ramp - HOVER_BELOW, now, "search"
+                    note(f"refhover: liftoff at {t:.2f} s, throttle {ramp:+d}, holding around {hover_thr:+d}")
+            if phase == "climb" and t > CLIMB_GIVE_UP:
+                reason = f"no liftoff in {CLIMB_GIVE_UP:.0f} s (throttle reached {ramp:+d})"
+        elif armed and phase in ("search", "hold"):
+            # from liftoff on: correct at once, throttle around the value it lifted at
+            m = tracker.measure(fr)
+            if m["ok"]:
+                if found_t is None:
+                    found_t = now; phase = "hold"; note(f"refhover: reference found {now - t_lift:.2f} s after liftoff ({m['n']} points, {m['how']})")
+                lost_since = None
+                yaw, pitch, thr = ctl.step(m, dt); thr = hover_thr + thr
+                if phase == "hold":
+                    reason = fence(m, now - found_t)
+            else:
+                yaw, pitch, thr = ctl.blind(); thr = hover_thr - 5
+                lost_since = lost_since or now
+                if phase == "hold" and now - lost_since > 1.0: reason = "picture lost for 1 s"
+                if found_t is None and now - t_lift > 3.5: reason = "reference never seen in 3.5 s after liftoff"
+        elif not armed and t >= LIFTOFF_S:
             m = tracker.measure(fr)
             if m["ok"]:
                 if found_t is None:
