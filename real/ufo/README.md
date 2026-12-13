@@ -111,7 +111,7 @@ python ufo_session.py rise10.py --hover 120 --pitch-trim -30
 ```
 
 `--hover` / `wall_hover.py --fly N`: hold for N seconds after lock (default 120). Picture locked `--settle`
-seconds after start (default 1.5). `--pitch-trim` is a constant pitch stick offset from center 128 (negative =
+seconds after start (default 5). `--pitch-trim` is a constant pitch stick offset from center 128 (negative =
 lean back); this airframe creeps forward, so values like `-30` or `-40` are used. `Anchor` keeps the lock alive
 with intermediate frames when the match gets thin.
 
