@@ -1,11 +1,11 @@
-"""Wall hover (phase 3): lock a front-camera wall reference when climb has stopped, then hold with
-clamped PD + slow trim so gradual stick offsets still beat natural drift.
+"""Wall hover (phase 3): lock a front-camera wall reference at takeoff start, hold with clamped PD + trim.
 
-Detect first climb (vy > ~40 px/s). 0.5 s later command throttle-down to stop gaining altitude, then lock
-when |vy_ema| stays <= 12 px/s for 4 samples. Every frame is saved and pushed.
+Reference at t=0. For the first ALT_RELOCK_S seconds ignore image-y (altitude) so takeoff climb is not
+fought; then lock a fresh reference and enable full x/y/s hold. On match failure, the current frame becomes
+the new reference (hard re-anchor) and control continues.
 
-Takeoff: if drone.armed (console ARM), ramp throttle until climb is seen; else press the TAKEOFF flag.
-When armed, hold throttle is centered on liftoff_thr - HOVER_BELOW (128 is not hover after ARM).
+Takeoff: if drone.armed (console ARM), ramp throttle during the takeoff window; else press TAKEOFF.
+When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 
 Signs (front camera, same as vision_hold / rise10):
   picture right (x > 0)  -> drone drifted left  -> roll right  (+)
@@ -306,49 +306,29 @@ def fence(m, min_ok):
     return None
 
 
-# Lock when climb (image-y rate) has nearly stopped — after actively cutting the climb.
-# Picture-down (y > 0) means the drone climbed. ~12 px/s is well below climb rates in flight logs.
-VY_LOCK_THRESH_PX_S = 12.0
-VY_CLIMB_PX_S = 40.0  # first climb = vy above this (not |vy|; ignores pad noise / brief dips)
-VY_LOCK_STREAK = 4  # consecutive calm samples (~0.3–0.5 s)
-STOP_CLIMB_AFTER_S = 0.5  # after first climb, wait this long then cut throttle
-STOP_CLIMB_THR = -20  # unarmed: stick offset to stop gaining altitude
-LOCK_GIVE_UP_S = 20.0  # abort if never calm enough to lock
-# Armed (console): no TAKEOFF flag — ramp thr until wall climb, then hold around hover_thr.
-CLIMB_START, CLIMB_STEP, CLIMB_GIVE_UP = 60, 10, 6.0
+# t=0 reference; ignore altitude (image-y) until this many seconds, then re-lock and enable y.
+ALT_RELOCK_S = 1.0
+# Armed (console): no TAKEOFF flag — ramp thr during takeoff window, then hold around hover_thr.
+CLIMB_START, CLIMB_STEP = 60, 10
 HOVER_BELOW = 10  # hover_thr = liftoff_ramp - HOVER_BELOW
 
 
-def frame_to_frame_shift(rise, prev_gray, frame):
-    """Measure (tx, ty, s, n) of prev_gray -> frame using the same matcher as hold."""
-    if prev_gray is None:
-        return None
-    old = rise.ref
-    rise.ref = prev_gray
-    try:
-        p, _g = rise.measure(frame)
-    finally:
-        rise.ref = old
-    return p
-
-
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
-    """Takeoff (TAKEOFF flag or armed thr ramp), cut climb 0.5s after first upward vy, lock, PD hold.
+    """Lock wall ref at first frame; ignore y for ALT_RELOCK_S; re-lock; full hold. Re-anchor on match fail.
 
-    `settle` is kept as CLI compatibility but ignored for lock timing (vy-based lock).
-    If drone.armed (console), TAKEOFF is not used; throttle ramps until wall climb is seen.
+    `settle` is kept as CLI compatibility but ignored (timing is ALT_RELOCK_S).
+    If drone.armed (console), TAKEOFF is not used; throttle ramps during the takeoff window.
     """
     from ufo_fly import TAKEOFF, TAKEOFF_S
 
-    del settle  # lock is vy-based; argument retained so callers need not change
+    del settle  # altitude re-lock timing is ALT_RELOCK_S; argument retained for callers
     armed = bool(getattr(drone, "armed", False))
     anchor, rise = make_anchor(matcher_path)
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
-        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | "
-        f"{'thr ramp until climb' if armed else 'TAKEOFF flag'}; after climb wait "
-        f"{STOP_CLIMB_AFTER_S:.1f}s then cut; lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} "
-        f"for {VY_LOCK_STREAK} frames"
+        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0, ignore y for "
+        f"{ALT_RELOCK_S:.1f}s then re-lock; match-fail -> new ref; "
+        f"{'thr ramp while takeoff' if armed else 'TAKEOFF flag'}"
     )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
@@ -356,7 +336,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     log.writerow(
         (
             "t phase ok x y s n rekeys "
-            "vx vy vs vy_ff vy_ema vy_streak seen_climb armed hover_thr "
+            "vx vy vs ignore_y armed hover_thr "
             "roll pitch thr trim_r trim_p trim_t"
         ).split()
     )
@@ -371,20 +351,15 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         drone.press(TAKEOFF, TAKEOFF_S)
     t0 = time.time()
 
-    locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
-    lock_t = None
-    end = t0 + LOCK_GIVE_UP_S + secs  # until lock, then rewritten to lock_t + secs
+    last, last_t, reason = None, time.time(), None
+    alt_locked = False  # False until ALT_RELOCK_S re-lock (full x/y/s)
+    alt_lock_t = None
+    end = t0 + ALT_RELOCK_S + secs
     ctrl.reset_motion()
 
-    prev_gray = None
-    vy_ff = 0.0
-    vy_ema = 0.0
-    vy_streak = 0
-    ff_n = 0
-    climb_t = None  # wall-clock when first positive climb was seen
-    stopping = False
     ramp = 0
-    hover_thr = 0  # armed: liftoff_ramp - HOVER_BELOW; unused when not armed
+    hover_thr = 0
+    hard_rekeys = 0  # match-fail hard re-anchors (separate from Anchor soft rekeys)
 
     while time.time() < end and reason is None:
         if msvcrt is not None and msvcrt.kbhit():
@@ -408,7 +383,6 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         t_rel = now - t0
         vw.write(cv2.resize(fr, (320, 240)))
 
-        # Keep every camera frame we process (before and after lock).
         frame_i += 1
         save_flow_frame(fr, frames_dir, frame_i, t_rel)
 
@@ -416,112 +390,65 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         pitch = int(ctrl.pitch_bias)
         m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
         info = dict(vx=0.0, vy=0.0, vs=0.0, trim_r=ctrl.trim[0], trim_p=ctrl.trim[1], trim_t=ctrl.trim[2])
-        phase = "hold" if locked else "wait_climb"
+        ignore_y = not alt_locked
 
-        # Frame-to-frame vertical rate (picture down = climbed) for lock decision + logging.
-        p_ff = frame_to_frame_shift(rise, prev_gray, fr) if dt > 0.02 else None
-        if p_ff is not None and p_ff[3] >= getattr(rise, "min_ok", 8):
-            vy_ff = p_ff[1] / dt
-            ff_n = p_ff[3]
-            vy_ema = 0.6 * vy_ema + 0.4 * vy_ff if climb_t is not None or vy_streak else vy_ff
-            if climb_t is None and vy_ema >= VY_CLIMB_PX_S:
-                climb_t = now
+        # First usable frame: lock reference at t≈0.
+        if rise.ref is None:
+            n0 = anchor.lock(fr)
+            if n0 < getattr(rise, "lock_min", 15):
+                rise.ref = None
+                note(f"wall_hover: t0 ref weak ({n0} points); keep trying")
+            else:
+                save_reference_frame(fr, out)
+                note(f"wall_hover: t0 reference on {n0} points (ignore y until {ALT_RELOCK_S:.1f}s)")
+            # Fall through: may still ramp thr this tick when armed.
+
+        if rise.ref is not None and not alt_locked and t_rel >= ALT_RELOCK_S:
+            n1 = anchor.lock(fr)
+            ctrl.reset_motion()
+            if n1 < getattr(rise, "lock_min", 15):
+                note(f"wall_hover: altitude re-lock weak ({n1} points); retry next frame")
+            else:
+                alt_locked = True
+                alt_lock_t = now
+                end = alt_lock_t + secs
                 if armed:
                     hover_thr = max(-127, ramp - HOVER_BELOW)
+                save_reference_frame(fr, out)
                 note(
-                    f"wall_hover: climb seen at t={t_rel:.2f}s (vy_ema={vy_ema:+.1f} px/s"
-                    f"{f', hover_thr={hover_thr:+d}' if armed else ''})"
+                    f"wall_hover: altitude reference at t={t_rel:.2f}s on {n1} points "
+                    f"(y enabled{f', hover_thr={hover_thr:+d}' if armed else ''})"
                 )
-            if stopping and abs(vy_ema) <= VY_LOCK_THRESH_PX_S:
-                vy_streak += 1
-            else:
-                vy_streak = 0
-        else:
-            vy_ff = float("nan")
-            ff_n = 0 if p_ff is None else p_ff[3]
-            # Do not break streak on a single failed match; update climb / reset on clear fast climb.
-            if p_ff is not None and p_ff[3] >= 4 and dt > 0.02:
-                rough = p_ff[1] / dt
-                if climb_t is None and rough >= VY_CLIMB_PX_S:
-                    climb_t = now
-                    if armed:
-                        hover_thr = max(-127, ramp - HOVER_BELOW)
-                    note(
-                        f"wall_hover: climb seen at t={t_rel:.2f}s (vy_rough={rough:+.1f} px/s"
-                        f"{f', hover_thr={hover_thr:+d}' if armed else ''})"
-                    )
-                if abs(rough) > 2 * VY_LOCK_THRESH_PX_S:
-                    vy_streak = 0
-                    vy_ema = 0.6 * vy_ema + 0.4 * rough
 
-        prev_gray = rise._gray(fr)
+        phase = "hold" if alt_locked else ("takeoff" if rise.ref is not None else "wait_ref")
 
-        if not locked:
-            if climb_t is None:
-                if armed:
-                    # Direct throttle: ramp until wall climb is seen (console blocks TAKEOFF).
-                    phase = "climb_ramp"
-                    ramp = min(127, CLIMB_START + int(t_rel / 0.5) * CLIMB_STEP)
-                    thr = ramp
-                    if t_rel >= CLIMB_GIVE_UP:
-                        reason = f"no climb in {CLIMB_GIVE_UP:.0f}s (throttle reached {ramp:+d})"
-                else:
-                    phase = "wait_climb"
-            elif now < climb_t + STOP_CLIMB_AFTER_S:
-                phase = "coast_climb"
-                if armed:
-                    thr = ramp  # keep liftoff thr briefly before cutting
-            else:
-                stop_thr = hover_thr if armed else STOP_CLIMB_THR
-                if not stopping:
-                    note(
-                        f"wall_hover: stop-climb at t={t_rel:.2f}s "
-                        f"({STOP_CLIMB_AFTER_S:.1f}s after climb; thr {stop_thr:+d})"
-                    )
-                stopping = True
-                phase = "stop_climb"
-                thr = stop_thr
-            calm = (
-                stopping
-                and vy_streak >= VY_LOCK_STREAK
-                and abs(vy_ema) <= VY_LOCK_THRESH_PX_S
-            )
-            if calm:
-                n = anchor.lock(fr)
-                if n < getattr(rise, "lock_min", 15):
-                    note(f"wall_hover: calm but not enough detail ({n} points); keep waiting")
-                    vy_streak = 0
-                else:
-                    locked = True
-                    lock_t = now
-                    end = lock_t + secs
-                    ctrl.reset_motion()
-                    save_reference_frame(fr, out)
-                    phase = "hold"
-                    note(
-                        f"wall_hover: LOCKED at t={t_rel:.2f}s on {n} points "
-                        f"(vy_ema={vy_ema:+.1f} px/s, streak={vy_streak}"
-                        f"{f', hover_thr={hover_thr:+d}' if armed else ''})"
-                    )
-            elif climb_t is not None and t_rel >= LOCK_GIVE_UP_S:
-                reason = (
-                    f"no calm lock in {LOCK_GIVE_UP_S:.0f}s "
-                    f"(seen_climb={int(climb_t is not None)} stopping={int(stopping)} "
-                    f"vy_ema={vy_ema:+.1f} px/s streak={vy_streak})"
-                )
-        else:
+        if rise.ref is not None:
             m = anchor.update(fr)
             if not m["ok"]:
-                lost_since = lost_since or now
-                if now - lost_since > 1.0:
-                    reason = "picture lost for 1 s"
+                # Match failed: current frame becomes the new home; keep flying.
+                n_re = anchor.lock(fr)
+                hard_rekeys += 1
+                ctrl.reset_motion()
+                note(
+                    f"wall_hover: match fail at t={t_rel:.2f}s -> new ref "
+                    f"({n_re} points, hard_rekeys={hard_rekeys})"
+                )
+                m = dict(ok=True, x=0.0, y=0.0, s=1.0, n=n_re)
             else:
-                lost_since = None
-                (roll, pitch, thr), info = ctrl.step(m["x"], m["y"], m["s"], dt)
-                if armed:
-                    # After ARM, 128 is not hover — center on the thr that lifted us.
-                    thr = int(max(-127, min(127, hover_thr + thr)))
-                reason = fence(m, anchor.min_ok)
+                x_cmd, y_cmd, s_cmd = m["x"], (0.0 if ignore_y else m["y"]), m["s"]
+                (roll, pitch, thr), info = ctrl.step(x_cmd, y_cmd, s_cmd, dt)
+                if alt_locked:
+                    reason = fence(
+                        dict(ok=True, x=m["x"], y=m["y"], s=m["s"], n=m["n"]),
+                        anchor.min_ok,
+                    )
+
+        if armed and not alt_locked:
+            # Direct throttle during takeoff window (console blocks TAKEOFF).
+            ramp = min(127, CLIMB_START + int(t_rel / 0.5) * CLIMB_STEP)
+            thr = ramp
+        elif armed and alt_locked:
+            thr = int(max(-127, min(127, hover_thr + thr)))
 
         log.writerow(
             [
@@ -532,14 +459,11 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 f"{m['y']:.1f}",
                 f"{m['s']:.3f}",
                 m["n"],
-                anchor.rekeys,
+                anchor.rekeys + hard_rekeys,
                 f"{info.get('vx', 0):.1f}",
                 f"{info.get('vy', 0):.1f}",
                 f"{info.get('vs', 0):.3f}",
-                f"{vy_ff:.1f}" if vy_ff == vy_ff else "",
-                f"{vy_ema:.1f}",
-                vy_streak,
-                int(climb_t is not None),
+                int(ignore_y),
                 int(armed),
                 hover_thr if armed else "",
                 roll,
@@ -555,18 +479,17 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
         elif int(t_rel * 5) != int((t_rel - dt) * 5):
             print(
-                f"{phase:12} t={t_rel:5.2f} vy_ema={vy_ema:+6.1f} streak={vy_streak} "
-                f"climb={int(climb_t is not None)} stop={int(stopping)} armed={int(armed)} "
+                f"{phase:12} t={t_rel:5.2f} ignore_y={int(ignore_y)} "
                 f"ok={m['ok']} x{m['x']:+6.1f} y{m['y']:+6.1f} "
                 f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d}"
             )
 
     vw.release()
-    held = max(0.0, time.time() - lock_t) if lock_t else 0.0
+    held = max(0.0, time.time() - alt_lock_t) if alt_lock_t else 0.0
     end_reason = reason or "time is up"
     note(
         f"wall_hover end: {end_reason} | held {held:.1f}s/{secs:.0f}s | "
-        f"anchors {anchor.rekeys} | black box: {out}"
+        f"soft_rekeys {anchor.rekeys} hard_rekeys {hard_rekeys} | black box: {out}"
     )
     save_trim(ctrl.trim, source=out)
     note(f"wall_hover: saved {frame_i} frames under {frames_dir}")
