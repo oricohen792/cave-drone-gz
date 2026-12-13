@@ -361,7 +361,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div class="note" id="note"></div>
 <div class="live">
- <div><img id="cam" src="/stream" alt="וידאו חי מהרחפן"></div>
+ <div><img id="cam" src="/stream" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video></div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
   <h2 style="margin-top:10px">הקופסה השחורה, חי</h2><div class="kv" id="tele"></div>
@@ -369,7 +369,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
  <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
- <video id="player" controls style="display:none"></video><div class="note" id="playing"></div></div>
+ </div>
 </div>
 <script>
 const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
@@ -378,19 +378,42 @@ const key=k=>post('/key',{k});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false;
 function runStop(){
+ if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
  if(isRunning){ key('land'); return; }
  const o=$('prog').selectedOptions[0]; if(o&&confirm('להריץ את: '+o.textContent+'?')) post('/fly',{program:$('prog').value});
 }
 document.addEventListener('keydown',e=>{ if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
-function play(v,t){ const p=$('player'); p.style.display='block'; p.src='/media/'+v; p.play(); $('playing').textContent='מנגן: '+t; p.scrollIntoView({block:'nearest'}); }
+let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
+function live(){ mode='live'; rec=null; const v=$('rv'); v.pause(); v.style.display='none'; $('cam').style.display='block'; }
+async function openRun(i){
+ const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
+ if(isRunning) return;                                   // never while something flies
+ mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block';
+ v.src='/media/'+x.video; v.currentTime=0;
+ recRows=[]; recHead=[];
+ if(x.csv){ const t=await (await fetch('/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
+ showRec(); window.scrollTo({top:0,behavior:'smooth'});
+}
+function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
+function showRec(){
+ const x=rec; if(!x) return;
+ $('cur').innerHTML=kv({'קומיט':x.commit||x.program,'מה רץ':x.label,'מתי':x.when,'שניות (קוד)':x.secs,'נטייה (קוד)':x.trim,'איך נגמר':x.result,'החזיק':x.held});
+ const t=recRow()||{};
+ const pick={'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,'סיבוב':t.yaw,'גלגול':t.roll,'עלרוד':t.pitch,'גז':t.thr};
+ Object.keys(pick).forEach(k=>{ if(pick[k]===undefined||pick[k]==='') delete pick[k]; });
+ $('tele').innerHTML=Object.keys(pick).length?kv(pick):'<b>אין קופסה שחורה לריצה הזו</b><span></span>';
+ const v=$('rv'); $('status').textContent='צפייה בריצה '+x.when+' | '+v.currentTime.toFixed(1)+' / '+(isFinite(v.duration)?v.duration.toFixed(1):'?')+' שניות'; $('status').style.color='#7fb0ff';
+}
+$('rv').addEventListener('timeupdate',()=>{ if(mode==='replay') showRec(); });
+$('rv').addEventListener('ended',()=>{ if(mode==='replay') showRec(); });
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
 async function runs(){
  const r=await (await fetch('/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
- $('runs').innerHTML=r.slice().reverse().map(x=>'<tr class="run">'+
+ RUNS=r; $('runs').innerHTML=r.slice().reverse().map((x,i)=>'<tr class="run" onclick="openRun('+(r.length-1-i)+')">'+
   '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
   '<td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td>'+
-  (x.video?'<a href="#" onclick="play(\\''+x.video+'\\',\\''+esc(x.when)+' '+esc(x.label).replace(/'/g,'')+'\\');return false">וידאו</a> ':'')+
-  (x.csv?'<a href="/media/'+x.csv+'" target="_blank">CSV</a> ':'')+(x.reference?'<a href="/media/'+x.reference+'" target="_blank">ייחוס</a>':'')+'</td></tr>').join('')
+  (x.video?'<span style="color:#7fb0ff">וידאו</span> ':'')+
+  (x.csv?'<a href="/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
   || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
 }
 async function tick(){
@@ -398,8 +421,11 @@ async function tick(){
   const s=await (await fetch('/state')).json();
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
     $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; }
+  $('prog').onchange=()=>{ if(mode==='replay') live(); };
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
+  if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
+  if(mode==='replay'){ const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); return; }
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
