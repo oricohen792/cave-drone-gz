@@ -349,6 +349,14 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  tr.run{cursor:pointer}tr.run:hover{background:#232c3d}
  video{width:100%;max-height:50vh;border-radius:10px;background:#000;margin-top:8px}
  a{color:#7fb0ff}
+ .quad{position:relative;width:210px;height:170px;margin:4px auto}
+ .mot{position:absolute;width:62px;height:62px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid #3a4150}
+ .mot span{font-size:16px;direction:ltr}
+ .body{position:absolute;left:83px;top:63px;width:44px;height:44px;border-radius:8px;background:#2b3340;display:flex;align-items:center;justify-content:center;font-size:20px}
+ .nose{position:absolute;left:96px;top:0;font-size:12px;color:#aab}
+ .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
+ .bar{height:10px;background:#14171c;border-radius:5px;position:relative}.bar i{position:absolute;top:0;height:10px;border-radius:5px}
+ .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog"></select>
@@ -364,7 +372,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <div><img id="cam" src="/stream" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video></div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
-  <h2 style="margin-top:10px">הקופסה השחורה, חי</h2><div class="kv" id="tele"></div>
+  <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
+  <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
@@ -397,6 +406,7 @@ async function openRun(i){
 function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
 function showRec(){
  const x=rec; if(!x) return;
+ { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); }
  $('cur').innerHTML=kv({'קומיט':x.commit||x.program,'מה רץ':x.label,'מתי':x.when,'שניות (קוד)':x.secs,'נטייה (קוד)':x.trim,'איך נגמר':x.result,'החזיק':x.held});
  const t=recRow()||{};
  const pick={'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,'סיבוב':t.yaw,'גלגול':t.roll,'עלרוד':t.pitch,'גז':t.thr};
@@ -406,6 +416,19 @@ function showRec(){
 }
 $('rv').addEventListener('timeupdate',()=>{ if(mode==='replay') showRec(); });
 $('rv').addEventListener('ended',()=>{ if(mode==='replay') showRec(); });
+function drawMix(r,p,t,y){
+ const el=$('mix'); if([r,p,t,y].every(v=>v===undefined||v===null||isNaN(v))){ el.innerHTML='<div class="mixnote">יופיע כשהקוד ישלח פקודות</div>'; return; }
+ r=+r||0; p=+p||0; t=+t||0; y=+y||0;
+ // stick offsets from 128. pitch negative = lean back (nose up: front motors faster), roll positive = right (left motors faster)
+ const M={FL:t-p+r, FR:t-p-r, RL:t+p+r, RR:t+p-r};
+ const col=v=>{const a=Math.min(1,Math.abs(v)/60); return v>=0?'rgba(60,207,90,'+(0.15+0.75*a)+')':'rgba(242,87,87,'+(0.15+0.75*a)+')';};
+ const mot=(k,name,x,yy)=>'<div class="mot" style="left:'+x+'px;top:'+yy+'px;background:'+col(M[k])+'">'+name+'<span>'+(M[k]>0?'+':'')+Math.round(M[k])+'</span></div>';
+ const yawTxt=y?('<div class="body" title="סיבוב">'+(y>0?'↻':'↺')+'</div>'):'<div class="body">·</div>';
+ const bar=(name,v,txt)=>{const w=Math.min(50,Math.abs(v)/127*50); return '<span>'+name+'</span><div class="bar"><i style="background:'+(v>=0?'#3ccf5a':'#f25757')+';'+(v>=0?'left:50%':'right:50%')+';width:'+w+'%"></i></div><span style="direction:ltr">'+(v>0?'+':'')+Math.round(v)+' '+txt+'</span>';};
+ el.innerHTML='<div class="quad"><div class="nose">▲ קדימה</div>'+mot('FL','שמאל-קדימה',0,14)+mot('FR','ימין-קדימה',148,14)+mot('RL','שמאל-אחורה',0,106)+mot('RR','ימין-אחורה',148,106)+yawTxt+'</div>'
+  +'<div class="sticks">'+bar('גז',t,t>0?'למעלה':(t<0?'למטה':''))+bar('עלרוד',p,p<0?'אחורה':(p>0?'קדימה':''))+bar('גלגול',r,r>0?'ימינה':(r<0?'שמאלה':''))+bar('סיבוב',y,y>0?'ימינה':(y<0?'שמאלה':''))+'</div>'
+  +'<div class="mixnote">המספרים במנועים הם הערכה: ערבוב X רגיל של הפקודות שהקוד שלח (סטייה מ-128). הבקר של הרחפן מערבב בעצמו ומוסיף ייצוב, ומהירות המנועים בפועל לא נמדדת.</div>';
+}
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
 async function runs(){
  const r=await (await fetch('/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
@@ -437,6 +460,7 @@ async function tick(){
   $('net').textContent=onD?(ok?'':'מחכה לתשובה ולווידאו מהרחפן...'):'המחשב לא מחובר לרשת של הרחפן';
   $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
   const t=s.tele||{};
+  if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
   $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
      'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
   $('note').textContent=[s.fetch_note,s.note].filter(Boolean).join(' | ');
