@@ -161,8 +161,8 @@ class Anchor:
         return out
 
 
-def hover(drone, video, secs, trim_p, msvcrt, settle=5.0, matcher=None):
-    """Take off, lock the picture `settle` seconds after start (default 5), hold with PD+trim."""
+def hover(drone, video, secs, trim_p, msvcrt, settle=3.0, matcher=None):
+    """Take off, lock the picture `settle` seconds after start (default 3), hold with PD+trim."""
     from wall_hover import WallHoverControl, load_trim, run_loop, DEFAULT_MATCHER
     mt = matcher or (DEFAULT_MATCHER if os.path.exists(DEFAULT_MATCHER) else None)
     # When no matcher file is given, keep ORB via PluginRise only if a path was passed; else use Rise through
@@ -173,7 +173,7 @@ def hover(drone, video, secs, trim_p, msvcrt, settle=5.0, matcher=None):
     return run_loop(drone, video, secs, ctrl, mt, msvcrt, settle=settle, fly=True)
 
 
-def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=5.0):
+def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=3.0):
     """Legacy ORB hover with the same PD+trim controller (measurements from vision_hold / Rise)."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
     from wall_hover import WallHoverControl, load_trim, save_trim, fence
