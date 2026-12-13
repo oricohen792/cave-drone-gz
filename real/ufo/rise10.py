@@ -26,6 +26,7 @@ from vision_hold import VisionHold
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEACH = os.path.join(HERE, "rise10.json")
+HOVER_DEFAULT_S = 5.0    # --hover without a number: hold this long (the 15:14 flight held 5 s)
 MIN_POINTS = 60          # reference must have at least this many matched points to start
 LOST_S = 0.4             # picture lost this long -> land
 SIDE_FENCE_PX = 80       # slid this far sideways -> land
@@ -308,7 +309,8 @@ def main():
     fly, dry, teach = "--fly" in sys.argv, "--dry" in sys.argv, "--teach" in sys.argv
     if "--hover" in sys.argv:
         # REAL FLIGHT: own takeoff + own height hold, picture locked in the air, hold place for N seconds
-        secs = float(sys.argv[sys.argv.index("--hover") + 1])
+        i = sys.argv.index("--hover")
+        secs = float(sys.argv[i + 1]) if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("-") else HOVER_DEFAULT_S
         trim = int(float(sys.argv[sys.argv.index("--pitch-trim") + 1])) if "--pitch-trim" in sys.argv else 0
         drone, video = Drone(), Video()
         flown = False

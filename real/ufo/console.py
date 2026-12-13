@@ -158,20 +158,30 @@ def save_runs(runs):
     json.dump(runs, open(RUNS, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
 
-def land_leanback(pitch_trim):
-    """LAND for 1 s, then throttle down, lean-back kept all the way, then motors off (the drone link stays up)."""
+def land_like_code():
+    """What wall_hover's main() does after run_loop (ufo_fly.Drone.land_and_stop): LAND 1 s, neutral sticks with
+    throttle 0 for 2.5 s, motors off. Only difference: the drone link is not closed, the console keeps it."""
     drone.press(ufo_fly.LAND, 1.0)
     t = time.time()
     while time.time() - t < 3.5:
         if keys.kbhit() and keys.getch() == b" ":
             break
-        with drone.lock:
-            drone.sticks.update(roll=128, yaw=128, pitch=128 + int(pitch_trim), thr=128 if time.time() - t < 1.0 else 0)
+        if time.time() - t >= 1.0:
+            with drone.lock:
+                drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
         time.sleep(0.05)
     drone.emergency(); time.sleep(1.6)
 
 
+def code_default(src, flag, fallback):
+    """The default a commit's own main() gives a command-line option, read from its source."""
+    import re
+    m = re.search(r'arg\(\s*"' + re.escape(flag) + r'"\s*,\s*(-?[0-9.]+)', src)
+    return float(m.group(1)) if m else fallback
+
+
 def load_commit(sha):
+    """-> (module, source). Imported from the commit's own file, unchanged."""
     code, src = sh(["git", "show", f"{sha}:real/ufo/wall_hover.py"], cwd=REPO)
     if code != 0:
         raise RuntimeError("cannot read wall_hover.py at " + sha)
@@ -186,7 +196,7 @@ def load_commit(sha):
     mod.csv = FlushCsv()
     real_note = mod.note
     mod.note = lambda m: (real_note(m), log(m))[0]
-    return mod
+    return mod, src
 
 
 def newest_flight_dir(since):
@@ -248,32 +258,42 @@ def pack(entry, out_dir):
     log(S["note"])
 
 
-def run_flight(program, secs, trim):
+def run_flight(program):
+    """Film, run, pack. Everything the flight does (time in the air, pitch, lock, landing) is the chosen code's
+    own: the options its main() gets when it is run with no arguments."""
     refresh_ours()
+    mod = src = None
+    if program in REF_FILES:
+        secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
+    elif program == "orb":
+        secs, trim = rise10.HOVER_DEFAULT_S, 0                  # rise10 main(): --hover, --pitch-trim 0
+    else:
+        mod, src = load_commit(program)
+        secs, trim = code_default(src, "--fly", 10.0), int(code_default(src, "--pitch-trim", 0.0))
     entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, commit=our_sha.get(program, program),
                  label=label_of(program), secs=secs, trim=trim,
                  result="", held="")
     S.update(running=True, tele={}, note="", current=dict(entry, started=time.time(), dir=None))
     keys.q.clear()
     out_dir, reason = None, ""
-    log(f"המראה: {entry['label']} | {secs:.0f} שניות | נטייה {trim:+d}")
+    log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
     try:
         if program in REF_FILES:
             ref = cv2.imread(os.path.join(HERE, REF_FILES[program]))
             reason, out_dir = ref_hover.fly(drone, video, secs, ref_hover.Control(pitch_trim=trim), ref_hover.RefTracker(ref), keys)
         elif program == "orb":
             reason, out_dir = rise10.hover_flight(drone, video, secs, trim, keys)
-        else:
-            mod = load_commit(program)
+        else:                                    # as in its main(): controller, matcher, run_loop, then its landing
             ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
-            reason, out_dir = mod.run_loop(drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys, fly=True)
+            kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
+            reason, out_dir = mod.run_loop(drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys, fly=True, **kw)
             if reason != "stop":
-                land_leanback(trim)                     # its own landing is neutral sticks: keep the lean-back
+                land_like_code()
     except BaseException as e:                           # also SystemExit from a program's die()
         reason = "שגיאה בקוד: " + repr(e)
         log(traceback.format_exc()[-600:])
         try:
-            land_leanback(trim)
+            land_like_code()
         except Exception:
             drone.emergency()
     out_dir = out_dir or (S["current"] or {}).get("dir")
@@ -319,14 +339,11 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog"></select>
- <label>שניות<input id="secs" type="number" value="10" min="1" max="120"></label>
- <label>נטייה אחורה<input id="trim" type="number" value="-30" min="-90" max="30"></label>
  <button id="fly" onclick="fly()">המראה</button>
  <button id="stop" onclick="key('stop')">עצור מנועים (רווח)</button>
  <button id="land" onclick="key('land')">נחיתה</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
- <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">רשת הרחפן</button>
- <button class="small" id="w_home" onclick="post('/wifi',{to:'home'})">רשת הבית</button>
+ <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
  <span id="lamps" style="display:flex;gap:6px"></span>
  <span id="net" style="font-size:13px;color:#aab"></span>
 </div>
@@ -339,7 +356,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <div id="log"></div></div>
 </div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
- <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות</th><th>נטייה</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
+ <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
  <video id="player" controls style="display:none"></video><div class="note" id="playing"></div></div>
 </div>
 <script>
@@ -347,7 +364,7 @@ const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns=
 const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>post('/key',{k});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function fly(){ const o=$('prog').selectedOptions[0]; if(o&&confirm('להמריא עם: '+o.textContent+'?')) post('/fly',{program:$('prog').value,secs:+$('secs').value,trim:+$('trim').value}); }
+function fly(){ const o=$('prog').selectedOptions[0]; if(o&&confirm('להמריא עם: '+o.textContent+'?')) post('/fly',{program:$('prog').value}); }
 document.addEventListener('keydown',e=>{ if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 function play(v,t){ const p=$('player'); p.style.display='block'; p.src='/media/'+v; p.play(); $('playing').textContent='מנגן: '+t; p.scrollIntoView({block:'nearest'}); }
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
@@ -369,14 +386,11 @@ async function tick(){
   $('status').textContent=s.running?('באוויר: '+Math.floor(s.elapsed)+' שניות'):(ok?'מוכן להמראה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   $('fly').disabled=s.running||!ok; $('prog').disabled=s.running;
-  const onD=s.ssid===s.drone_ssid, onH=s.ssid===s.home_ssid;
-  $('w_drone').style.background=onD?'#2fa84f':'#2b3340'; $('w_home').style.background=onH?'#2fa84f':'#2b3340';
-  $('w_drone').textContent=onD?'רשת הרחפן ✓':'רשת הרחפן'; $('w_home').textContent=onH?'רשת הבית ✓':'רשת הבית';
-  $('w_drone').disabled=$('w_home').disabled=s.running;
+  const onD=s.ssid===s.drone_ssid;
+  $('w_drone').style.display=onD?'none':''; $('w_drone').disabled=s.running;
   const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
   $('lamps').innerHTML=lamp(ok,'רחפן')+lamp(s.internet,'אינטרנט');
-  $('net').textContent=(onD?(ok?'':'ברשת של הרחפן, מחכה לתשובה ולווידאו. '):(onH?'ה-WiFi ברשת הבית: לחץ "רשת הרחפן" כדי להמריא. ':'מחליף רשת... '))
-    +(onD&&s.internet?'האינטרנט מגיע מהטלפון בכבל.':(onD?'אין אינטרנט כרגע: הטיסה תישמר ותעלה למאגר כשיחזור.':''));
+  $('net').textContent=onD?(ok?'':'מחכה לתשובה ולווידאו מהרחפן...'):'המחשב לא מחובר לרשת של הרחפן';
   $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
   const t=s.tele||{};
   $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
@@ -457,14 +471,12 @@ class H(BaseHTTPRequestHandler):
             valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
             if S["running"] or not ready or not valid:
                 self._send(409, b'{"ok":false}'); return
-            secs = max(1.0, min(120.0, float(d.get("secs", 10)))); trim = int(max(-90, min(30, float(d.get("trim", -30)))))
-            threading.Thread(target=run_flight, args=(prog, secs, trim), daemon=True).start()
+            threading.Thread(target=run_flight, args=(prog,), daemon=True).start()
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
         elif self.path == "/wifi":
             if not S["running"]:
-                name = SSID if d.get("to") == "drone" else HOME_SSID
-                threading.Thread(target=switch_wifi, args=(name,), daemon=True).start()
+                threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
         else:
             self.send_error(404); return
         self._send(200, b'{"ok":true}')
