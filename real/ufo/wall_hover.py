@@ -1,0 +1,423 @@
+"""Wall hover (phase 3): lock a front-camera wall reference, measure with wall_flow_v3, hold with
+clamped PD + slow trim so gradual stick offsets still beat natural drift.
+
+Signs (front camera, same as vision_hold / rise10):
+  picture right (x > 0)  -> drone drifted left  -> roll right  (+)
+  picture down  (y > 0)  -> drone climbed       -> throttle down (-)
+  picture grows (s > 1)  -> drone came closer   -> pitch back    (-)
+
+  python wall_hover.py --selftest
+  python wall_hover.py --dry 20                 # motors off; live corrections from the camera
+  python wall_hover.py --fly 10 --pitch-trim -40
+  python ufo_session.py wall_hover.py --fly 10 --pitch-trim -40
+
+Trim (learned lean against constant drift) is loaded/saved in trim.json.
+SPACE = motors off at once; any other key = land.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import sys
+import time
+
+import cv2
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TRIM_PATH = os.path.join(HERE, "trim.json")
+DEFAULT_MATCHER = os.path.join(HERE, "wall_flow_v3.py")
+
+
+class WallHoverControl:
+    """u = clamp(Kp*error + Kv*rate + trim). Trim integrates residual velocity (anti-drift)."""
+
+    def __init__(
+        self,
+        kp=0.25,
+        kv=0.12,
+        kp_y=0.5,
+        kv_y=0.2,
+        ks=160.0,
+        kvs=8.0,
+        ki=0.08,
+        dead_px=3.0,
+        dead_s=0.02,
+        limit=30,
+        thr_limit=40,
+        trim_limit=30,
+        pitch_bias=0.0,
+        trim=(0.0, 0.0, 0.0),
+    ):
+        self.kp, self.kv = kp, kv
+        self.kp_y, self.kv_y = kp_y, kv_y
+        self.ks, self.kvs = ks, kvs
+        self.ki = ki
+        self.dead_px, self.dead_s = dead_px, dead_s
+        self.limit, self.thr_limit = limit, thr_limit
+        self.trim_limit = trim_limit
+        self.pitch_bias = float(pitch_bias)
+        self.trim = np.array(trim, dtype=float)  # roll, pitch, thr offsets
+        if self.trim.shape != (3,):
+            t = np.zeros(3)
+            t[: min(3, len(self.trim))] = self.trim.ravel()[:3]
+            self.trim = t
+        self.prev = None
+        self.vel = np.zeros(3)
+
+    @staticmethod
+    def _dz(x, dead):
+        if abs(x) < dead:
+            return 0.0
+        return float(x - np.sign(x) * dead)
+
+    def reset_motion(self):
+        self.prev = None
+        self.vel[:] = 0
+
+    def step(self, x, y, s, dt):
+        """-> (roll, pitch, thr) stick offsets from 128, and a measurement dict."""
+        cur = np.array([float(x), float(y), float(s)], dtype=float)
+        if self.prev is not None and dt > 0.02:
+            raw = (cur - self.prev) / dt
+            # scale channel of prev/cur is absolute scale, rate is d(s)/dt
+            self.vel = 0.6 * self.vel + 0.4 * raw
+        self.prev = cur
+
+        ex = self._dz(x, self.dead_px)
+        ey = self._dz(y, self.dead_px)
+        es = self._dz(s - 1.0, self.dead_s)
+        vx, vy, vs = self.vel
+
+        if dt > 0:
+            # Integrate residual image velocity into trim (same idea as vision_hold front camera).
+            self.trim += self.ki * np.array([vx, -20.0 * vs, -vy]) * dt
+            self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
+
+        def clamp(v, lim):
+            return int(max(-lim, min(lim, v)))
+
+        roll = clamp(self.kp * ex + self.kv * vx + self.trim[0], self.limit)
+        thr = clamp(-(self.kp_y * ey + self.kv_y * vy) + self.trim[2], self.thr_limit)
+        pitch = clamp(
+            self.pitch_bias - (self.ks * es + self.kvs * vs) + self.trim[1],
+            max(self.limit, 90),
+        )
+        return (roll, pitch, thr), dict(
+            x=float(x),
+            y=float(y),
+            s=float(s),
+            vx=float(vx),
+            vy=float(vy),
+            vs=float(vs),
+            trim_r=float(self.trim[0]),
+            trim_p=float(self.trim[1]),
+            trim_t=float(self.trim[2]),
+            roll=roll,
+            pitch=pitch,
+            thr=thr,
+        )
+
+
+def load_trim(path=TRIM_PATH):
+    if not os.path.exists(path):
+        return (0.0, 0.0, 0.0)
+    try:
+        data = json.load(open(path))
+        t = data.get("trim", [0, 0])
+        out = [0.0, 0.0, 0.0]
+        for i, v in enumerate(t[:3]):
+            out[i] = float(v)
+        return tuple(out)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return (0.0, 0.0, 0.0)
+
+
+def save_trim(trim, path=TRIM_PATH, source="wall_hover"):
+    payload = {
+        "trim": [float(trim[0]), float(trim[1])]
+        + ([float(trim[2])] if len(trim) > 2 and abs(trim[2]) > 1e-6 else []),
+        "from": source,
+        "when": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    json.dump(payload, open(path, "w"), indent=2)
+    note(f"saved trim {payload['trim']} -> {path}")
+
+
+def note(msg):
+    print(msg)
+    with open(os.path.join(HERE, "wall_hover_last.txt"), "a", encoding="utf-8") as f:
+        f.write(time.strftime("%H:%M:%S ") + msg + "\n")
+
+
+def die(msg):
+    note("STOP: " + msg)
+    sys.exit(1)
+
+
+def wait_frame(video, secs=8):
+    t = time.time()
+    while video.frame is None and time.time() - t < secs:
+        time.sleep(0.1)
+    return video.frame is not None
+
+
+def make_anchor(matcher_path):
+    from rise10 import Anchor, PluginRise
+
+    gains = dict(
+        target_px=0,
+        kp=0.25,
+        kv=0.12,
+        kp_y=0.5,
+        kv_y=0.2,
+        ks=160.0,
+        kvs=8.0,
+        limit=30,
+        thr_up=30,
+        thr_down=40,
+    )
+    rise = PluginRise(matcher_path, **gains)
+    return Anchor(rise), rise
+
+
+def fence(m, min_ok):
+    if abs(m["x"]) > 100:
+        return f"slid sideways {m['x']:+.0f} px"
+    if abs(m["y"]) > 100:
+        return f"height changed {m['y']:+.0f} px"
+    if m["n"] >= 2 * min_ok and m["s"] > 1.25:
+        return f"got closer (x{m['s']:.2f})"
+    if m["n"] >= 2 * min_ok and m["s"] < 0.75:
+        return f"backed off (x{m['s']:.2f})"
+    return None
+
+
+def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=2.0, fly=True):
+    """Takeoff (if fly), lock wall in the air, PD+trim hold. Returns (reason, out_dir)."""
+    from ufo_fly import TAKEOFF, TAKEOFF_S
+
+    anchor, rise = make_anchor(matcher_path)
+    note(f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} pitch_bias={ctrl.pitch_bias:+.0f}")
+    out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
+    os.makedirs(out)
+    log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
+    log.writerow(
+        "t phase ok x y s n rekeys vx vy vs roll pitch thr trim_r trim_p trim_t".split()
+    )
+    vw = cv2.VideoWriter(
+        os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240)
+    )
+
+    if fly:
+        drone.press(TAKEOFF, TAKEOFF_S)
+        t0 = time.time()
+        t_lock = t0 + 1.5 + TAKEOFF_S + settle
+    else:
+        t0 = time.time()
+        t_lock = t0 + 0.5
+
+    locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
+    end = t_lock + secs
+    ctrl.reset_motion()
+
+    while time.time() < end and reason is None:
+        if msvcrt is not None and msvcrt.kbhit():
+            if msvcrt.getch() == b" ":
+                if fly:
+                    drone.emergency()
+                note("SPACE: motors off")
+                time.sleep(1.6)
+                return "stop", out
+            reason = "key: land"
+            break
+
+        fr = video.frame
+        if fr is None or fr is last:
+            time.sleep(0.005)
+            continue
+        now = time.time()
+        dt = now - last_t
+        last, last_t = fr, now
+        vw.write(cv2.resize(fr, (320, 240)))
+
+        roll = thr = 0
+        pitch = int(ctrl.pitch_bias)
+        m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
+        info = dict(vx=0.0, vy=0.0, vs=0.0, trim_r=ctrl.trim[0], trim_p=ctrl.trim[1], trim_t=ctrl.trim[2])
+
+        if not locked:
+            if now >= t_lock:
+                n = anchor.lock(fr)
+                if n < getattr(rise, "lock_min", 15):
+                    reason = f"not enough detail in the air ({n} points)"
+                else:
+                    locked = True
+                    ctrl.reset_motion()
+                    note(f"wall_hover: locked on {n} points")
+        else:
+            m = anchor.update(fr)
+            if not m["ok"]:
+                lost_since = lost_since or now
+                if now - lost_since > 1.0:
+                    reason = "picture lost for 1 s"
+            else:
+                lost_since = None
+                (roll, pitch, thr), info = ctrl.step(m["x"], m["y"], m["s"], dt)
+                reason = fence(m, anchor.min_ok)
+
+        log.writerow(
+            [
+                f"{now - t0:.2f}",
+                "hold" if locked else ("takeoff" if fly else "wait"),
+                int(m["ok"]),
+                f"{m['x']:.1f}",
+                f"{m['y']:.1f}",
+                f"{m['s']:.3f}",
+                m["n"],
+                anchor.rekeys,
+                f"{info.get('vx', 0):.1f}",
+                f"{info.get('vy', 0):.1f}",
+                f"{info.get('vs', 0):.3f}",
+                roll,
+                pitch,
+                thr,
+                f"{info.get('trim_r', 0):.2f}",
+                f"{info.get('trim_p', 0):.2f}",
+                f"{info.get('trim_t', 0):.2f}",
+            ]
+        )
+        if fly:
+            with drone.lock:
+                drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
+        elif locked and m["ok"] and int((now - t0) * 5) != int((now - t0 - dt) * 5):
+            print(
+                f"ok x{m['x']:+6.1f} y{m['y']:+6.1f} s{m['s']:.3f} n={m['n']:3d} "
+                f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d} "
+                f"trim[{ctrl.trim[0]:+.1f},{ctrl.trim[1]:+.1f},{ctrl.trim[2]:+.1f}]"
+            )
+
+    vw.release()
+    held = max(0.0, time.time() - t_lock) if locked else 0.0
+    note(
+        f"wall_hover end: {reason or 'time is up'} | held {held:.1f}s/{secs:.0f}s | "
+        f"anchors {anchor.rekeys} | black box: {out}"
+    )
+    save_trim(ctrl.trim, source=out)
+    return reason or "time is up", out
+
+
+def selftest():
+    """Synthetic sign check: no drone. Picture motion -> stick directions from WallHoverControl."""
+    ctrl = WallHoverControl(trim=(0, 0, 0), pitch_bias=0, ki=0.0)
+    cases = [
+        ("still", 0, 0, 1.0, lambda r, p, t: abs(r) <= 1 and abs(p) <= 1 and abs(t) <= 1),
+        ("pic right (drone left)", 20, 0, 1.0, lambda r, p, t: r > 2),
+        ("pic left (drone right)", -20, 0, 1.0, lambda r, p, t: r < -2),
+        ("pic down (climbed)", 0, 20, 1.0, lambda r, p, t: t < -2),
+        ("pic up (descended)", 0, -20, 1.0, lambda r, p, t: t > 2),
+        ("pic grew (closer)", 0, 0, 1.08, lambda r, p, t: p < -2),
+        ("pic shrank (farther)", 0, 0, 0.92, lambda r, p, t: p > 2),
+    ]
+    ok = True
+    for name, x, y, s, check in cases:
+        ctrl.reset_motion()
+        (roll, pitch, thr), _ = ctrl.step(x, y, s, 0.05)
+        (roll, pitch, thr), _ = ctrl.step(x, y, s, 0.05)  # second tick so rates settle
+        good = check(roll, pitch, thr)
+        ok &= bool(good)
+        print(
+            f"{name:28s} x{x:+3.0f} y{y:+3.0f} s{s:.2f} -> "
+            f"roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d}  {'PASS' if good else 'FAIL'}"
+        )
+    # Trim should grow when a constant velocity persists (anti-drift).
+    ctrl = WallHoverControl(trim=(0, 0, 0), ki=0.5, kp=0, kv=0, kp_y=0, kv_y=0, ks=0, kvs=0)
+    x = 0.0
+    for _ in range(20):
+        x += 5.0  # ~100 px/s at dt=0.05
+        ctrl.step(x, 0.0, 1.0, 0.05)
+    trim_ok = ctrl.trim[0] > 1.0
+    ok &= trim_ok
+    print(f"{'trim learns from drift':28s} trim_r={ctrl.trim[0]:+.2f}  {'PASS' if trim_ok else 'FAIL'}")
+    print("SELFTEST", "PASS" if ok else "FAIL")
+    sys.exit(0 if ok else 1)
+
+
+def parse_args(argv):
+    def arg(name, default=None, cast=float):
+        if name not in argv:
+            return default
+        return cast(argv[argv.index(name) + 1])
+
+    return arg
+
+
+def main():
+    argv = sys.argv
+    if "--selftest" in argv:
+        selftest()
+
+    arg = parse_args(argv)
+    fly = "--fly" in argv
+    dry = "--dry" in argv
+    if fly == dry:
+        # allow `wall_hover.py --dry` or `--fly N`; also bare seconds after --dry/--fly
+        sys.exit(__doc__)
+
+    if fly:
+        secs = arg("--fly", 10.0)
+    else:
+        secs = arg("--dry", 20.0)
+        # `python wall_hover.py --dry` with optional duration as next token if numeric
+        idx = argv.index("--dry")
+        if idx + 1 < len(argv) and not argv[idx + 1].startswith("-"):
+            try:
+                secs = float(argv[idx + 1])
+            except ValueError:
+                pass
+
+    pitch_bias = arg("--pitch-trim", 0.0, float)
+    settle = arg("--settle", 2.0, float)
+    matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
+    if not os.path.isabs(matcher):
+        matcher = os.path.join(HERE, matcher)
+    if not os.path.exists(matcher):
+        die(f"matcher not found: {matcher}")
+
+    trim = load_trim()
+    ctrl = WallHoverControl(pitch_bias=pitch_bias, trim=trim)
+
+    import msvcrt
+    from ufo_fly import Drone, Video
+
+    drone, video = Drone(), Video()
+    flown = False
+    try:
+        if not wait_frame(video):
+            die("no video from the drone (is the PC on the drone WiFi?)")
+        if fly:
+            if not drone.last_reply or time.time() - drone.last_reply > 2:
+                die("NOT READY: no reply from the drone -> no takeoff")
+            if input(
+                f"REAL FLIGHT, wall hover {secs:.0f} s. Area clear, drone on the floor? "
+                "Press Enter to FLY (n + Enter cancels): "
+            ).strip().lower() in ("n", "no"):
+                die("cancelled")
+            flown = True
+        reason, _ = run_loop(
+            drone, video, secs, ctrl, matcher, msvcrt, settle=settle, fly=fly
+        )
+        if reason == "stop":
+            flown = False
+    finally:
+        if flown:
+            with drone.lock:
+                drone.sticks.update(roll=128, pitch=128, yaw=128, thr=128)
+            drone.land_and_stop()
+        drone.stop.set()
+        video.stop.set()
+
+
+if __name__ == "__main__":
+    main()

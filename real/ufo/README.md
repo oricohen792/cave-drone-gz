@@ -97,18 +97,28 @@ the reference at about the same moment (the drone moving 50 cm/s). Yaron's size 
 said the picture grew 12-16 % on 20-40 points, his said 3-4 %, so our "got closer" fence fired too early.
 To test a new version, replace `wall_flow_v3.py` (it must keep `fit(a, b)` and `similarity(x, y)`).
 
-## Hover mode (not flown yet)
+## Hover mode (wall hold, PD + trim)
 
-`python ufo_session.py rise10.py --hover 10 --pitch-trim -40`: the drone's own takeoff (it then holds its height
-at throttle 128), the picture is locked IN THE AIR 2 s later, and `Anchor` keeps the position alive with
-intermediate frames: when the match gets thin but is still good, the current frame becomes the new reference
-and the offset so far is carried over.
+Phase 3 hold: every frame measure picture shift/scale (default matcher `wall_flow_v3.py`), then send **clamped**
+stick offsets `u = Kp*error + Kv*rate + trim`. Trim slowly integrates residual image velocity so a small clamp
+still beats constant lean/drift without large open-loop nudges. Trim is saved in `trim.json`.
+
+```text
+python wall_hover.py --selftest
+python wall_hover.py --dry 20
+python ufo_session.py wall_hover.py --fly 10 --pitch-trim -40
+python ufo_session.py rise10.py --hover 10 --pitch-trim -40
+```
+
+`--hover` / `wall_hover.py --fly`: the drone's own takeoff (height hold at throttle 128), picture locked IN THE AIR
+after `--settle` (default 2 s), `Anchor` keeps the lock alive with intermediate frames when the match gets thin.
 
 ## Flying with your own matcher, and watching the flight afterwards
 
 - **Your matcher in the real flight:** put a file next to `rise10.py` with the same two functions as
   `wall_flow_v3.py` (`fit`, `similarity`) and push it. It is then flown with
-  `python ufo_session.py rise10.py --hover 10 --pitch-trim -40 --matcher your_file.py`.
+  `python ufo_session.py wall_hover.py --fly 10 --pitch-trim -40 --matcher your_file.py`
+  (or `rise10.py --hover … --matcher …`). Default matcher is `wall_flow_v3.py`.
   Check it first on the recordings with `compare_matchers.py` (above); a matcher that raises anything other than
   `SystemExit`, or takes more than about 30 ms a frame, will not hold the drone.
 - **The flight afterwards:** `ufo_session.py` copies every flight of the sitting to `results/<day>/` as
