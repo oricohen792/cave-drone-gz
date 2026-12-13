@@ -25,13 +25,13 @@ import ufo_fly
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 PORT, BRANCH = 8765, "origin/wall-hover-pd-trim"
+SHOW_COMMITS = 2
 SSID, HOME_SSID = "WIFI-UFO-b08741", "Ori"
 RUNS = os.path.join(HERE, "flights", "console_runs.json")
 FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
 OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
-        "refy": "שלנו: ייחוס קבוע (שירון בחר) + תיקון סיבוב | המראה של הרחפן",
+
         "refa": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
-        "refya": "שלנו: ייחוס קבוע (שירון בחר) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
         "orb": "שלנו: נעילה באוויר, ORB (rise10)"}
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
@@ -126,7 +126,8 @@ def refresh_commits(fetch=True):
     if fetch:
         code, _ = sh(["git", "fetch", "-q", "origin"], cwd=REPO, timeout=25)
         S["fetch_note"] = "" if code == 0 else "לא הצלחתי למשוך מ-GitHub (אין אינטרנט?). מוצגים הקומיטים שכבר במחשב."
-    code, out = sh(["git", "log", BRANCH, "-15", "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
+    # only the newest few of Yaron's versions in the combo (older commits stay in git and in the flight log)
+    code, out = sh(["git", "log", BRANCH, "-" + str(SHOW_COMMITS), "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
     S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
     refresh_ours()
 
