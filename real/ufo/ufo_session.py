@@ -53,6 +53,10 @@ finally:
             subprocess.run([FF, "-nostdin", "-loglevel", "error", "-y", "-i", os.path.join(d, "video.mp4"),
                             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "scale=640:480:flags=neighbor", mp4])
             shutil.copy(os.path.join(d, "log.csv"), os.path.join(dst, name + ".csv"))
+            ref = os.path.join(d, "reference.jpg")
+            if os.path.exists(ref):
+                shutil.copy(ref, os.path.join(dst, name + "-reference.jpg"))
+                print("shared reference:", os.path.join(dst, name + "-reference.jpg"))
             print("shared:", mp4)
         if new:
             repo = os.path.dirname(os.path.dirname(HERE))
