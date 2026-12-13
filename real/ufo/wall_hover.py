@@ -306,18 +306,20 @@ def fence(m, min_ok):
     return None
 
 
-# t=0 reference; ignore altitude (image-y) until this many seconds, then re-lock and enable y.
+# t=0 reference; ignore altitude (image-y) until this many seconds after liftoff, then re-lock and enable y.
 ALT_RELOCK_S = 1.0
-# Armed (console): no TAKEOFF flag — ramp thr during takeoff window, then hold around hover_thr.
-CLIMB_START, CLIMB_STEP = 60, 10
+# Armed (console): no TAKEOFF flag — ramp thr hard until the wall picture shows climb, then hover_thr.
+# Past flights needed near-max stick after ARM (128+55 did not lift); start high and step fast.
+CLIMB_START, CLIMB_STEP, CLIMB_GIVE_UP = 100, 15, 8.0
+LIFT_PX = 12  # picture-down vs t0 ref this far => left the floor
 HOVER_BELOW = 10  # hover_thr = liftoff_ramp - HOVER_BELOW
 
 
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
-    """Lock wall ref at first frame; ignore y for ALT_RELOCK_S; re-lock; full hold. Re-anchor on match fail.
+    """Lock wall ref at first frame; ignore y until after liftoff+ALT_RELOCK_S; re-lock; hold.
 
-    `settle` is kept as CLI compatibility but ignored (timing is ALT_RELOCK_S).
-    If drone.armed (console), TAKEOFF is not used; throttle ramps during the takeoff window.
+    `settle` is kept as CLI compatibility but ignored.
+    If drone.armed (console), TAKEOFF is not used; throttle ramps until climb is seen.
     """
     from ufo_fly import TAKEOFF, TAKEOFF_S
 
@@ -326,9 +328,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     anchor, rise = make_anchor(matcher_path)
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
-        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0, ignore y for "
-        f"{ALT_RELOCK_S:.1f}s then re-lock; match-fail -> new ref; "
-        f"{'thr ramp while takeoff' if armed else 'TAKEOFF flag'}"
+        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0, ignore y until "
+        f"{ALT_RELOCK_S:.1f}s after liftoff then re-lock; match-fail -> new ref; "
+        f"{'thr ramp until lift' if armed else 'TAKEOFF flag'}"
     )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
@@ -352,14 +354,18 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     t0 = time.time()
 
     last, last_t, reason = None, time.time(), None
-    alt_locked = False  # False until ALT_RELOCK_S re-lock (full x/y/s)
+    alt_locked = False  # False until post-liftoff ALT_RELOCK_S re-lock (full x/y/s)
     alt_lock_t = None
-    end = t0 + ALT_RELOCK_S + secs
+    # Armed may need several seconds to ramp to liftoff before the 1 s ignore-y window.
+    end = t0 + (CLIMB_GIVE_UP if armed else 0) + ALT_RELOCK_S + secs
     ctrl.reset_motion()
 
     ramp = 0
     hover_thr = 0
     hard_rekeys = 0  # match-fail hard re-anchors (separate from Anchor soft rekeys)
+    lifted = not armed  # TAKEOFF path: treat as lifting under the drone's program
+    lift_t = t0 if not armed else None
+    lift_ref = None  # frozen t0 gray for liftoff cue (survives hard re-anchors)
 
     while time.time() < end and reason is None:
         if msvcrt is not None and msvcrt.kbhit():
@@ -399,26 +405,10 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 rise.ref = None
                 note(f"wall_hover: t0 ref weak ({n0} points); keep trying")
             else:
+                lift_ref = rise.ref.copy() if hasattr(rise.ref, "copy") else rise.ref
                 save_reference_frame(fr, out)
-                note(f"wall_hover: t0 reference on {n0} points (ignore y until {ALT_RELOCK_S:.1f}s)")
+                note(f"wall_hover: t0 reference on {n0} points (ignore y until {ALT_RELOCK_S:.1f}s after lift)")
             # Fall through: may still ramp thr this tick when armed.
-
-        if rise.ref is not None and not alt_locked and t_rel >= ALT_RELOCK_S:
-            n1 = anchor.lock(fr)
-            ctrl.reset_motion()
-            if n1 < getattr(rise, "lock_min", 15):
-                note(f"wall_hover: altitude re-lock weak ({n1} points); retry next frame")
-            else:
-                alt_locked = True
-                alt_lock_t = now
-                end = alt_lock_t + secs
-                if armed:
-                    hover_thr = max(-127, ramp - HOVER_BELOW)
-                save_reference_frame(fr, out)
-                note(
-                    f"wall_hover: altitude reference at t={t_rel:.2f}s on {n1} points "
-                    f"(y enabled{f', hover_thr={hover_thr:+d}' if armed else ''})"
-                )
 
         phase = "hold" if alt_locked else ("takeoff" if rise.ref is not None else "wait_ref")
 
@@ -443,10 +433,58 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         anchor.min_ok,
                     )
 
-        if armed and not alt_locked:
-            # Direct throttle during takeoff window (console blocks TAKEOFF).
+        # Armed liftoff cue against frozen t0 gray (not the live anchor, which may hard-rekey).
+        if armed and not lifted and lift_ref is not None and dt > 0.02:
+            old_ref = rise.ref
+            rise.ref = lift_ref
+            try:
+                p_lift, _ = rise.measure(fr)
+            finally:
+                rise.ref = old_ref
+            if p_lift is not None and p_lift[3] >= getattr(rise, "min_ok", 8) and p_lift[1] >= LIFT_PX:
+                lifted = True
+                lift_t = now
+                hover_thr = max(-127, ramp - HOVER_BELOW)
+                note(
+                    f"wall_hover: liftoff at t={t_rel:.2f}s (y={p_lift[1]:+.1f} px, "
+                    f"ramp={ramp:+d}, hover_thr={hover_thr:+d})"
+                )
+
+        # After liftoff, wait ALT_RELOCK_S still ignoring y, then new altitude reference.
+        if (
+            rise.ref is not None
+            and not alt_locked
+            and lifted
+            and lift_t is not None
+            and now - lift_t >= ALT_RELOCK_S
+        ):
+            n1 = anchor.lock(fr)
+            ctrl.reset_motion()
+            if n1 < getattr(rise, "lock_min", 15):
+                note(f"wall_hover: altitude re-lock weak ({n1} points); retry next frame")
+            else:
+                alt_locked = True
+                alt_lock_t = now
+                end = alt_lock_t + secs
+                if armed and hover_thr == 0 and ramp:
+                    hover_thr = max(-127, ramp - HOVER_BELOW)
+                save_reference_frame(fr, out)
+                note(
+                    f"wall_hover: altitude reference at t={t_rel:.2f}s on {n1} points "
+                    f"(y enabled{f', hover_thr={hover_thr:+d}' if armed else ''})"
+                )
+                phase = "hold"
+                ignore_y = False
+
+        if armed and not lifted:
+            # Direct throttle until the wall picture shows climb (console blocks TAKEOFF).
             ramp = min(127, CLIMB_START + int(t_rel / 0.5) * CLIMB_STEP)
             thr = ramp
+            if t_rel >= CLIMB_GIVE_UP:
+                reason = f"no liftoff in {CLIMB_GIVE_UP:.0f}s (throttle reached {ramp:+d})"
+        elif armed and lifted and not alt_locked:
+            # Coast the 1 s ignore-y window on the thr that lifted us (slightly reduced).
+            thr = hover_thr if hover_thr else max(-127, ramp - HOVER_BELOW)
         elif armed and alt_locked:
             thr = int(max(-127, min(127, hover_thr + thr)))
 

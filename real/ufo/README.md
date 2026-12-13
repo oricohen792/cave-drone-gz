@@ -113,8 +113,8 @@ python ufo_session.py rise10.py --hover 120 --pitch-trim -30
 `--hover` / `wall_hover.py --fly N`: hold for N seconds after the altitude re-lock (default 120). Locks a wall
 reference at t=0, ignores image-y for 1 s during takeoff, then locks a fresh reference and enables altitude.
 Match failure re-anchors on the current frame (during takeoff and hold). Takeoff: TAKEOFF when not armed; if
-`drone.armed` (console), ramp throttle during that first second (then hold around liftoff thr − 10). Every frame
-is saved and pushed.
+`drone.armed` (console), ramp throttle hard until the wall picture shows climb, wait 1 s, then re-lock and hold
+around liftoff thr − 10. Every frame is saved and pushed.
 `--pitch-trim` is a constant pitch stick offset from center 128 (negative = lean back). `Anchor` keeps the lock
 alive with intermediate frames when the match gets thin.
 
