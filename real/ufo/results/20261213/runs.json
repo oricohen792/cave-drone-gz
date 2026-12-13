@@ -138,5 +138,21 @@
   "airtime": 11.1,
   "video": "20261213/20261213-170652-refhover.mp4",
   "csv": "20261213/20261213-170652-refhover.csv"
+ },
+ {
+  "id": "20261213-171211-wallhover",
+  "when": "2026-12-13 17:12:07",
+  "program": "8da334e",
+  "commit": "8da334e",
+  "label": "8da334e | ירון | 13/12 17:11 | Clarify hard re-anchor also runs during takeoff.",
+  "secs": 120.0,
+  "trim": 0,
+  "takeoff": "arm",
+  "result": "key: land",
+  "held": "14.8s/120s",
+  "airtime": 21.0,
+  "video": "20261213/20261213-171211-wallhover.mp4",
+  "csv": "20261213/20261213-171211-wallhover.csv",
+  "reference": "20261213/20261213-171211-wallhover-reference.jpg"
  }
 ]
