@@ -101,15 +101,36 @@ def fence(m, t_air):
     return None
 
 
-def fly(drone, video, secs, ctl, tracker, msvcrt):
+def arm_motors(drone, msvcrt):
+    """The throttle gesture that starts the motors without the takeoff program (found 2026-12-13): 0, 255, 0.
+    -> False if a key stopped it (motors are then cut)."""
+    for thr_arm, secs_arm in ((0, 1.0), (255, 0.5), (0, 1.5)):
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr_arm)
+        t = time.time()
+        while time.time() - t < secs_arm:
+            if msvcrt.kbhit():
+                msvcrt.getch(); drone.emergency(); time.sleep(1.6); return False
+            time.sleep(0.02)
+    return True
+
+
+def fly(drone, video, secs, ctl, tracker, msvcrt, takeoff="program"):
+    """takeoff="program": the drone's takeoff flag. takeoff="arm": this code arms the motors itself and lifts
+    off with the throttle (ramp until the floor picture moves), correcting from liftoff."""
     from ufo_fly import TAKEOFF, TAKEOFF_S, LAND
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-refhover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
     log.writerow("t phase ok how x y s n yaw pitch thr yaw_trim".split())
     vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
-    armed = bool(getattr(drone, "armed", False))
-    if not armed:
+    armed = takeoff == "arm" or bool(getattr(drone, "armed", False))
+    if takeoff == "arm":
+        note("refhover: ARM by the code (throttle 0, 255, 0)")
+        if not arm_motors(drone, msvcrt):
+            vw.release(); return "stop", out
+    elif not armed:
         drone.press(TAKEOFF, TAKEOFF_S)
     t0 = time.time()
     last, last_t, lost_since, reason, found_t, phase, t_land = None, t0, None, None, None, ("climb" if armed else "takeoff"), None
