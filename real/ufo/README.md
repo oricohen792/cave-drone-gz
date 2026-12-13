@@ -110,10 +110,11 @@ python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
 python ufo_session.py rise10.py --hover 120 --pitch-trim -30
 ```
 
-`--hover` / `wall_hover.py --fly N`: hold for N seconds after lock (default 120). Picture locked `--settle`
-seconds after start (default 3). `--pitch-trim` is a constant pitch stick offset from center 128 (negative =
-lean back); this airframe creeps forward, so values like `-30` or `-40` are used. `Anchor` keeps the lock alive
-with intermediate frames when the match gets thin.
+`--hover` / `wall_hover.py --fly N`: hold for N seconds after lock (default 120). The reference is locked when
+frame-to-frame image-y velocity stays near zero (|vy| ≤ ~12 px/s for a few frames). If that has not happened by
+6 s, throttle is nudged down until climb stops, then lock. Every frame is saved and pushed with the run.
+`--pitch-trim` is a constant pitch stick offset from center 128 (negative = lean back). `Anchor` keeps the lock
+alive with intermediate frames when the match gets thin.
 
 ## Flying with your own matcher, and watching the flight afterwards
 

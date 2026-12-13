@@ -300,20 +300,53 @@ def fence(m, min_ok):
     return None
 
 
+# Lock when climb (image-y rate) has nearly stopped.
+# ~12 px/s ≈ 0.5 px/frame at 25 fps — well below the 50–200 px/s climb rates in 154947 logs.
+VY_LOCK_THRESH_PX_S = 12.0
+VY_LOCK_STREAK = 4  # consecutive calm samples (~0.3–0.5 s)
+LOCK_EARLIEST_S = 1.0  # do not lock during the first second after start
+LOCK_DESCEND_AFTER_S = 6.0  # if still climbing, command mild descent until calm
+DESCEND_THR = -20  # stick offset while seeking a calm lock
+LOCK_GIVE_UP_S = 20.0  # abort if never calm enough to lock
+
+
+def frame_to_frame_shift(rise, prev_gray, frame):
+    """Measure (tx, ty, s, n) of prev_gray -> frame using the same matcher as hold."""
+    if prev_gray is None:
+        return None
+    old = rise.ref
+    rise.ref = prev_gray
+    try:
+        p, _g = rise.measure(frame)
+    finally:
+        rise.ref = old
+    return p
+
+
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
-    """Takeoff (if fly), lock wall reference after `settle` seconds from start (default 3), then PD+trim hold."""
+    """Takeoff, lock reference when image-y velocity is near zero, then PD+trim hold.
+
+    `settle` is kept as CLI compatibility but ignored for lock timing (vy-based lock).
+    After LOCK_DESCEND_AFTER_S without a lock, throttle is nudged down until vy is calm.
+    """
     from ufo_fly import TAKEOFF, TAKEOFF_S
 
+    del settle  # lock is vy-based; argument retained so callers need not change
     anchor, rise = make_anchor(matcher_path)
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
-        f"pitch_bias={ctrl.pitch_bias:+.0f} lock_after={settle:.1f}s"
+        f"pitch_bias={ctrl.pitch_bias:+.0f} | lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} px/s "
+        f"for {VY_LOCK_STREAK} frames; descend after {LOCK_DESCEND_AFTER_S:.0f}s if needed"
     )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
     log.writerow(
-        "t phase ok x y s n rekeys vx vy vs roll pitch thr trim_r trim_p trim_t".split()
+        (
+            "t phase ok x y s n rekeys "
+            "vx vy vs vy_ff vy_ema vy_streak "
+            "roll pitch thr trim_r trim_p trim_t"
+        ).split()
     )
     vw = cv2.VideoWriter(
         os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240)
@@ -324,16 +357,18 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
 
     if fly:
         drone.press(TAKEOFF, TAKEOFF_S)
-        t0 = time.time()
-        # Reference snapshot this many seconds after start (not related to --fly hold duration).
-        t_lock = t0 + settle
-    else:
-        t0 = time.time()
-        t_lock = t0 + settle
+    t0 = time.time()
 
     locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
-    end = t_lock + secs
+    lock_t = None
+    end = t0 + LOCK_GIVE_UP_S + secs  # until lock, then rewritten to lock_t + secs
     ctrl.reset_motion()
+
+    prev_gray = None
+    vy_ff = 0.0
+    vy_ema = 0.0
+    vy_streak = 0
+    ff_n = 0
 
     while time.time() < end and reason is None:
         if msvcrt is not None and msvcrt.kbhit():
@@ -354,29 +389,74 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         now = time.time()
         dt = now - last_t
         last, last_t = fr, now
+        t_rel = now - t0
         vw.write(cv2.resize(fr, (320, 240)))
+
+        # Keep every camera frame we process (before and after lock).
+        frame_i += 1
+        save_flow_frame(fr, frames_dir, frame_i, t_rel)
 
         roll = thr = 0
         pitch = int(ctrl.pitch_bias)
         m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
         info = dict(vx=0.0, vy=0.0, vs=0.0, trim_r=ctrl.trim[0], trim_p=ctrl.trim[1], trim_t=ctrl.trim[2])
+        phase = "hold" if locked else "wait_vy"
+
+        # Frame-to-frame vertical rate (picture down = climbed) for lock decision + logging.
+        p_ff = frame_to_frame_shift(rise, prev_gray, fr) if dt > 0.02 else None
+        if p_ff is not None and p_ff[3] >= getattr(rise, "min_ok", 8):
+            vy_ff = p_ff[1] / dt
+            ff_n = p_ff[3]
+            vy_ema = 0.6 * vy_ema + 0.4 * vy_ff if vy_ema or vy_streak else vy_ff
+            if abs(vy_ema) <= VY_LOCK_THRESH_PX_S:
+                vy_streak += 1
+            else:
+                vy_streak = 0
+        else:
+            vy_ff = float("nan")
+            ff_n = 0 if p_ff is None else p_ff[3]
+            # Do not break streak on a single failed match; only reset when we have a clear fast climb.
+            if p_ff is not None and p_ff[3] >= 4 and dt > 0.02:
+                rough = p_ff[1] / dt
+                if abs(rough) > 2 * VY_LOCK_THRESH_PX_S:
+                    vy_streak = 0
+                    vy_ema = 0.6 * vy_ema + 0.4 * rough
+
+        prev_gray = rise._gray(fr)
 
         if not locked:
-            if now >= t_lock:
+            descending = t_rel >= LOCK_DESCEND_AFTER_S
+            phase = "descend_lock" if descending else "wait_vy"
+            if descending:
+                thr = DESCEND_THR
+            calm = (
+                t_rel >= LOCK_EARLIEST_S
+                and vy_streak >= VY_LOCK_STREAK
+                and abs(vy_ema) <= VY_LOCK_THRESH_PX_S
+            )
+            if calm:
                 n = anchor.lock(fr)
                 if n < getattr(rise, "lock_min", 15):
-                    reason = f"not enough detail in the air ({n} points)"
+                    note(f"wall_hover: calm but not enough detail ({n} points); keep waiting")
+                    vy_streak = 0
                 else:
                     locked = True
+                    lock_t = now
+                    end = lock_t + secs
                     ctrl.reset_motion()
                     save_reference_frame(fr, out)
-                    frame_i += 1
-                    save_flow_frame(fr, frames_dir, frame_i, now - t0)
-                    note(f"wall_hover: locked on {n} points")
+                    phase = "hold"
+                    note(
+                        f"wall_hover: LOCKED at t={t_rel:.2f}s on {n} points "
+                        f"(vy_ema={vy_ema:+.1f} px/s, streak={vy_streak}"
+                        f"{', after descend' if descending else ''})"
+                    )
+            elif t_rel >= LOCK_GIVE_UP_S:
+                reason = (
+                    f"no calm lock in {LOCK_GIVE_UP_S:.0f}s "
+                    f"(vy_ema={vy_ema:+.1f} px/s, streak={vy_streak})"
+                )
         else:
-            # Every frame the matcher/wall_flow sees (current vs reference).
-            frame_i += 1
-            save_flow_frame(fr, frames_dir, frame_i, now - t0)
             m = anchor.update(fr)
             if not m["ok"]:
                 lost_since = lost_since or now
@@ -389,8 +469,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
 
         log.writerow(
             [
-                f"{now - t0:.2f}",
-                "hold" if locked else ("takeoff" if fly else "wait"),
+                f"{t_rel:.2f}",
+                phase,
                 int(m["ok"]),
                 f"{m['x']:.1f}",
                 f"{m['y']:.1f}",
@@ -400,33 +480,36 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 f"{info.get('vx', 0):.1f}",
                 f"{info.get('vy', 0):.1f}",
                 f"{info.get('vs', 0):.3f}",
+                f"{vy_ff:.1f}" if vy_ff == vy_ff else "",
+                f"{vy_ema:.1f}",
+                vy_streak,
                 roll,
                 pitch,
                 thr,
-                f"{info.get('trim_r', 0):.2f}",
-                f"{info.get('trim_p', 0):.2f}",
-                f"{info.get('trim_t', 0):.2f}",
+                f"{info.get('trim_r', ctrl.trim[0]):.2f}",
+                f"{info.get('trim_p', ctrl.trim[1]):.2f}",
+                f"{info.get('trim_t', ctrl.trim[2]):.2f}",
             ]
         )
         if fly:
             with drone.lock:
                 drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
-        elif locked and m["ok"] and int((now - t0) * 5) != int((now - t0 - dt) * 5):
+        elif int(t_rel * 5) != int((t_rel - dt) * 5):
             print(
-                f"ok x{m['x']:+6.1f} y{m['y']:+6.1f} s{m['s']:.3f} n={m['n']:3d} "
-                f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d} "
-                f"trim[{ctrl.trim[0]:+.1f},{ctrl.trim[1]:+.1f},{ctrl.trim[2]:+.1f}]"
+                f"{phase:12} t={t_rel:5.2f} vy_ema={vy_ema:+6.1f} streak={vy_streak} "
+                f"ok={m['ok']} x{m['x']:+6.1f} y{m['y']:+6.1f} "
+                f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d}"
             )
 
     vw.release()
-    held = max(0.0, time.time() - t_lock) if locked else 0.0
+    held = max(0.0, time.time() - lock_t) if lock_t else 0.0
     end_reason = reason or "time is up"
     note(
         f"wall_hover end: {end_reason} | held {held:.1f}s/{secs:.0f}s | "
         f"anchors {anchor.rekeys} | black box: {out}"
     )
     save_trim(ctrl.trim, source=out)
-    note(f"wall_hover: saved {frame_i} matcher frames under {frames_dir}")
+    note(f"wall_hover: saved {frame_i} frames under {frames_dir}")
     if frame_i > 0 or os.path.exists(os.path.join(out, "reference.jpg")):
         push_flight_artifacts_to_git(out)
     return end_reason, out
