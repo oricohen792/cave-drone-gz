@@ -161,9 +161,8 @@ class Anchor:
         return out
 
 
-def hover(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
-    """Take off with the drone's own program (it then holds its height by itself at throttle 128), lock the
-    picture in the air, and hold place with clamped PD + slow trim (wall_hover.WallHoverControl)."""
+def hover(drone, video, secs, trim_p, msvcrt, settle=1.5, matcher=None):
+    """Take off, lock the picture `settle` seconds after start (default 1.5), hold with PD+trim."""
     from wall_hover import WallHoverControl, load_trim, run_loop, DEFAULT_MATCHER
     mt = matcher or (DEFAULT_MATCHER if os.path.exists(DEFAULT_MATCHER) else None)
     # When no matcher file is given, keep ORB via PluginRise only if a path was passed; else use Rise through
@@ -174,7 +173,7 @@ def hover(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
     return run_loop(drone, video, secs, ctrl, mt, msvcrt, settle=settle, fly=True)
 
 
-def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=2.0):
+def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=1.5):
     """Legacy ORB hover with the same PD+trim controller (measurements from vision_hold / Rise)."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
     from wall_hover import WallHoverControl, load_trim, save_trim, fence
@@ -182,7 +181,7 @@ def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=2.0):
     r = Rise(**gains)
     a = Anchor(r)
     ctrl = WallHoverControl(pitch_bias=trim_p, trim=load_trim())
-    note("hover: matcher = ORB (vision_hold.py) + WallHoverControl trim")
+    note(f"hover: matcher = ORB (vision_hold.py) + WallHoverControl trim | lock_after={settle:.1f}s")
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-hover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
@@ -190,7 +189,7 @@ def _hover_orb(drone, video, secs, trim_p, msvcrt, settle=2.0):
     vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
     drone.press(TAKEOFF, TAKEOFF_S)
     t0 = time.time()
-    t_lock = t0 + 1.5 + TAKEOFF_S + settle
+    t_lock = t0 + settle
     locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
     end = t_lock + secs
     ctrl.reset_motion()

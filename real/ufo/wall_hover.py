@@ -260,12 +260,15 @@ def fence(m, min_ok):
     return None
 
 
-def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=2.0, fly=True):
-    """Takeoff (if fly), lock wall in the air, PD+trim hold. Returns (reason, out_dir)."""
+def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=1.5, fly=True):
+    """Takeoff (if fly), lock wall reference after `settle` seconds from start (default 1.5), then PD+trim hold."""
     from ufo_fly import TAKEOFF, TAKEOFF_S
 
     anchor, rise = make_anchor(matcher_path)
-    note(f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} pitch_bias={ctrl.pitch_bias:+.0f}")
+    note(
+        f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
+        f"pitch_bias={ctrl.pitch_bias:+.0f} lock_after={settle:.1f}s"
+    )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
@@ -279,10 +282,11 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=2.0, fly=Tru
     if fly:
         drone.press(TAKEOFF, TAKEOFF_S)
         t0 = time.time()
-        t_lock = t0 + 1.5 + TAKEOFF_S + settle
+        # Reference snapshot this many seconds after start (not related to --fly hold duration).
+        t_lock = t0 + settle
     else:
         t0 = time.time()
-        t_lock = t0 + 0.5
+        t_lock = t0 + settle
 
     locked, last, last_t, lost_since, reason = False, None, time.time(), None, None
     end = t_lock + secs
@@ -449,7 +453,7 @@ def main():
                 pass
 
     pitch_bias = arg("--pitch-trim", 0.0, float)
-    settle = arg("--settle", 2.0, float)
+    settle = arg("--settle", 1.5, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
         matcher = os.path.join(HERE, matcher)
