@@ -34,7 +34,7 @@ OURS = {"ref": "שלנו: תמונת ייחוס קבועה + תיקון סיבו
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png"}
 
 drone = video = None
-S = dict(running=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
+S = dict(running=False, pre=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -273,8 +273,16 @@ def run_flight(program):
     entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, commit=our_sha.get(program, program),
                  label=label_of(program), secs=secs, trim=trim,
                  result="", held="")
-    S.update(running=True, tele={}, note="", current=dict(entry, started=time.time(), dir=None))
     keys.q.clear()
+    S.update(running=True, pre=True, tele={}, note="", current=dict(entry, started=time.time() + 1.0, dir=None))
+    log("מצלם שנייה לפני ההמראה")
+    t_pre = time.time()
+    while time.time() - t_pre < 1.0:                     # camera only: no packets beyond the usual keep-alive
+        if keys.q:                                       # stopped before takeoff: nothing flew, nothing to pack
+            keys.q.clear(); S.update(running=False, pre=False); log("בוטל לפני ההמראה"); return
+        time.sleep(0.02)
+    S["pre"] = False
+    S["current"]["started"] = time.time()
     out_dir, reason = None, ""
     log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
     try:
@@ -339,9 +347,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog"></select>
- <button id="fly" onclick="fly()">הרצה</button>
+ <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
- <button id="land" onclick="key('land')">עצור</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
  <span id="lamps" style="display:flex;gap:6px"></span>
@@ -364,7 +371,11 @@ const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns=
 const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>post('/key',{k});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function fly(){ const o=$('prog').selectedOptions[0]; if(o&&confirm('להריץ את: '+o.textContent+'?')) post('/fly',{program:$('prog').value}); }
+let isRunning=false;
+function runStop(){
+ if(isRunning){ key('land'); return; }
+ const o=$('prog').selectedOptions[0]; if(o&&confirm('להריץ את: '+o.textContent+'?')) post('/fly',{program:$('prog').value});
+}
 document.addEventListener('keydown',e=>{ if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 function play(v,t){ const p=$('player'); p.style.display='block'; p.src='/media/'+v; p.play(); $('playing').textContent='מנגן: '+t; p.scrollIntoView({block:'nearest'}); }
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
@@ -383,9 +394,11 @@ async function tick(){
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
     $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; }
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
-  $('status').textContent=s.running?('רץ: '+Math.floor(s.elapsed)+' שניות'):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
+  isRunning=s.running;
+  $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
+  $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
-  $('fly').disabled=s.running||!ok; $('prog').disabled=s.running;
+  $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
   const onD=s.ssid===s.drone_ssid;
   $('w_drone').style.display=onD?'none':''; $('w_drone').disabled=s.running;
   const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
