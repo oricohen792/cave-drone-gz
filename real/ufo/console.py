@@ -404,8 +404,9 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .fb.code{border-color:#5b4fc4;background:#211f38}.fb.end{border-color:#b55a3a;background:#2e1f1a}
  .fb .ft{font-weight:700;font-size:14px}.fb .tm{font-size:12px;color:#aab;margin-right:6px;direction:ltr;display:inline-block}
  .fb ul{margin:4px 0 0;padding-right:18px;font-size:13px;direction:rtl}.fb li{text-align:right;font-size:13px;margin:1px 0}
- .fb li b{font-weight:600;color:#cfd6e4}.fb .cd{direction:ltr;unicode-bidi:isolate;display:inline;font-family:Consolas,monospace;font-size:12px}
- .fb.params{border-color:#2f6f5f;background:#18262a}.fb.helper{border-color:#4a6fa8;background:#1b2433}.fb li.chg{background:#5a4a12;border-radius:4px}
+ .fb li b{font-weight:600;color:#cfd6e4}.fb .sg{unicode-bidi:isolate;display:inline}.fb .cd{direction:ltr;unicode-bidi:isolate;display:inline;font-family:Consolas,monospace;font-size:12px}
+ .fb.slot{border-color:#5b4fc4;background:#211f38}.fb.empty{opacity:.55}
+ .fb .tm{font-size:12px}.fb li.chg{background:#5a4a12;border-radius:4px}
  .fb .nt{font-size:11px;color:#8b93a3;direction:ltr;text-align:left;margin-top:4px;white-space:pre-wrap}
  .farr{text-align:center;color:#6b7383;font-size:14px;line-height:12px;margin:2px 0}
 </style></head><body><div class="page">
@@ -536,9 +537,15 @@ const flat=(t,o=[])=>{ (t||[]).forEach(n=>{ o.push(n.t); flat(n.kids,o); }); ret
 const KW=/^(אחרת אם |אם |אחרת:|חוזר על זה כל עוד |לכל |מחזיר |נועל ייחוס: |שלט: |ARM: |יוצא מהלולאה|חוזר$)(.*)$/;
 const HEB=/^[\u0590-\u05FF]/;
 const part=x=>HEB.test(x)?'<span>'+esc(x)+'</span>':'<span class="cd">'+esc(x)+'</span>';
-function lineHtml(t){                                   // Hebrew words right-to-left, the code itself left-to-right
- const m=KW.exec(t); if(!m) return part(t);
+function segHtml(t){
+ let m=/^אם לא \\((.*)\\)$/.exec(t); if(m) return '<b>אם לא</b> <span class="cd">'+esc(m[1])+'</span>';
+ m=KW.exec(t); if(!m) return part(t);
  return '<b>'+esc(m[1].trim())+'</b> '+(m[2]?part(m[2]):'');
+}
+function lineHtml(t){                                   // each condition and the action isolated: Hebrew RTL, code LTR
+ const [conds,act]=t.includes(' → ')?[t.slice(0,t.lastIndexOf(' → ')),t.slice(t.lastIndexOf(' → ')+3)]:['',t];
+ const cs=conds?conds.split(' › ').map(c=>'<span class="sg">'+segHtml(c)+'</span>').join(' <b>›</b> ')+' <b>←</b> ':'';
+ return cs+'<span class="sg">'+segHtml(act)+'</span>';
 }
 function treeHtml(t,olines){
  return '<ul>'+t.map(n=>'<li'+(olines&&!olines.includes(n.t)?' class="chg"':'')+(n.remote?' style="color:#8fd18f"':'')+'>'+lineHtml(n.t)+(n.kids&&n.kids.length?treeHtml(n.kids,olines):'')+'</li>').join('')+'</ul>';
@@ -558,7 +565,7 @@ function colHtml(r,other,name){
 function drawFlow(ra,rb){
  const two=!!$('cmp').value; $('flow').className='flow'+(two?' two':'');
  const d=(ra&&ra.doc)||(rb&&rb.doc);
- $('flowhead').textContent=d?('נקרא מקוד המקור בלבד (שום דבר לא רץ): התנאים והלולאות שמובילים לפקודות השלט. בירוק = פקודה לשלט (דגלי המראה/נחיתה, כיבוי, מקלות). '+(two?'בצהוב = שורות שאין בגרסה השנייה.':'')):'';
+ $('flowhead').textContent=d?('נקרא מקוד המקור בלבד (שום דבר לא רץ), מסודר ב-11 הקוביות הקבועות של כל קוד טיסה. כל שורה: התנאים בדרך → שורת הקוד. בירוק = פקודה לשלט. '+(two?'בצהוב = שורות שאין בגרסה השנייה.':'')):'';
  $('flow').innerHTML=colHtml(ra,two&&rb&&rb.doc,(ra&&ra.doc&&ra.doc.label)||$('prog').selectedOptions[0]?.textContent||'')+(two?colHtml(rb,ra&&ra.doc,$('cmp').selectedOptions[0]?.textContent||''):'');
 }
 function flowOptions(opts){
