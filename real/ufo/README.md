@@ -40,3 +40,20 @@ The learned trim is the drone's steady lean. It is saved in `trim.json`.
 3. `./fly.ps1 hop`. Takeoff 1 s, land at once (this keeps it low), and the hold runs on all axes.
 
 Use `analyze_flight.py flights/<time>` to measure the drift afterwards from the black-box video. It writes `drift.png` and `drift.csv`.
+
+## Manual takeoff: arming with the throttle gesture (found 2026-12-13)
+
+On 2026-11-29 the `0x20` "unlock" flag and the four stick-corner combos did not start the motors, and the
+conclusion was that over WiFi only the takeoff program starts them. That was wrong: a throttle gesture arms it.
+
+- **Arm:** stick packets with throttle `0` for 1 s, `255` for 0.5 s, then `0`. The propellers idle (`arm_test2.py`).
+- **After this arming the throttle is not "128 = hold".** `128 + 55` for 8 s did not lift it at all
+  (20261213-141844). It lifted only near the top of the range (20261213-141715: at `255`, 3.4 s into a ramp),
+  and then jumped about 50 cm/s. So this looks like direct throttle with no altitude hold.
+- **Battery matters a lot here.** Later the same day the propellers spun at `255` for more than 2 s and it did
+  not leave the floor (20261213-142057). Charge before measuring the liftoff throttle.
+
+`rise10.py` uses this: `--teach` learns how many pixels 10 cm is (lift it by hand), `--dry` is a hand test,
+`--fly --manual` arms, raises the throttle until the camera sees the floor frame move, then holds the taught
+height against the reference frame. `ufo_session.py SCRIPT args` joins the drone WiFi, runs one script and always
+returns to the home WiFi; run it in a terminal you can see. Not yet achieved: a controlled 10 cm climb.
