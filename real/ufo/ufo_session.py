@@ -57,6 +57,14 @@ finally:
             if os.path.exists(ref):
                 shutil.copy(ref, os.path.join(dst, name + "-reference.jpg"))
                 print("shared reference:", os.path.join(dst, name + "-reference.jpg"))
+            frames = os.path.join(d, "frames")
+            if os.path.isdir(frames):
+                shared_frames = os.path.join(dst, name + "-frames")
+                if os.path.isdir(shared_frames):
+                    shutil.rmtree(shared_frames)
+                shutil.copytree(frames, shared_frames)
+                n = len([f for f in os.listdir(shared_frames) if f.lower().endswith(".jpg")])
+                print(f"shared frames: {n} jpgs -> {shared_frames}")
             print("shared:", mp4)
         if new:
             repo = os.path.dirname(os.path.dirname(HERE))

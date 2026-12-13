@@ -145,66 +145,106 @@ def save_trim(trim, path=TRIM_PATH, source="wall_hover"):
     note(f"saved trim {payload['trim']} -> {path}")
 
 
+def _results_day_dir(out_dir):
+    name = os.path.basename(out_dir)
+    day = name[:8] if len(name) >= 8 else time.strftime("%Y%m%d")
+    dst_dir = os.path.join(HERE, "results", day)
+    os.makedirs(dst_dir, exist_ok=True)
+    return name, day, dst_dir
+
+
 def save_reference_frame(frame, out_dir):
     """Write the lock frame under the flight folder and under results/<day>/."""
     import shutil
 
     local = os.path.join(out_dir, "reference.jpg")
     cv2.imwrite(local, frame)
-    name = os.path.basename(out_dir)
-    day = name[:8] if len(name) >= 8 else time.strftime("%Y%m%d")
-    dst_dir = os.path.join(HERE, "results", day)
-    os.makedirs(dst_dir, exist_ok=True)
+    name, _day, dst_dir = _results_day_dir(out_dir)
     shared = os.path.join(dst_dir, name + "-reference.jpg")
     shutil.copy2(local, shared)
     note(f"reference saved: {local} and {shared}")
     return local, shared
 
 
-def push_reference_to_git(out_dir):
-    """Commit and push results/<day>/*-reference.jpg (and any sibling share files) for this run."""
+def save_flow_frame(frame, frames_dir, index, t_sec):
+    """Save one frame that wall_flow / the matcher receives (resized JPEG)."""
+    os.makedirs(frames_dir, exist_ok=True)
+    path = os.path.join(frames_dir, f"{index:05d}_t{t_sec:07.2f}.jpg")
+    small = frame
+    if frame.shape[1] != 320 or frame.shape[0] != 240:
+        small = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+    cv2.imwrite(path, small, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    return path
+
+
+def share_flow_frames(out_dir):
+    """Copy flights/<run>/frames into results/<day>/<run>-frames/ for git sharing."""
+    import shutil
+
+    src = os.path.join(out_dir, "frames")
+    if not os.path.isdir(src):
+        return None
+    name, _day, dst_dir = _results_day_dir(out_dir)
+    shared = os.path.join(dst_dir, name + "-frames")
+    if os.path.isdir(shared):
+        shutil.rmtree(shared)
+    shutil.copytree(src, shared)
+    n = len([f for f in os.listdir(shared) if f.lower().endswith(".jpg")])
+    note(f"flow frames shared: {n} jpgs -> {shared}")
+    return shared
+
+
+def push_flight_artifacts_to_git(out_dir):
+    """Commit and push reference + wall_flow frames under results/<day>/ for this run."""
     import subprocess
 
-    name = os.path.basename(out_dir)
-    day = name[:8] if len(name) >= 8 else time.strftime("%Y%m%d")
-    rel = os.path.join("real", "ufo", "results", day)
+    name, day, _dst = _results_day_dir(out_dir)
+    share_flow_frames(out_dir)
+    rel_day = os.path.join("real", "ufo", "results", day)
     repo = os.path.dirname(os.path.dirname(HERE))  # cave-drone-gz root
-    ref_rel = os.path.join(rel, name + "-reference.jpg")
-    abs_ref = os.path.join(repo, ref_rel)
-    if not os.path.exists(abs_ref):
-        note(f"skip git push: no shared reference at {abs_ref}")
+    abs_day = os.path.join(repo, rel_day)
+    if not os.path.isdir(abs_day):
+        note(f"skip git push: no results dir {abs_day}")
+        return False
+    # Only add this run's shared files (reference + frames folder).
+    paths = []
+    ref_rel = os.path.join(rel_day, name + "-reference.jpg")
+    frames_rel = os.path.join(rel_day, name + "-frames")
+    if os.path.exists(os.path.join(repo, ref_rel)):
+        paths.append(ref_rel)
+    if os.path.isdir(os.path.join(repo, frames_rel)):
+        paths.append(frames_rel)
+    if not paths:
+        note("skip git push: no reference/frames to share")
         return False
     try:
-        for cmd in (
-            ["git", "add", "--", ref_rel],
-            [
-                "git",
-                "commit",
-                "-q",
-                "-m",
-                "Wall hover reference " + name,
-            ],
-            ["git", "push", "-q"],
-        ):
-            r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True)
-            if r.returncode != 0 and cmd[1] == "commit":
-                # Nothing new to commit is fine (e.g. re-run).
-                if "nothing to commit" in (r.stdout or "") + (r.stderr or ""):
-                    note("git: nothing new to commit for reference")
-                    return False
-                note("git commit failed: " + ((r.stderr or r.stdout or "").strip() or str(r.returncode)))
+        add = ["git", "add", "--"] + paths
+        r = subprocess.run(add, cwd=repo, capture_output=True, text=True)
+        if r.returncode != 0:
+            note("git add failed: " + ((r.stderr or r.stdout or "").strip()))
+            return False
+        r = subprocess.run(
+            ["git", "commit", "-q", "-m", "Wall hover frames " + name],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            blob = (r.stdout or "") + (r.stderr or "")
+            if "nothing to commit" in blob:
+                note("git: nothing new to commit for frames/reference")
                 return False
-            if r.returncode != 0 and cmd[1] == "push":
-                note(
-                    "git push failed (often no internet on drone WiFi). "
-                    "Reference is local; ufo_session will push after returning home. "
-                    + ((r.stderr or r.stdout or "").strip())
-                )
-                return False
-            if r.returncode != 0 and cmd[1] == "add":
-                note("git add failed: " + ((r.stderr or r.stdout or "").strip()))
-                return False
-        note(f"pushed reference to git: {ref_rel}")
+            note("git commit failed: " + (blob.strip() or str(r.returncode)))
+            return False
+        r = subprocess.run(["git", "push", "-q"], cwd=repo, capture_output=True, text=True)
+        if r.returncode != 0:
+            note(
+                "git push failed (often no internet on drone WiFi). "
+                "Frames are local under flights/ and results/; ufo_session pushes after home WiFi. "
+                + ((r.stderr or r.stdout or "").strip())
+            )
+            return False
+        note(f"pushed to git: {', '.join(paths)}")
         return True
     except OSError as e:
         note(f"git push error: {e}")
@@ -278,6 +318,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=5.0, fly=Tru
     vw = cv2.VideoWriter(
         os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240)
     )
+    frames_dir = os.path.join(out, "frames")
+    os.makedirs(frames_dir, exist_ok=True)
+    frame_i = 0
 
     if fly:
         drone.press(TAKEOFF, TAKEOFF_S)
@@ -327,8 +370,13 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=5.0, fly=Tru
                     locked = True
                     ctrl.reset_motion()
                     save_reference_frame(fr, out)
+                    frame_i += 1
+                    save_flow_frame(fr, frames_dir, frame_i, now - t0)
                     note(f"wall_hover: locked on {n} points")
         else:
+            # Every frame the matcher/wall_flow sees (current vs reference).
+            frame_i += 1
+            save_flow_frame(fr, frames_dir, frame_i, now - t0)
             m = anchor.update(fr)
             if not m["ok"]:
                 lost_since = lost_since or now
@@ -378,8 +426,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=5.0, fly=Tru
         f"anchors {anchor.rekeys} | black box: {out}"
     )
     save_trim(ctrl.trim, source=out)
-    if locked and os.path.exists(os.path.join(out, "reference.jpg")):
-        push_reference_to_git(out)
+    note(f"wall_hover: saved {frame_i} matcher frames under {frames_dir}")
+    if frame_i > 0 or os.path.exists(os.path.join(out, "reference.jpg")):
+        push_flight_artifacts_to_git(out)
     return end_reason, out
 
 
