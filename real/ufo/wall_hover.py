@@ -4,7 +4,8 @@ Reference at t=0. For the first ALT_RELOCK_S seconds ignore image-y (altitude) s
 fought; then lock a fresh reference and enable full x/y/s hold. On match failure (during takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: if drone.armed (console ARM), ramp throttle during the takeoff window; else press TAKEOFF.
+Takeoff: if drone.armed (console ARM), ramp throttle until climb; else press TAKEOFF.
+Default pitch-trim -30 (lean back). If the picture grows (closing), ramp extra pitch-back until s settles.
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 
 Signs (front camera, same as vision_hold / rise10):
@@ -45,15 +46,15 @@ class WallHoverControl:
         kv=0.12,
         kp_y=0.5,
         kv_y=0.2,
-        ks=160.0,
-        kvs=8.0,
+        ks=240.0,  # stronger scale → pitch (was 160; 171714 still closed in)
+        kvs=14.0,  # stronger scale-rate damping (was 8)
         ki=0.08,
         dead_px=3.0,
-        dead_s=0.02,
+        dead_s=0.01,  # react once |s-1| > 1% (was 2%)
         limit=30,
         thr_limit=40,
         trim_limit=30,
-        pitch_bias=0.0,
+        pitch_bias=-30.0,  # lean back against forward creep
         trim=(0.0, 0.0, 0.0),
     ):
         self.kp, self.kv = kp, kv
@@ -316,6 +317,11 @@ CLIMB_STEP_S = 0.15
 CLIMB_GIVE_UP = 15.0  # stay at max stick this long if still not up
 LIFT_PX = 20  # picture-down vs t0 ref this far => left the floor (avoid false lift)
 HOVER_BELOW = 10  # hover_thr = liftoff_ramp - HOVER_BELOW
+# Closing on the wall (s grows): start early, then ramp extra pitch-back until s settles.
+CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
+CLOSE_STEP = 3  # extra pitch-back units per step (negative pitch = lean back)
+CLOSE_STEP_S = 0.15
+CLOSE_MAX_EXTRA = 50  # cap on top of PD + pitch_bias
 
 
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
@@ -333,6 +339,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0, ignore y until "
         f"{ALT_RELOCK_S:.1f}s after liftoff then re-lock; match-fail -> new ref; "
+        f"close ramp if s>={CLOSE_START:.2f}; "
         f"{'thr ramp until lift' if armed else 'TAKEOFF flag'}"
     )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
@@ -341,7 +348,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     log.writerow(
         (
             "t phase ok x y s n rekeys "
-            "vx vy vs ignore_y armed hover_thr "
+            "vx vy vs ignore_y armed hover_thr close_extra "
             "roll pitch thr trim_r trim_p trim_t"
         ).split()
     )
@@ -369,6 +376,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     lifted = not armed  # TAKEOFF path: treat as lifting under the drone's program
     lift_t = t0 if not armed else None
     lift_ref = None  # frozen t0 gray for liftoff cue (survives hard re-anchors)
+    close_since = None  # when s first exceeded CLOSE_START (for pitch-back ramp)
+    close_extra = 0
 
     while time.time() < end and reason is None:
         if msvcrt is not None and msvcrt.kbhit():
@@ -497,6 +506,22 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         elif armed and alt_locked:
             thr = int(max(-127, min(127, hover_thr + thr)))
 
+        # Closing on the wall: ramp extra pitch-back (more negative) until s drops below CLOSE_START.
+        close_extra = 0
+        if alt_locked and m.get("ok") and float(m.get("s", 1.0)) >= CLOSE_START:
+            if close_since is None:
+                close_since = now
+                note(f"wall_hover: closing s={m['s']:.3f} at t={t_rel:.2f}s -> pitch-back ramp")
+            close_extra = min(
+                CLOSE_MAX_EXTRA,
+                int((now - close_since) / CLOSE_STEP_S) * CLOSE_STEP,
+            )
+            pitch = int(max(-90, pitch - close_extra))
+        else:
+            if close_since is not None and alt_locked:
+                note(f"wall_hover: close cleared at t={t_rel:.2f}s (s={m.get('s', 1):.3f})")
+            close_since = None
+
         log.writerow(
             [
                 f"{t_rel:.2f}",
@@ -513,6 +538,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 int(ignore_y),
                 int(armed),
                 hover_thr if armed else "",
+                close_extra,
                 roll,
                 pitch,
                 thr,
@@ -614,7 +640,7 @@ def main():
             except ValueError:
                 pass
 
-    pitch_bias = arg("--pitch-trim", 0.0, float)
+    pitch_bias = arg("--pitch-trim", -30.0, float)
     settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
