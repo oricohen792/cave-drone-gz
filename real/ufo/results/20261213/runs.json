@@ -81,5 +81,20 @@
   "video": "20261213/20261213-163133-wallhover.mp4",
   "csv": "20261213/20261213-163133-wallhover.csv",
   "reference": "20261213/20261213-163133-wallhover-reference.jpg"
+ },
+ {
+  "id": "20261213-163638-wallhover",
+  "when": "2026-12-13 16:36:38",
+  "program": "4eaa4d8",
+  "commit": "4eaa4d8",
+  "label": "4eaa4d8 | ירון | 13/12 16:35 | Require takeoff motion before calm vy lock.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "3.9s/120s",
+  "airtime": 17.0,
+  "video": "20261213/20261213-163638-wallhover.mp4",
+  "csv": "20261213/20261213-163638-wallhover.csv",
+  "reference": "20261213/20261213-163638-wallhover-reference.jpg"
  }
 ]
