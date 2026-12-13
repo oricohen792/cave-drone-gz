@@ -415,6 +415,8 @@ function showRec(){
  const v=$('rv'); $('status').textContent='צפייה בריצה '+x.when+' | '+v.currentTime.toFixed(1)+' / '+(isFinite(v.duration)?v.duration.toFixed(1):'?')+' שניות'; $('status').style.color='#7fb0ff';
 }
 $('rv').addEventListener('timeupdate',()=>{ if(mode==='replay') showRec(); });
+const recBtn=()=>{ if(mode!=='replay') return; const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; };
+['play','playing','pause','ended'].forEach(e=>$('rv').addEventListener(e,recBtn));
 $('rv').addEventListener('ended',()=>{ if(mode==='replay') showRec(); });
 function drawMix(r,p,t,y){
  const el=$('mix'); if([r,p,t,y].every(v=>v===undefined||v===null||isNaN(v))){ el.innerHTML='<div class="mixnote">יופיע כשהקוד ישלח פקודות</div>'; return; }
@@ -448,7 +450,7 @@ async function tick(){
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
   if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
-  if(mode==='replay'){ const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); return; }
+  if(mode==='replay'){ const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
