@@ -34,7 +34,7 @@ OURS = {"ref": "שלנו: תמונת ייחוס קבועה + תיקון סיבו
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png"}
 
 drone = video = None
-S = dict(running=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="")
+S = dict(running=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -327,6 +327,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">רשת הרחפן</button>
  <button class="small" id="w_home" onclick="post('/wifi',{to:'home'})">רשת הבית</button>
+ <span id="lamps" style="display:flex;gap:6px"></span>
  <span id="net" style="font-size:13px;color:#aab"></span>
 </div>
 <div class="note" id="note"></div>
@@ -372,7 +373,10 @@ async function tick(){
   $('w_drone').style.background=onD?'#2fa84f':'#2b3340'; $('w_home').style.background=onH?'#2fa84f':'#2b3340';
   $('w_drone').textContent=onD?'רשת הרחפן ✓':'רשת הרחפן'; $('w_home').textContent=onH?'רשת הבית ✓':'רשת הבית';
   $('w_drone').disabled=$('w_home').disabled=s.running;
-  $('net').textContent=onD?(ok?'מחובר לרחפן, אפשר להמריא':'מחובר לרשת של הרחפן, מחכה לתשובה ולווידאו...'):(onH?'ברשת הבית: לחץ "רשת הרחפן" כדי להמריא':'מחליף רשת...');
+  const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
+  $('lamps').innerHTML=lamp(ok,'רחפן')+lamp(s.internet,'אינטרנט');
+  $('net').textContent=(onD?(ok?'':'ברשת של הרחפן, מחכה לתשובה ולווידאו. '):(onH?'ה-WiFi ברשת הבית: לחץ "רשת הרחפן" כדי להמריא. ':'מחליף רשת... '))
+    +(onD&&s.internet?'האינטרנט מגיע מהטלפון בכבל.':(onD?'אין אינטרנט כרגע: הטיסה תישמר ותעלה למאגר כשיחזור.':''));
   $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
   const t=s.tele||{};
   $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
@@ -474,6 +478,9 @@ def watch():
             prev, video_t[0] = fr, time.time()
         if time.time() - ssid_t[0] > 3:
             ssid_t[0] = time.time(); S["ssid"] = wifi_now()
+            # internet is a separate thing from the WiFi: with the iPhone on the cable the PC is on the drone's
+            # WiFi AND online at the same time
+            S["internet"] = "TTL=" in sh("ping -n 1 -w 700 1.1.1.1", timeout=5)[1]
         time.sleep(0.1)
 
 
