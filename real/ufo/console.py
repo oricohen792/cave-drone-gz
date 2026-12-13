@@ -398,15 +398,17 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <script>
 const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
 const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
-const key=k=>post('/key',{k});
+const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let isRunning=false;
+let isRunning=false; const VIEW=!!window.VIEW;
+if(VIEW){ ['stop','w_drone'].forEach(i=>$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
+ if(VIEW) return;
  if(isRunning){ key('land'); return; }
  const o=$('prog').selectedOptions[0]; if(o&&confirm('להריץ את: '+o.textContent+'?')) post('/fly',{program:$('prog').value});
 }
-document.addEventListener('keydown',e=>{ if(e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
+document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
 function live(){ mode='live'; rec=null; const v=$('rv'); v.pause(); v.style.display='none'; $('cam').style.display='block'; }
 async function openRun(i){
@@ -456,6 +458,23 @@ async function runs(){
   (x.csv?'<a href="/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
   || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
 }
+function viewTick(s){
+ // same page as the PC, but nothing here touches the drone
+ const pc=s.pc_age<5, ok=pc&&s.drone_age<2&&s.video_age<2, c=s.current, t=s.tele||{};
+ $('fly').style.display='none'; $('prog').disabled=true;
+ const sel=s.options.find(o=>c&&o[0]===c.program); if(s.running&&sel) $('prog').value=sel[0];
+ $('status').textContent=!pc?'המחשב שמחובר לרחפן לא מחובר כרגע':(s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('בטיסה: '+Math.floor(s.elapsed)+' שניות')):(ok?'הרחפן מוכן (צפייה בלבד)':'אין קשר לרחפן'));
+ $('status').style.color=!pc?'#f25757':(s.running?'#f0b429':(ok?'#3ccf5a':'#f25757'));
+ const lamp=(on,tx)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+tx+(on?' ✓':' ✗')+'</span>';
+ $('lamps').innerHTML=lamp(pc,'מחשב הרחפן')+lamp(ok,'רחפן');
+ $('net').textContent='צפייה בלבד: רק המחשב שמחובר לרחפן מריץ טיסות';
+ $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim}):'<b>עוד לא הורצה טיסה</b><span></span>';
+ if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
+ $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
+    'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
+ $('note').textContent='';
+ const l=(s.log||[]).join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
+}
 async function tick(){
  try{
   const s=await (await fetch('/state')).json();
@@ -465,7 +484,8 @@ async function tick(){
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
   if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
-  if(mode==='replay'){ const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
+  if(mode==='replay'){ const v=$('rv'); $('fly').style.display=''; $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
+  if(VIEW){ viewTick(s); runs(); setTimeout(tick,300); return; }
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
@@ -490,6 +510,105 @@ tick();
 </script></body></html>"""
 
 
+def state_dict():
+    cur = S["current"]
+    return dict(S, options=options(),
+                elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
+                drone_ssid=SSID, home_ssid=HOME_SSID,
+                drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
+                video_age=time.time() - video_t[0] if video_t[0] else 99)
+
+
+# ---- relay: the same page on the server, view only (only this PC, on the drone's WiFi, can fly) ----
+RELAY_HOST = os.environ.get("UFO_RELAY_HOST", "ufo.16-76-185-174.sslip.io")
+RELAY_TOKEN_FILE = os.path.join(HERE, ".secrets", "relay_token")
+
+
+class Relay:
+    """One kept-alive HTTPS connection per thread; any error just reconnects on the next call."""
+    def __init__(self, token):
+        self.token, self.c = token, None
+
+    def req(self, method, path, data=b"", ctype="application/octet-stream", timeout=6):
+        import http.client
+        for attempt in (0, 1):
+            try:
+                if self.c is None:
+                    self.c = http.client.HTTPSConnection(RELAY_HOST, timeout=timeout)
+                self.c.request(method, path, body=data or None, headers={"X-Token": self.token, "Content-Type": ctype})
+                r = self.c.getresponse(); b = r.read()
+                if r.status != 200:
+                    raise OSError(f"relay {path}: HTTP {r.status}")
+                return b
+            except Exception:
+                try:
+                    self.c.close()
+                except Exception:
+                    pass
+                self.c = None
+                if attempt:
+                    raise
+
+
+def relay_state(token):
+    R, page_sent, last_runs = Relay(token), False, None
+    while True:
+        try:
+            if not page_sent:
+                R.req("POST", "/push/page", PAGE.encode("utf-8"), "text/html; charset=utf-8"); page_sent = True
+            runs = load_runs(); rj = json.dumps(runs, ensure_ascii=False)
+            d = {"state": state_dict()}
+            if rj != last_runs:
+                d["runs"] = runs
+            R.req("POST", "/push/state", json.dumps(d, ensure_ascii=False).encode("utf-8"), "application/json")
+            last_runs = rj; S["relay"] = time.time()
+            time.sleep(0.4)
+        except Exception:
+            page_sent = False; last_runs = None; time.sleep(3)
+
+
+def relay_frames(token):
+    R, prev = Relay(token), None
+    while True:
+        try:
+            fr = video.frame
+            if fr is None or fr is prev:
+                time.sleep(0.03); continue
+            prev = fr
+            ok, buf = cv2.imencode(".jpg", cv2.resize(fr, (480, 360)), [cv2.IMWRITE_JPEG_QUALITY, 60])
+            if ok:
+                R.req("POST", "/push/frame", buf.tobytes(), "image/jpeg", timeout=4)
+            time.sleep(0.1)                                 # ~6-8 frames a second is plenty for watching
+        except Exception:
+            time.sleep(2)
+
+
+def relay_media(token):
+    R = Relay(token)
+    while True:
+        try:
+            have = set(json.loads(R.req("GET", "/push/have")))
+            want = [r.get(k) for r in load_runs() for k in ("csv", "reference", "video") if r.get(k)]
+            for rel in reversed(want):                      # newest flight first
+                f = os.path.join(HERE, "results", *rel.split("/"))
+                if rel not in have and os.path.isfile(f):
+                    from urllib.parse import quote
+                    R.req("POST", "/push/media?f=" + quote(rel), open(f, "rb").read(), timeout=120)
+                    have.add(rel)
+        except Exception:
+            pass
+        time.sleep(15)
+
+
+def start_relay():
+    if not os.path.isfile(RELAY_TOKEN_FILE):
+        print("relay: no .secrets/relay_token, the server page will not update"); return
+    token = open(RELAY_TOKEN_FILE).read().strip()
+    for target in (relay_state, relay_frames, relay_media):
+        threading.Thread(target=target, args=(token,), daemon=True).start()
+    print(f"relay: https://{RELAY_HOST}/ (view only)")
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -502,13 +621,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/state":
-            cur = S["current"]
-            st = dict(S, options=options(),
-                      elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
-                      drone_ssid=SSID, home_ssid=HOME_SSID,
-                      drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
-                      video_age=time.time() - video_t[0] if video_t[0] else 99)
-            self._send(200, json.dumps(st).encode())
+            self._send(200, json.dumps(state_dict()).encode())
         elif self.path == "/runs":
             self._send(200, json.dumps(load_runs()).encode())
         elif self.path.startswith("/media/"):
@@ -587,5 +700,6 @@ if __name__ == "__main__":
     refresh_ours()                                        # our commit numbers are local: show them from the start
     for target in (watch, telemetry, refresh_commits):
         threading.Thread(target=target, daemon=True).start()
+    start_relay()
     print(f"flight console: http://localhost:{PORT}")
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

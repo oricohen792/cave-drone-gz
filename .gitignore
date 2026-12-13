@@ -9,3 +9,5 @@ real/ufo/yaron_videos/
 calls/
 real/ufo/_yaron_*.py
 real/ufo/*_last.txt
+.secrets/
+real/ufo/.secrets/
