@@ -221,10 +221,36 @@ def hover_flight(drone, video, secs, trim_p, msvcrt, settle=2.0, matcher=None):
                       f"{m['s']:.3f}", m["n"], a.rekeys, roll, pitch, thr])
         with drone.lock:
             drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
-    vw.release()
     held = max(0.0, time.time() - t_lock)
     note(f"hover end: {reason or 'time is up'} | held {held:.1f} s of {secs:.0f} | new anchors {a.rekeys} | black box: {out}")
-    return reason or "time is up", out
+    # Land WITH the hold still running. 20261213-151450: the landing went back to neutral sticks, the lean-back
+    # trim was gone, and the drone drifted forward into the wall. So: LAND flag, keep correcting roll and pitch
+    # (never throttle) while the picture is still matched, fall back to the trim alone when it is lost.
+    from ufo_fly import LAND
+    drone.press(LAND, 1.0)
+    t_land, last = time.time(), None
+    while time.time() - t_land < 3.5:
+        if msvcrt.kbhit() and msvcrt.getch() == b" ":
+            drone.emergency(); note("SPACE: motors off"); time.sleep(1.6); vw.release(); return "stop", out
+        fr = video.frame
+        if fr is None or fr is last:
+            time.sleep(0.005); continue
+        last = fr
+        vw.write(cv2.resize(fr, (320, 240)))
+        roll, pitch = 0, trim_p
+        m = a.update(fr) if locked else dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
+        if m["ok"] and abs(m["x"]) < 120 and 0.7 < m["s"] < 1.3:
+            c = lambda v, lim: int(max(-lim, min(lim, v)))
+            roll = c(r.kp * m["x"], r.limit)
+            pitch = c(trim_p - r.ks * (m["s"] - 1.0), 90)
+        low = time.time() - t_land > 1.0                     # after the LAND flag: throttle down to settle
+        log.writerow([f"{time.time() - t0:.2f}", "land", int(m["ok"]), f"{m['x']:.1f}", f"{m['y']:.1f}", f"{m['s']:.3f}",
+                      m["n"], a.rekeys, roll, pitch, -128 if low else 0])
+        with drone.lock:
+            drone.sticks.update(roll=128 + roll, pitch=128 + pitch, yaw=128, thr=0 if low else 128)
+    drone.emergency(); time.sleep(1.6)
+    vw.release()
+    return "landed: " + (reason or "time is up"), out
 
 
 def selftest(path):
@@ -297,8 +323,8 @@ def main():
             mt = sys.argv[sys.argv.index("--matcher") + 1] if "--matcher" in sys.argv else None
             if mt and not os.path.isabs(mt):
                 mt = os.path.join(HERE, mt)
-            if hover_flight(drone, video, secs, trim, msvcrt, matcher=mt)[0] == "stop":
-                flown = False
+            hover_flight(drone, video, secs, trim, msvcrt, matcher=mt)
+            flown = False          # it landed and stopped the motors itself (or SPACE did)
         finally:
             if flown:
                 with drone.lock:
