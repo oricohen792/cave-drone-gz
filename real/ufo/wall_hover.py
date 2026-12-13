@@ -1,8 +1,8 @@
 """Wall hover (phase 3): lock a front-camera wall reference at takeoff start, hold with clamped PD + trim.
 
 Reference at t=0. For the first ALT_RELOCK_S seconds ignore image-y (altitude) so takeoff climb is not
-fought; then lock a fresh reference and enable full x/y/s hold. On match failure, the current frame becomes
-the new reference (hard re-anchor) and control continues.
+fought; then lock a fresh reference and enable full x/y/s hold. On match failure (during takeoff or hold),
+the current frame becomes the new reference (hard re-anchor) and control continues.
 
 Takeoff: if drone.armed (console ARM), ramp throttle during the takeoff window; else press TAKEOFF.
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
@@ -425,12 +425,12 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         if rise.ref is not None:
             m = anchor.update(fr)
             if not m["ok"]:
-                # Match failed: current frame becomes the new home; keep flying.
+                # Match failed in takeoff or hold: current frame becomes the new home; keep flying.
                 n_re = anchor.lock(fr)
                 hard_rekeys += 1
                 ctrl.reset_motion()
                 note(
-                    f"wall_hover: match fail at t={t_rel:.2f}s -> new ref "
+                    f"wall_hover: match fail during {phase} at t={t_rel:.2f}s -> new ref "
                     f"({n_re} points, hard_rekeys={hard_rekeys})"
                 )
                 m = dict(ok=True, x=0.0, y=0.0, s=1.0, n=n_re)
