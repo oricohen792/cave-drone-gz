@@ -56,6 +56,12 @@ finally:
             ref = os.path.join(d, "reference.jpg")              # wall_hover saves the frame it locked on (Yaron, 4a0bd6d)
             if os.path.exists(ref):
                 shutil.copy(ref, os.path.join(dst, name + "-reference.jpg"))
+            frames = os.path.join(d, "frames")                  # every frame the matcher saw (Yaron, f1eb313)
+            if os.path.isdir(frames):
+                shared_frames = os.path.join(dst, name + "-frames")
+                if os.path.isdir(shared_frames):
+                    shutil.rmtree(shared_frames)
+                shutil.copytree(frames, shared_frames)
             print("shared:", mp4)
         if new:
             repo = os.path.dirname(os.path.dirname(HERE))

@@ -31,11 +31,20 @@ def land_and_stop(self):
 
 ufo_fly.Drone.land_and_stop = land_and_stop
 
-# wall_hover (4a0bd6d) pushes the reference frame to git at the end of run_loop, which is BEFORE the landing:
-# the drone would stay in the air on its last stick values for as long as git add/commit/push take (no timeout,
-# and no internet on the drone WiFi). The reference is still saved to results/<day>/; ufo_session pushes that
-# folder after the landing, once the PC is back on the home WiFi.
-if hasattr(wall_hover, "push_reference_to_git"):
-    wall_hover.push_reference_to_git = lambda out_dir: wall_hover.note("reference push deferred until after landing")
-
-wall_hover.main()
+# wall_hover pushes its artifacts to git at the end of run_loop, which is BEFORE the landing (4a0bd6d: the
+# reference frame; f1eb313: every matcher frame). The drone would stay in the air on its last stick values for as
+# long as the copy and git add/commit/push take. So the push is held back here and run after main() has landed.
+_deferred = []
+for _name in ("push_flight_artifacts_to_git", "push_reference_to_git"):
+    if hasattr(wall_hover, _name):
+        _real = getattr(wall_hover, _name)
+        setattr(wall_hover, _name, lambda out_dir, _real=_real: (_deferred.append((_real, out_dir)),
+                                                                 wall_hover.note("git push deferred until after landing"))[1])
+try:
+    wall_hover.main()
+finally:
+    for _real, _out in _deferred:
+        try:
+            _real(_out)
+        except Exception as e:                      # sharing must never hide the flight result
+            print("deferred push failed:", repr(e))
