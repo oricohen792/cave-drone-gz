@@ -96,5 +96,19 @@
   "video": "20261213/20261213-163638-wallhover.mp4",
   "csv": "20261213/20261213-163638-wallhover.csv",
   "reference": "20261213/20261213-163638-wallhover-reference.jpg"
+ },
+ {
+  "id": "20261213-170026-wallhover",
+  "when": "2026-12-13 17:00:22",
+  "program": "673acaa",
+  "commit": "673acaa",
+  "label": "673acaa | ירון | 13/12 16:56 | Cut climb 0.5s after first upward vy, then lock when calm.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "no calm lock in 20s (seen_climb=0 stopping=0 vy_ema=-0.2 px/s streak=0)",
+  "held": "0.0s/120s",
+  "airtime": 25.2,
+  "video": "20261213/20261213-170026-wallhover.mp4",
+  "csv": "20261213/20261213-170026-wallhover.csv"
  }
 ]
