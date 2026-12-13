@@ -106,18 +106,20 @@ still beats constant lean/drift without large open-loop nudges. Trim is saved in
 ```text
 python wall_hover.py --selftest
 python wall_hover.py --dry 20
-python ufo_session.py wall_hover.py --fly 10 --pitch-trim -40
-python ufo_session.py rise10.py --hover 10 --pitch-trim -40
+python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
+python ufo_session.py rise10.py --hover 120 --pitch-trim -30
 ```
 
-`--hover` / `wall_hover.py --fly`: the drone's own takeoff (height hold at throttle 128), picture locked IN THE AIR
-after `--settle` (default 2 s), `Anchor` keeps the lock alive with intermediate frames when the match gets thin.
+`--hover` / `wall_hover.py --fly N`: hold for N seconds after lock (default 120). Picture locked `--settle`
+seconds after start (default 1.5). `--pitch-trim` is a constant pitch stick offset from center 128 (negative =
+lean back); this airframe creeps forward, so values like `-30` or `-40` are used. `Anchor` keeps the lock alive
+with intermediate frames when the match gets thin.
 
 ## Flying with your own matcher, and watching the flight afterwards
 
 - **Your matcher in the real flight:** put a file next to `rise10.py` with the same two functions as
   `wall_flow_v3.py` (`fit`, `similarity`) and push it. It is then flown with
-  `python ufo_session.py wall_hover.py --fly 10 --pitch-trim -40 --matcher your_file.py`
+  `python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30 --matcher your_file.py`
   (or `rise10.py --hover … --matcher …`). Default matcher is `wall_flow_v3.py`.
   Check it first on the recordings with `compare_matchers.py` (above); a matcher that raises anything other than
   `SystemExit`, or takes more than about 30 ms a frame, will not hold the drone.

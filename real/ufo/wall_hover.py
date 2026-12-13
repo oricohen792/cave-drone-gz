@@ -8,8 +8,8 @@ Signs (front camera, same as vision_hold / rise10):
 
   python wall_hover.py --selftest
   python wall_hover.py --dry 20                 # motors off; live corrections from the camera
-  python wall_hover.py --fly 10 --pitch-trim -40
-  python ufo_session.py wall_hover.py --fly 10 --pitch-trim -40
+  python wall_hover.py --fly 120 --pitch-trim -30
+  python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
 
 Trim (learned lean against constant drift) is loaded/saved in trim.json.
 SPACE = motors off at once; any other key = land.
@@ -441,7 +441,7 @@ def main():
         sys.exit(__doc__)
 
     if fly:
-        secs = arg("--fly", 10.0)
+        secs = arg("--fly", 120.0)
     else:
         secs = arg("--dry", 20.0)
         # `python wall_hover.py --dry` with optional duration as next token if numeric
