@@ -290,8 +290,9 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <button id="stop" onclick="key('stop')">עצור מנועים (רווח)</button>
  <button id="land" onclick="key('land')">נחיתה</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
- <button class="small" onclick="post('/wifi',{to:'drone'})">רשת הרחפן</button>
- <button class="small" onclick="post('/wifi',{to:'home'})">רשת הבית</button>
+ <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">רשת הרחפן</button>
+ <button class="small" id="w_home" onclick="post('/wifi',{to:'home'})">רשת הבית</button>
+ <span id="net" style="font-size:13px;color:#aab"></span>
 </div>
 <div class="note" id="note"></div>
 <div class="live">
@@ -332,6 +333,11 @@ async function tick(){
   $('status').textContent=s.running?('באוויר: '+Math.floor(s.elapsed)+' שניות'):(ok?'מוכן להמראה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   $('fly').disabled=s.running||!ok; $('prog').disabled=s.running;
+  const onD=s.ssid===s.drone_ssid, onH=s.ssid===s.home_ssid;
+  $('w_drone').style.background=onD?'#2fa84f':'#2b3340'; $('w_home').style.background=onH?'#2fa84f':'#2b3340';
+  $('w_drone').textContent=onD?'רשת הרחפן ✓':'רשת הרחפן'; $('w_home').textContent=onH?'רשת הבית ✓':'רשת הבית';
+  $('w_drone').disabled=$('w_home').disabled=s.running;
+  $('net').textContent=onD?(ok?'מחובר לרחפן, אפשר להמריא':'מחובר לרשת של הרחפן, מחכה לתשובה ולווידאו...'):(onH?'ברשת הבית: לחץ "רשת הרחפן" כדי להמריא':'מחליף רשת...');
   $('cur').innerHTML=c?kv({'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
   const t=s.tele||{};
   $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
@@ -361,6 +367,7 @@ class H(BaseHTTPRequestHandler):
             cur = S["current"]
             st = dict(S, options=[[k, v] for k, v in OURS.items()] + [[c["sha"], f"ירון {c['sha']} ({c['time']}): {c['subject']}"] for c in S["commits"]],
                       elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
+                      drone_ssid=SSID, home_ssid=HOME_SSID,
                       drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
                       video_age=time.time() - video_t[0] if video_t[0] else 99)
             self._send(200, json.dumps(st).encode())
@@ -418,6 +425,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/wifi":
             if not S["running"]:
                 name = SSID if d.get("to") == "drone" else HOME_SSID
+                S["ssid"] = ""                          # shown as "switching" until the next check sees the new network
                 threading.Thread(target=lambda: (sh(f'netsh wlan connect name="{name}"'), log("מתחבר לרשת " + name)), daemon=True).start()
         else:
             self.send_error(404); return
