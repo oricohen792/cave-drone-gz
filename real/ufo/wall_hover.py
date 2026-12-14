@@ -364,6 +364,7 @@ TAKEOFF_PITCH_GAIN = 2.0  # multiply PD pitch correction beyond pitch_bias (s ch
 TAKEOFF_ROLL_LIMIT = 35  # was 70
 CLOSE_ROLL_LIMIT = 12  # while closing hard: almost no roll — pitch owns the wall fight
 TAKEOFF_CLOSE_STEP = 8  # faster pitch-back steps while still ignoring y
+DEBUG_ROLL_ZERO = True  # debug: force roll stick to 0 always (ignore PD / takeoff / close caps)
 
 
 def frame_to_frame_shift(rise, prev_gray, frame):
@@ -448,6 +449,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         f"coast {STOP_CLIMB_AFTER_S:.1f}s then hover=ramp-{HOVER_BELOW}; "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
         f"close escalate if s>={CLOSE_START:.2f} until scale relief"
+        f"{'; DEBUG roll=0' if DEBUG_ROLL_ZERO else ''}"
     )
     t0 = time.time()
 
@@ -780,6 +782,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 phase = "stop_climb"
         elif armed and alt_locked:
             thr = int(max(-127, min(127, hover_thr + thr)))
+
+        if DEBUG_ROLL_ZERO:
+            roll = 0
 
         log.writerow(
             [
