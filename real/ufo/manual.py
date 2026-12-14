@@ -1,0 +1,87 @@
+"""Run option "manual": the values Ori sets on the page, fixed for the whole flight. No picture analysis at all.
+
+1. ARM by the throttle gesture that works (throttle 0 for 1 s, 255 for 0.35 s, 128 for 1 s).
+2. For `secs` seconds: throttle 128+thr, roll 128+roll, pitch 128+pitch, yaw 128+yaw (fixed, set on the page).
+3. Throttle 0 for 1.5 s (down), every other channel at center, then motors off.
+Video filmed only; the black box has what was sent. SPACE = motors off at any moment. Its own file = its own commit.
+"""
+import csv, os, time
+
+import cv2
+
+from rise10 import note
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARM = [("arm_low", 0, 1.0), ("arm_high", 255, 0.35), ("arm_center", 128, 1.0)]   # absolute throttle bytes
+DOWN_S = 1.5
+LIMITS = dict(thr=(-127, 127), roll=(-60, 60), pitch=(-60, 60), yaw=(-60, 60), secs=(0.2, 5.0))
+
+
+def clean(params):
+    """The page's values, clamped to safe limits."""
+    out = {}
+    for k, (lo, hi) in LIMITS.items():
+        try:
+            v = float(params.get(k, 0 if k != "secs" else 1.0))
+        except (TypeError, ValueError):
+            v = 0.0 if k != "secs" else 1.0
+        v = max(lo, min(hi, v))
+        out[k] = round(v, 2) if k == "secs" else int(round(v))
+    return out
+
+
+def label(p):
+    return f"thr {p['thr']:+d}  roll {p['roll']:+d}  pitch {p['pitch']:+d}  yaw {p['yaw']:+d}  {p['secs']:g} s"
+
+
+def fly(drone, video, msvcrt, params):
+    p = clean(params)
+    out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-manual")
+    os.makedirs(os.path.join(out, "frames"))
+    log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
+    log.writerow("t phase ok x y s n rekeys roll pitch thr yaw".split())
+    vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
+    steps = [(n, dict(thr=t)) for n, t, _ in ARM]
+    durs = [d for _, _, d in ARM]
+    steps.append(("fixed", dict(thr=128 + p["thr"], roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"])))
+    durs.append(p["secs"])
+    steps.append(("down", dict(thr=0)))
+    durs.append(DOWN_S)
+    note(f"manual: ARM, then fixed {label(p)}, then throttle 0 for {DOWN_S}s, motors off. No picture analysis.")
+    t0, last, frame_i, reason = time.time(), None, 0, None
+    for (name, st), dur in zip(steps, durs):
+        sticks = dict(roll=st.get("roll", 128), pitch=st.get("pitch", 128), yaw=st.get("yaw", 128), thr=st["thr"])
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(**sticks)
+        note(f"manual: {name} {sticks} at t={time.time() - t0:.2f}s")
+        ts = time.time()
+        while time.time() - ts < dur and not reason:
+            if msvcrt is not None and msvcrt.kbhit():
+                if msvcrt.getch() == b" ":
+                    drone.emergency(); note("SPACE: motors off"); time.sleep(1.6); vw.release()
+                    return "stop", out
+                reason = "key: land"
+            fr = video.frame
+            if fr is not None and fr is not last:
+                last = fr
+                small = cv2.resize(fr, (320, 240))
+                vw.write(small)
+                frame_i += 1
+                t = time.time() - t0
+                cv2.imwrite(os.path.join(out, "frames", f"{frame_i:05d}_t{t:07.2f}.jpg"), small)
+                if frame_i == 1:
+                    cv2.imwrite(os.path.join(out, "reference.jpg"), small)
+                log.writerow([f"{t:.2f}", name, "", "", "", "", "", "", sticks["roll"] - 128, sticks["pitch"] - 128,
+                              sticks["thr"] - 128, sticks["yaw"] - 128])
+            time.sleep(0.01)
+        if reason:
+            break
+    with drone.lock:
+        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+    time.sleep(0.5)
+    drone.emergency(); time.sleep(1.6)
+    vw.release()
+    end = reason or "done"
+    note(f"manual end: {end} | {label(p)} | black box: {out}")
+    return end, out
