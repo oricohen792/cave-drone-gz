@@ -32,7 +32,8 @@ FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microso
 OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
 
         "refa": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
-        "orb": "שלנו: נעילה באוויר, ORB (rise10)"}
+        "orb": "שלנו: נעילה באוויר, ORB (rise10)",
+        "dir": "בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr"}
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
@@ -144,7 +145,7 @@ def refresh_commits(fetch=True):
     refresh_ours()
 
 
-OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py"}
+OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py"}
 our_sha, our_time = {}, {}
 
 
@@ -339,6 +340,8 @@ def run_flight(program):
         secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
     elif program == "orb":
         secs, trim = rise10.HOVER_DEFAULT_S, 0                  # rise10 main(): --hover, --pitch-trim 0
+    elif program == "dir":
+        secs, trim = 0, 0                                       # chancheck: fixed plan of pulses
     else:
         mod, src = load_commit(program)
         secs, trim = code_default(src, "--fly", 10.0), int(code_default(src, "--pitch-trim", 0.0))
@@ -369,6 +372,9 @@ def _run_code(program, entry, mod, src, secs, trim):
                                             takeoff=REF_TAKEOFF.get(program, "program"))
         elif program == "orb":
             reason, out_dir = rise10.hover_flight(drone, video, secs, trim, keys)
+        elif program == "dir":
+            import chancheck
+            reason, out_dir = chancheck.fly(drone, video, keys)
         else:                                    # as in its main(): controller, matcher, run_loop, then its landing
             ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
