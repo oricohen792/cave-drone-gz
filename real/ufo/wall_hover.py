@@ -4,10 +4,9 @@ Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| 
 lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: ARM, hold thr CLIMB_THR (-20) until picture-y moves; freeze while wall-closing;
-coast 0.5s after y-move, then stop-climb at STOP_CLIMB_THR (-20).
-Default pitch-trim -30 (lean back). If the picture grows (closing), keep raising pitch-back
-until scale backs off; while closing hard, hold thr and cap roll (pitch owns the wall).
+Takeoff: ARM, hold thr CLIMB_THR (+20) until picture-y moves; pitch stays level (0) until then
+(lean-back on the floor scoots into the wall). After y-move: coast, stop-climb, then pitch-bias
+and wall fight. While closing hard, hold thr and cap roll.
 When armed, after stop-climb thr stays at STOP_CLIMB_THR (-20). Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
@@ -338,7 +337,7 @@ def fence(m, min_ok):
 
 # Armed: hardcode thr until picture-y moves, then coast / stop-climb.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_THR = -20  # hold this until y moves (no ramp / no pulses)
+CLIMB_THR = 20  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
 LIFT_PX = 20  # stronger y move => definitely left the floor
@@ -443,9 +442,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
-        f"thr {CLIMB_THR:+d} until y>={Y_CLIMB_PX:.0f}px "
-        f"(hold while wall-closing), coast {STOP_CLIMB_AFTER_S:.1f}s then "
-        f"stop-climb thr {STOP_CLIMB_THR:+d}; "
+        f"thr {CLIMB_THR:+d} + pitch 0 until y>={Y_CLIMB_PX:.0f}px, "
+        f"coast {STOP_CLIMB_AFTER_S:.1f}s then stop-climb thr {STOP_CLIMB_THR:+d}; "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
         f"close escalate if s>={CLOSE_START:.2f} until scale relief"
         f"{'; DEBUG roll=0' if DEBUG_ROLL_ZERO else ''}"
@@ -699,7 +697,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                             f"wall_hover: close push {prev_extra} -> {close_extra} "
                             f"at t={t_rel:.2f}s (awaiting scale relief, s={s_now:.3f})"
                         )
-            pitch = int(max(-90, pitch - close_extra))
+            # Only apply pitch-back once off the floor — on the ground it scoots into the wall.
+            if climb_t is not None or lifted:
+                pitch = int(max(-90, pitch - close_extra))
         else:
             if close_since is not None:
                 note(
@@ -714,7 +714,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             thr_hold_wall_noted = False
 
         closing_hard = close_since is not None and not close_relieved
-        if closing_hard:
+        if closing_hard and (climb_t is not None or lifted):
             # Pitch-back owns wall distance; big roll was sliding us along/into the wall.
             prev_roll = roll
             roll = int(max(-CLOSE_ROLL_LIMIT, min(CLOSE_ROLL_LIMIT, roll)))
@@ -767,6 +767,10 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
 
         if DEBUG_ROLL_ZERO:
             roll = 0
+        # Level pitch until picture-y shows liftoff — bias/PD lean-back on the floor
+        # pushes into the wall instead of backing away.
+        if armed and climb_t is None and not lifted:
+            pitch = 0
 
         log.writerow(
             [
