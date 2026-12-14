@@ -25,7 +25,7 @@ import ufo_fly
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 PORT, BRANCH = 8765, "origin/wall-hover-pd-trim"
-SHOW_COMMITS = 2
+SHOW_COMMITS = 300                                  # every version of Yaron's is a row in the program table
 SSID, HOME_SSID = "WIFI-UFO-b08741", "Ori"
 RUNS = os.path.join(HERE, "flights", "console_runs.json")
 FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
@@ -165,6 +165,16 @@ def options():
     rows += [(int(c.get("epoch") or 0), c["sha"], f"{c['sha']} | {c['time']} | ירון | {c['subject']}") for c in S["commits"]]
     rows.sort(key=lambda r: -r[0])
     return [[k, label] for _, k, label in rows]
+
+
+def programs():
+    """The program table: one row per version, newest first (ours and Yaron's together)."""
+    rows = [dict(key=k, sha=our_sha.get(k, "?"), time=our_time.get(k, ("", 0))[0], epoch=our_time.get(k, ("", 0))[1],
+                 who="שלנו", desc=v.replace("שלנו: ", "")) for k, v in OURS.items()]
+    rows += [dict(key=c["sha"], sha=c["sha"], time=c["time"], epoch=int(c.get("epoch") or 0), who="ירון", desc=c["subject"])
+             for c in S["commits"]]
+    rows.sort(key=lambda r: -r["epoch"])
+    return rows
 
 
 def label_of(program):
@@ -420,6 +430,9 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .sbar{height:10px;background:#14171c;border-radius:5px;position:relative}.sbar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+ table.pt tr.pr{cursor:pointer}table.pt tr.pr:hover{background:#232c3d}table.pt tr.sel{background:#1f3a2a !important}
+ table.pt tr.rr td{background:#161b22;font-size:13px}table.pt tr.rr{cursor:pointer}table.pt tr.rr:hover td{background:#232c3d}
+ table.pt tr.rh td{background:#161b22;color:#8b93a3;font-size:12px}.selp{font-size:15px;font-weight:700;color:#cfe8d6;flex:1;min-width:200px}
  .rctl{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}.rctl button{padding:6px 10px;font-size:14px;background:#2b3340}.rctl button.fr{background:#35507a}.rctl button.sec{background:#4a3a6b}#rpp{background:#2fa84f;min-width:100px}#rpp.on{background:#b7791f}.rctl select{padding:5px;font-size:14px}
  .flow{display:block}
  table.lt{width:100%;border-collapse:collapse;font-size:13px;direction:ltr}table.lt td,table.lt th{text-align:left;padding:4px 6px;border-bottom:1px solid #2a303a;vertical-align:top}
@@ -437,7 +450,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .farr{text-align:center;color:#6b7383;font-size:14px;line-height:12px;margin:2px 0}
 </style></head><body><div class="page">
 <div class="bar">
- <select id="prog"></select>
+ <select id="prog" style="display:none"></select>
+ <span id="selp" class="selp"></span>
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
@@ -464,8 +478,9 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
-<div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
- <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
+<div class="card" style="margin-top:10px"><h2>תוכניות</h2>
+ <div class="mixnote">שורה לכל גרסה. לחיצה על תוכנית בוחרת אותה להרצה ופותחת את כל ההרצות שלה. לחיצה על הרצה מנגנת אותה.</div>
+ <table class="pt"><thead><tr><th>קומיט</th><th>מתי</th><th>של מי</th><th>מה</th><th>הרצות</th><th>הכי טוב</th><th>אחרונה</th></tr></thead><tbody id="progs"></tbody></table>
  </div>
 </div>
 <script>
@@ -543,16 +558,41 @@ function drawMix(r,p,t,y){
   +'<div class="mixnote">המספרים במנועים הם הערכה: ערבוב X רגיל של הפקודות שהקוד שלח (סטייה מ-128). הבקר של הרחפן מערבב בעצמו ומוסיף ייצוב, ומהירות המנועים בפועל לא נמדדת.</div>';
 }
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
-let runsT=0;
+let runsT=0, PROGS=[], openP=null, userPicked=false;
 async function runs(){
  if(Date.now()-runsT<3000) return; runsT=Date.now();
  const r=await (await fetch(API+'/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
- RUNS=r; $('runs').innerHTML=r.slice().reverse().map((x,i)=>'<tr class="run" onclick="openRun('+(r.length-1-i)+')">'+
-  '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
-  '<td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td>'+
-  (x.video?'<span style="color:#7fb0ff">וידאו</span> ':'')+(x.flow_video?'<a href="'+API+'/media/'+x.flow_video+'" target="_blank" onclick="event.stopPropagation()">ניתוח</a> ':'')+
-  (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
-  || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
+ RUNS=r; drawProgs();
+}
+const held=x=>parseFloat(String(x.held||'0'))||0;
+function runRow(x,i){
+ return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
+  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.flow_video?'<a href="'+API+'/media/'+x.flow_video+'" target="_blank" onclick="event.stopPropagation()">ניתוח</a> ':'')+
+  (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
+}
+function pickProg(k){                                    // choose the program to run, and open / close its runs
+ if(isRunning) return;
+ const sel=$('prog'); if([...sel.options].some(o=>o.value===k)){ sel.value=k; userPicked=true; }
+ openP=(openP===k)?null:k; if(mode==='replay') live(); drawProgs();
+}
+function drawProgs(){
+ const rows=PROGS.slice(), known=new Set(rows.map(p=>p.key));
+ RUNS.forEach(x=>{ if(!known.has(x.program)){ known.add(x.program); rows.push({key:x.program,sha:x.commit||x.program,time:'',epoch:0,who:'',desc:x.label,old:true}); } });
+ const sel=$('prog').value;
+ $('selp').textContent=(()=>{ const p=rows.find(p=>p.key===sel); return p?('נבחרה: '+p.sha+' | '+p.time+' | '+p.who+' | '+p.desc):''; })();
+ let h='';
+ rows.forEach(p=>{
+  const rr=RUNS.map((x,i)=>[x,i]).filter(([x])=>x.program===p.key);
+  const best=rr.length?Math.max(...rr.map(([x])=>held(x))):0, last=rr.length?rr[rr.length-1][0]:null;
+  const canRun=!p.old;
+  h+='<tr class="pr'+(p.key===sel&&canRun?' sel':'')+'" data-k="'+esc(p.key)+'" onclick="pickProg(this.dataset.k)"><td class="num">'+(openP===p.key?'▾ ':'▸ ')+esc(p.sha)+'</td><td class="num">'+esc(p.time)+'</td><td>'+esc(p.who)+'</td><td>'+esc(p.desc)+(p.old?' <span class="mixnote">(גרסה ישנה, להיסטוריה)</span>':'')+'</td>'+
+     '<td class="num">'+rr.length+'</td><td class="num">'+(rr.length?best.toFixed(1)+'s':'')+'</td><td>'+(last?esc(last.result):'')+'</td></tr>';
+  if(openP===p.key){
+   h+= rr.length?'<tr class="rh"><td></td><td>מתי</td><td>איך נגמר</td><td>החזיק</td><td colspan="3">קבצים</td></tr>'+rr.slice().reverse().map(([x,i])=>runRow(x,i)).join('')
+              :'<tr class="rh"><td></td><td colspan="6">עוד לא הורצה</td></tr>';
+  }
+ });
+ $('progs').innerHTML=h||'<tr><td colspan="7">אין תוכניות</td></tr>';
 }
 function viewTick(s){
  // same page as the PC, but nothing here touches the drone
@@ -618,8 +658,9 @@ async function tick(){
   const vok=s.video_age<2;
   if(wasDown||(vok&&!lastVideoOk)){ $('cam').src=API+'/stream?'+Date.now(); }
   wasDown=false; lastVideoOk=vok;
+  if(JSON.stringify(s.programs)!==JSON.stringify(PROGS)){ PROGS=s.programs||[]; drawProgs(); }
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
-    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; flowOptions(s.options); }
+    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep&&userPicked) $('prog').value=keep; else $('prog').selectedIndex=0; flowOptions(s.options); drawProgs(); }
   $('prog').onchange=()=>{ if(mode==='replay') live(); flowLoad(); };
 
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
@@ -657,7 +698,7 @@ tick();
 
 def state_dict():
     cur = S["current"]
-    return dict(S, options=options(),
+    return dict(S, options=options(), programs=programs(),
                 elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
                 drone_ssid=SSID, home_ssid=HOME_SSID,
                 drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
