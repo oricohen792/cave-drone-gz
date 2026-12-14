@@ -6,7 +6,8 @@ the current frame becomes the new reference (hard re-anchor) and control continu
 
 Takeoff: ARM motors if needed, then slowly ramp thr until picture-y moves (Y_CLIMB_PX);
 coast briefly, ease to hover_thr=ramp-HOVER_BELOW; lock y only when |vy| is calm.
-Default pitch-trim -30 (lean back). If the picture grows (closing), ramp extra pitch-back until s settles.
+Default pitch-trim -30 (lean back). If the picture grows (closing), keep raising pitch-back
+until scale actually backs off (drop from peak / negative vs), then hold; clear when s is calm.
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
@@ -348,16 +349,19 @@ STOP_CLIMB_AFTER_S = 0.5  # after y-change seen, hold ramp this long then ease o
 VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
 VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
 ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock y
-# Closing on the wall (s grows): start early, then ramp extra pitch-back until s settles.
+# Closing on the wall (s grows): escalate pitch-back until scale really moves away
+# (same idea as thr until y moves / roll_push until vx flips) — not a soft time cap only.
 CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
-CLOSE_STEP = 3  # extra pitch-back units per step (negative pitch = lean back)
-CLOSE_STEP_S = 0.15
-CLOSE_MAX_EXTRA = 50  # cap on top of PD + pitch_bias
+CLOSE_STEP = 4  # extra pitch-back units per step (negative pitch = lean back)
+CLOSE_STEP_S = 0.12
+CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias -30
+CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push-back working
+CLOSE_VS_RELIEF = -0.08  # or scale rate clearly shrinking
 # During takeoff (ignore_y): fight wall/side drift harder — y is owned by the thr ramp.
 TAKEOFF_ROLL_GAIN = 2.0  # multiply PD roll (x channel)
 TAKEOFF_PITCH_GAIN = 2.0  # multiply PD pitch correction beyond pitch_bias (s channel)
 TAKEOFF_ROLL_LIMIT = 70
-TAKEOFF_CLOSE_STEP = 5  # faster pitch-back ramp while still ignoring y
+TAKEOFF_CLOSE_STEP = 8  # faster pitch-back steps while still ignoring y
 
 
 def frame_to_frame_shift(rise, prev_gray, frame):
@@ -440,7 +444,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
         f"slow thr ramp until y>={Y_CLIMB_PX:.0f}px, coast {STOP_CLIMB_AFTER_S:.1f}s, "
         f"then hover=ramp-{HOVER_BELOW}; alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} "
-        f"for {VY_LOCK_STREAK} frames; close ramp if s>={CLOSE_START:.2f}"
+        f"for {VY_LOCK_STREAK} frames; close escalate if s>={CLOSE_START:.2f} "
+        f"until scale relief (ds>={CLOSE_SETTLE_DS:.2f} or vs<{CLOSE_VS_RELIEF:.2f})"
     )
     t0 = time.time()
 
@@ -458,6 +463,9 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     lift_ref = None  # frozen t0 gray for liftoff cue (survives hard re-anchors)
     close_since = None  # when s first exceeded CLOSE_START (for pitch-back ramp)
     close_extra = 0
+    close_peak_s = 1.0
+    close_relieved = False
+    close_last_step_t = None
     prev_gray = None
     vy_ema = 0.0
     vy_streak = 0
@@ -660,25 +668,63 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         elif armed and alt_locked:
             thr = int(max(-127, min(127, hover_thr + thr)))
 
-        # Closing on the wall: ramp extra pitch-back (also during takeoff — used to wait for alt lock).
-        close_extra = 0
-        if m.get("ok") and float(m.get("s", 1.0)) >= CLOSE_START:
+        # Closing on the wall: keep raising pitch-back until scale actually backs off
+        # (like thr until y moves / roll_push until vx flips). Also during takeoff.
+        s_now = float(m.get("s", 1.0))
+        vs_now = float(info.get("vs", 0.0))
+        if m.get("ok") and s_now >= CLOSE_START:
             if close_since is None:
                 close_since = now
+                close_peak_s = s_now
+                close_extra = 0
+                close_relieved = False
+                close_last_step_t = now
                 note(
-                    f"wall_hover: closing s={m['s']:.3f} at t={t_rel:.2f}s "
-                    f"(ignore_y={int(ignore_y)}) -> pitch-back ramp"
+                    f"wall_hover: closing s={s_now:.3f} at t={t_rel:.2f}s "
+                    f"(ignore_y={int(ignore_y)}) -> escalate pitch-back until scale relief"
                 )
-            step = TAKEOFF_CLOSE_STEP if ignore_y else CLOSE_STEP
-            close_extra = min(
-                CLOSE_MAX_EXTRA,
-                int((now - close_since) / CLOSE_STEP_S) * step,
-            )
+            if s_now > close_peak_s:
+                close_peak_s = s_now
+                if close_relieved:
+                    close_relieved = False
+                    note(
+                        f"wall_hover: closing again s={s_now:.3f} at t={t_rel:.2f}s "
+                        f"-> resume pitch-back escalate (extra={close_extra})"
+                    )
+            if not close_relieved:
+                relieved = (
+                    s_now <= close_peak_s - CLOSE_SETTLE_DS
+                    or vs_now <= CLOSE_VS_RELIEF
+                )
+                if relieved:
+                    close_relieved = True
+                    note(
+                        f"wall_hover: close relief at t={t_rel:.2f}s "
+                        f"(s={s_now:.3f} peak={close_peak_s:.3f} vs={vs_now:+.3f} "
+                        f"extra={close_extra}) -> hold push"
+                    )
+                elif close_last_step_t is not None and now - close_last_step_t >= CLOSE_STEP_S:
+                    step = TAKEOFF_CLOSE_STEP if ignore_y else CLOSE_STEP
+                    prev_extra = close_extra
+                    close_extra = min(CLOSE_MAX_EXTRA, close_extra + step)
+                    close_last_step_t = now
+                    if close_extra != prev_extra:
+                        note(
+                            f"wall_hover: close push {prev_extra} -> {close_extra} "
+                            f"at t={t_rel:.2f}s (awaiting scale relief, s={s_now:.3f})"
+                        )
             pitch = int(max(-90, pitch - close_extra))
         else:
             if close_since is not None:
-                note(f"wall_hover: close cleared at t={t_rel:.2f}s (s={m.get('s', 1):.3f})")
+                note(
+                    f"wall_hover: close cleared at t={t_rel:.2f}s "
+                    f"(s={m.get('s', 1):.3f} extra={close_extra})"
+                )
             close_since = None
+            close_extra = 0
+            close_peak_s = 1.0
+            close_relieved = False
+            close_last_step_t = None
 
         log.writerow(
             [
