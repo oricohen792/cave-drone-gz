@@ -127,7 +127,8 @@ def refresh_commits(fetch=True):
         code, _ = sh(["git", "fetch", "-q", "origin"], cwd=REPO, timeout=25)
         S["fetch_note"] = "" if code == 0 else "לא הצלחתי למשוך מ-GitHub (אין אינטרנט?). מוצגים הקומיטים שכבר במחשב."
     # only the newest few of Yaron's versions in the combo (older commits stay in git and in the flight log)
-    code, out = sh(["git", "log", BRANCH, "-" + str(SHOW_COMMITS), "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
+    # every branch of Yaron's (origin/wall-hover-*), newest first: he opens new branches for new ideas
+    code, out = sh(["git", "log", "--remotes=origin/wall-hover*", "-" + str(SHOW_COMMITS), "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
     S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
     refresh_ours()
 
