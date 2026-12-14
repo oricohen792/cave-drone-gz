@@ -44,7 +44,7 @@ def plan():
 
 # "lift": the same as lifting the drone by hand over the rug (14/12 14:05): takeoff flag, then every channel at
 # center (the drone's own altitude hold), film, land. No correction at all.
-LIFT_PLAN = [("climb", {}, CLIMB_WAIT_S), ("hold", {}, 13.0)]
+LIFT_PLAN = [("climb", {}, CLIMB_WAIT_S), ("hold", {}, 8.0)]   # like the hand lift of 14:10: ~8 s up, then down
 
 
 def fly(drone, video, msvcrt, steps=None, tag="chancheck"):
@@ -92,7 +92,18 @@ def fly(drone, video, msvcrt, steps=None, tag="chancheck"):
         cv2.imwrite(os.path.join(out, "frames", f"{frame_i:05d}_t{t:07.2f}.jpg"), small)
         if frame_i == 1:
             cv2.imwrite(os.path.join(out, "reference.jpg"), small)
-        if ref is None:                                     # each step is measured from its own first picture
+        if tag == "lift":
+            # fast motion (takeoff): one fixed reference is lost in a fraction of a second, so add up the motion
+            # frame to frame (picture vs the previous picture), from the start of the step
+            if ref is None:
+                ref, acc, m = gray, [0.0, 0.0, 1.0], (0.0, 0.0, 1.0, 0)
+            else:
+                d = shift(ref, gray)
+                if d is not None:
+                    acc[0] += d[0]; acc[1] += d[1]; acc[2] *= d[2]
+                m = (acc[0], acc[1], acc[2], d[3]) if d is not None else None
+                ref = gray
+        elif ref is None:                                   # each step is measured from its own first picture
             ref, m = gray, (0.0, 0.0, 1.0, 0)
         else:
             m = shift(ref, gray)
