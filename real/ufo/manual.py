@@ -7,7 +7,7 @@
 4. "hover" for `hover` seconds: the camera looks down; the code keeps the lock point in the middle of the picture.
    Point right of center (x > 0) -> roll right; point below center (y > 0, the drone went past it) -> pitch back:
        roll  = roll  + kx * (x + D * vx)        pitch = pitch - ky * (y + D * vy)      (vx / vy = pixels per second)
-   each correction at most +-MAX_CORR; throttle 128+hthr; yaw as on the page. A frame without the point keeps the last
+   each correction at most +-MAX_CORR, a stick moves at most MAX_STEP per frame; throttle 128+hthr; yaw as on the page. A frame without the point keeps the last
    correction; point lost for RELOCK_S -> a new lock on the next sharp frame, from zero speed (the goal is a steady hover, not that exact
    spot); no valid point at all for LOST_S -> landing.
    kx / ky come from the page: a negative value flips that direction if the drone corrects the wrong way.
@@ -32,6 +32,7 @@ LOCK_WAIT_S = 2.0      # how long to wait for a sharp picture after the fixed se
 RELOCK_S = 0.2         # point not found this long while hovering -> lock on a new point (as soon as the picture is sharp)
 LOST_S = 1.0           # no valid point at all this long while hovering -> land
 MAX_CORR = 40          # biggest roll / pitch correction from the picture
+MAX_STEP = 8           # a stick moves at most this much per frame (one wrong measurement can't throw it to the maximum)
 D_S = 1.0              # damping: seconds of the point's speed added to its position (0.3 / 0.6 overshot: video ~0.5 s late)
 DEFAULTS = dict(secs=1.0, hover=0.0, hthr=0, kx=0.15, ky=0.15, down=DOWN_S, dthr=DESC_THR)
 # No limits of our own (Ori): only the channel's own range (byte 0..255 = offset -128..127) and a positive time
@@ -181,8 +182,9 @@ def fly(drone, video, msvcrt, params):
                 if r["ok"]:
                     cr = clamp(p["kx"] * (r["x"] + D_S * vx), MAX_CORR)
                     cp = clamp(p["ky"] * (r["y"] + D_S * vy), MAX_CORR)
-                    st["roll"] = max(1, min(255, int(round(base["roll"] + cr))))
-                    st["pitch"] = max(1, min(255, int(round(base["pitch"] - cp))))
+                    want_r, want_p = base["roll"] + cr, base["pitch"] - cp
+                    st["roll"] = max(1, min(255, int(round(st["roll"] + clamp(want_r - st["roll"], MAX_STEP)))))
+                    st["pitch"] = max(1, min(255, int(round(st["pitch"] + clamp(want_p - st["pitch"], MAX_STEP)))))
                 # no picture this frame: keep the last correction (going back to the page's values pushed it away at 18:50)
                 with drone.lock:
                     drone.sticks.update(roll=st["roll"], pitch=st["pitch"])
