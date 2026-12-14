@@ -757,5 +757,21 @@
   "csv": "20261214/20261214-103131-wallhover.csv",
   "reference": "20261214/20261214-103131-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-103131-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-103353-wallhover",
+  "when": "2026-12-14 10:33:52",
+  "program": "c127c95",
+  "commit": "c127c95",
+  "label": "c127c95 | 14/12 10:33 | ירון | Hold thr -20 until picture-y moves, then coast and stop-climb.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 22.8,
+  "video": "20261214/20261214-103353-wallhover.mp4",
+  "csv": "20261214/20261214-103353-wallhover.csv",
+  "reference": "20261214/20261214-103353-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-103353-wallhover-flow.mp4"
  }
 ]
