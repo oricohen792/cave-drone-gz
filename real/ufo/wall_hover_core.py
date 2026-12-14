@@ -25,6 +25,9 @@ ARM_TOTAL_S = sum(d for _, d in ARM_STEPS)
 # Stability: consecutive *new* qualifying measurements (not empty control ticks)
 # At 20 FPS, VY_LOCK_STREAK=4 ≈ 0.2s; HOVER_CONFIRM_STREAK=12 ≈ 0.6s
 HOVER_CONFIRM_STREAK = 12
+# Independent NEW absolute observations with |y|>=LIFT_PX required for liftoff
+# (a single peak spike must not permanently satisfy the displacement gate).
+LIFT_EVIDENCE_STREAK = 4
 
 
 class Phase(str, Enum):
@@ -101,6 +104,7 @@ class FlightConfig:
     post_arm_s: float = POST_ARM_VALIDATE_S
     arm_steps: Tuple[Tuple[int, float], ...] = ARM_STEPS
     hover_confirm_streak: int = HOVER_CONFIRM_STREAK
+    lift_evidence_streak: int = LIFT_EVIDENCE_STREAK
 
 
 @dataclass
@@ -157,9 +161,14 @@ class FlightState:
     cmd_thr_pd: int = 0
     cmd_info: Dict[str, float] = field(default_factory=dict)
     cmd_fresh: bool = False
-    # Peak |obs_y| since climb_t — liftoff needs LIFT_PX, not timer alone
+    # Climb / liftoff evidence (NEW observations only; not historical peak alone)
     climb_peak_abs_y: float = 0.0
+    climb_lift_streak: int = 0
+    climb_sign: float = 0.0  # sign of first climb cue; inconsistent signs reset evidence
+    t_lift_evidence: Optional[float] = None
     meas_kind: MeasEventKind = MeasEventKind.NONE
+    # Camera arrival time in the same clock domain as `now` (receipt / virtual frame time;
+    # production typically has no separate sensor-exposure timestamp).
     last_frame_mono: float = 0.0
     reason: Optional[str] = None
     safety: SafetyAction = SafetyAction.NONE
@@ -239,6 +248,24 @@ def classify_measurement(
     return MeasEventKind.STALE
 
 
+def is_visual_stability_evidence(snap, st: FlightState, cfg: FlightConfig) -> bool:
+    """NEW absolute observation that counts toward visual hover stability."""
+    if snap is None:
+        return False
+    if snap.state != TrackingState.TRACKING:
+        return False
+    meas = snap.measurement
+    if meas is None or not meas.valid:
+        return False
+    if meas.pose_mode != PoseMode.ABSOLUTE or not meas.absolute_to_origin:
+        return False
+    return (
+        abs(st.obs_vx) <= cfg.vy_lock_thresh
+        and abs(st.obs_vy) <= cfg.vy_lock_thresh
+        and abs(st.obs_vs) <= 0.15
+    )
+
+
 class FlightCore:
     """Reusable deterministic controller."""
 
@@ -255,13 +282,57 @@ class FlightCore:
         st.phase = Phase.WAITING_FOR_REFERENCE
         self.ctrl.reset_motion()
 
+    def init_post_arm_for_replay(self, now: float, *, origin_capture_t: Optional[float] = None) -> None:
+        """Offline-only: place core in post-arm TAKEOFF. Never used by production runtime."""
+        st = self.state
+        cap = now if origin_capture_t is None else float(origin_capture_t)
+        st.origin_locked = True
+        st.armed = True
+        st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = now
+        st.t_ref = 0.0
+        st.t_arm_done = 0.0
+        st.t_post_arm_ok = 0.0
+        st.last_usable_mono = now
+        st.last_usable_capture_t = cap
+        st.last_frame_mono = now
+        st.min_usable_capture_t = -1.0
+        st.end_mono = now + self.cfg.climb_give_up + self.cfg.alt_lock_give_up_s + self.cfg.hold_secs
+
     def _terminate(self, st: FlightState, now: float, reason: str, safety: SafetyAction) -> None:
         st.reason = reason
         st.safety = safety
         st.t_land_decision = now - st.t0
-        if "no usable" in reason or "tracking" in reason or "measurement" in reason:
+        if "no usable" in reason or "tracking" in reason or "measurement" in reason or "reference loss" in reason or "camera freeze" in reason:
             if st.t_track_loss is None:
                 st.t_track_loss = now - st.t0
+
+    def _abs_age_s(self, st: FlightState, now: float) -> Optional[float]:
+        """Seconds since capture of last usable absolute observation (same clock as now)."""
+        if st.last_usable_capture_t is None:
+            return None
+        return now - st.last_usable_capture_t
+
+    def _watchdog_expired(self, st: FlightState, now: float) -> bool:
+        age = self._abs_age_s(st, now)
+        if age is None:
+            return False
+        return age >= self.cfg.track_lost_s
+
+    def _revoke_hover(self, st: FlightState) -> None:
+        st.hover_confirm_meas_streak = 0
+        st.confirmed_hover = False
+
+    def _revoke_climb_evidence(self, st: FlightState) -> None:
+        st.climb_lift_streak = 0
+
+    def _reset_climb_candidate(self, st: FlightState) -> None:
+        st.climb_t = None
+        st.climb_peak_abs_y = 0.0
+        st.climb_lift_streak = 0
+        st.climb_sign = 0.0
+        st.t_lift_evidence = None
 
     def tick(self, now: float, ev: ExternalEvents) -> TickDecision:
         st = self.state
@@ -283,8 +354,12 @@ class FlightCore:
             self._terminate(st, now, "vision worker failed", SafetyAction.LAND)
             return self._decision(st, now)
 
-        if ev.new_frame and ev.frame_capture_t is not None:
-            st.last_frame_mono = now
+        # Camera arrival only (never refresh on control ticks alone).
+        if ev.new_frame:
+            # Prefer capture/receipt time from the event; fall back to controller now.
+            st.last_frame_mono = (
+                float(ev.frame_capture_t) if ev.frame_capture_t is not None else now
+            )
 
         # --- origin acquisition ---
         if not st.origin_locked:
@@ -296,9 +371,10 @@ class FlightCore:
                 if ok:
                     st.origin_locked = True
                     st.t_ref = now - st.t0
-                    # Origin lock measurement is valid at lock time
                     st.last_usable_mono = now
-                    st.last_usable_capture_t = ev.frame_capture_t or now
+                    st.last_usable_capture_t = (
+                        float(ev.frame_capture_t) if ev.frame_capture_t is not None else now
+                    )
                     st.min_usable_capture_t = 0.0
                     save_ref = True
                     note = f"t0 reference on {n} features"
@@ -341,39 +417,60 @@ class FlightCore:
         meas = snap.measurement if snap is not None else None
 
         if new_valid and meas is not None:
-            # Absolute usable: update image kinematics then PD (once per measurement)
+            # Reject future / out-of-order captures for watchdog freshness.
+            cap = float(meas.capture_t)
+            if cap > now + 1e-6:
+                new_valid = False
+                kind = MeasEventKind.NEW_INVALID
+                st.meas_kind = kind
+                new_invalid = True
+                usable_now = False
+            elif st.last_usable_capture_t is not None and cap + 1e-9 < st.last_usable_capture_t:
+                # Older than last usable — do not move watchdog backward; treat as non-fresh update.
+                new_valid = False
+                kind = MeasEventKind.NEW_INVALID
+                st.meas_kind = kind
+                new_invalid = True
+                usable_now = False
+
+        if new_valid and meas is not None:
             self._update_obs(st, meas)
+            # Stability / hover revoke BEFORE PD so trim cannot use stale confirmation.
+            if st.alt_locked:
+                if is_visual_stability_evidence(snap, st, cfg):
+                    st.hover_confirm_meas_streak += 1
+                    if st.hover_confirm_meas_streak >= cfg.hover_confirm_streak:
+                        if not st.confirmed_hover:
+                            st.t_hover = now - st.t0
+                        st.confirmed_hover = True
+                else:
+                    # DEGRADED, unstable TRACKING, etc. — every NEW obs advances or invalidates.
+                    self._revoke_hover(st)
             st.last_usable_mono = now
-            st.last_usable_capture_t = meas.capture_t
+            st.last_usable_capture_t = float(meas.capture_t)
             self._apply_pd(st, cfg, meas, now)
             st.cmd_fresh = True
         elif new_invalid or stale:
-            # Invalidate cached corrections — conservative
             st.cmd_fresh = False
             st.cmd_roll = 0
             st.cmd_pitch = int(self.ctrl.pitch_bias)
             st.cmd_thr_pd = 0
             self.ctrl.reset_motion()
-            # Do not differentiate across an unknown/invalid interval
             st.last_obs_capture_t = None
             st.last_obs_x = st.last_obs_y = st.last_obs_s = None
-            # Reset stability on genuine bad observation (not on empty ticks)
-            if st.alt_locked:
-                st.hover_confirm_meas_streak = 0
-                st.confirmed_hover = False
-            else:
+            self._revoke_hover(st)
+            self._revoke_climb_evidence(st)
+            if not st.alt_locked:
                 st.alt_lock_meas_streak = 0
-        # NO_NEW_BUT_FRESH: keep cmd_*; do not reset streaks; do not re-step PD
+        # NO_NEW_BUT_FRESH: keep cmd_* and streaks; do not re-step PD; do not refresh watchdog.
 
         # --- ARMING (non-blocking schedule; vision/watchdog continue) ---
         if st.phase == Phase.ARMING:
-            # Camera freeze / loss during arming
-            if st.last_frame_mono > 0 and (now - st.last_frame_mono) >= cfg.track_lost_s:
+            if st.last_frame_mono is not None and (now - st.last_frame_mono) >= cfg.track_lost_s:
                 self._terminate(st, now, f"camera freeze during arming ({cfg.track_lost_s:.1f}s)", SafetyAction.LAND)
                 return self._decision(st, now, note=note)
-            # Watchdog: elapsed since last usable absolute — independent of event kind
-            # (continuous NEW_INVALID / relative-only must not block expiry).
-            if st.last_usable_mono is not None and (now - st.last_usable_mono) >= cfg.track_lost_s:
+            # Capture-time watchdog (processing latency must not extend the timeout).
+            if self._watchdog_expired(st, now):
                 self._terminate(st, now, "reference loss during arming", SafetyAction.LAND)
                 return self._decision(st, now, note=note)
 
@@ -382,13 +479,12 @@ class FlightCore:
                 st.arm_i += 1
                 st.arm_step_t0 = now
                 if st.arm_i >= len(cfg.arm_steps):
-                    # Arm complete — require FRESH post-arm measurement (not pre-arm)
                     st.arm_complete_t = now
                     st.t_arm_done = now - st.t0
                     st.armed = True
                     st.phase = Phase.POST_ARM_VALIDATION
                     st.post_arm_ok = False
-                    st.min_usable_capture_t = now  # capture must be after arm (wall clock ≈ capture)
+                    st.min_usable_capture_t = now
                     st.last_usable_mono = None
                     st.last_usable_capture_t = None
                     st.cmd_fresh = False
@@ -414,51 +510,71 @@ class FlightCore:
                     f"no usable absolute measurement after arming in {cfg.post_arm_s:.1f}s",
                     SafetyAction.LAND,
                 )
-            # Also camera freeze
-            elif st.last_frame_mono > 0 and (now - st.last_frame_mono) >= cfg.track_lost_s:
+            elif (now - st.last_frame_mono) >= cfg.track_lost_s:
                 self._terminate(st, now, "camera freeze after arming", SafetyAction.LAND)
             return self._decision(st, now, note=note)
 
-        # --- Flight phases: watchdog on usable absolute ---
+        # --- Flight phases: capture-time watchdog on usable absolute ---
         if st.armed and st.post_arm_ok:
-            if st.last_usable_mono is None:
-                if st.takeoff_t0 and (now - st.takeoff_t0) >= cfg.track_lost_s:
+            if st.last_usable_capture_t is None:
+                t_takeoff = st.takeoff_t0 if st.takeoff_t0 is not None else st.t0
+                if (now - t_takeoff) >= cfg.track_lost_s:
                     self._terminate(st, now, "no usable absolute measurement after takeoff start", SafetyAction.LAND)
                     return self._decision(st, now)
-            elif (now - st.last_usable_mono) >= cfg.track_lost_s:
+            elif self._watchdog_expired(st, now):
+                cam_age = now - st.last_frame_mono
                 self._terminate(
                     st,
                     now,
                     f"no usable absolute measurement for {cfg.track_lost_s:.1f}s "
-                    f"(camera_age={now - st.last_frame_mono:.2f}s)",
+                    f"(camera_age={cam_age:.2f}s)",
                     SafetyAction.LAND,
                 )
                 return self._decision(st, now)
 
-        # Climb / liftoff from raw observed Y (absolute), not zeroed control error.
-        # Timer expiry alone must never set lifted=True.
-        if st.armed and st.post_arm_ok and not st.lifted and usable_now:
+        # Climb / liftoff: only NEW independent absolute observations count as evidence.
+        # A historical peak or cached NO_NEW_BUT_FRESH sample cannot alone confirm liftoff.
+        if st.armed and st.post_arm_ok and not st.lifted and new_valid:
             y_cue = st.obs_y
             abs_y = abs(y_cue)
+            sign = 1.0 if y_cue >= 0.0 else -1.0
             if st.climb_t is None and abs_y >= cfg.y_climb_px:
                 st.climb_t = now
                 st.t_climb = now - st.t0
                 st.ramp = cfg.stop_climb_thr
                 st.climb_peak_abs_y = abs_y
+                st.climb_sign = sign
+                st.climb_lift_streak = 1 if abs_y >= cfg.lift_px else 0
                 note = f"climb seen y={y_cue:+.1f}"
-            if st.climb_t is not None:
+            elif st.climb_t is not None:
                 st.climb_peak_abs_y = max(st.climb_peak_abs_y, abs_y)
-                if (
-                    st.climb_peak_abs_y >= cfg.lift_px
-                    and now >= st.climb_t + cfg.stop_climb_after_s
-                ):
-                    st.lifted = True
-                    st.lift_t = now
-                    st.stopping = True
-                    st.hover_thr = cfg.float_thr
-                    note = f"liftoff confirmed peak_|y|={st.climb_peak_abs_y:.1f}"
+                if abs_y < cfg.y_climb_px:
+                    # Returned near baseline — transient disturbance, not sustained flight.
+                    self._reset_climb_candidate(st)
+                elif st.climb_sign != 0.0 and sign != st.climb_sign:
+                    # Alternating signs are inconsistent with sustained ascent cue.
+                    self._revoke_climb_evidence(st)
+                    st.climb_sign = sign
+                elif abs_y >= cfg.lift_px:
+                    st.climb_lift_streak += 1
+                    if (
+                        st.climb_lift_streak >= cfg.lift_evidence_streak
+                        and now >= st.climb_t + cfg.stop_climb_after_s
+                    ):
+                        st.lifted = True
+                        st.lift_t = now
+                        st.t_lift_evidence = now - st.t0
+                        st.stopping = True
+                        st.hover_thr = cfg.float_thr
+                        note = (
+                            f"liftoff evidence streak={st.climb_lift_streak} "
+                            f"|y|={abs_y:.1f}"
+                        )
+                else:
+                    # Between climb cue and LIFT_PX — do not accumulate peak-only credit.
+                    self._revoke_climb_evidence(st)
 
-        # Altitude lock: NEW valid + calm image rates (obs_vy/vx/vs)
+        # Altitude lock: NEW TRACKING + calm rates (DEGRADED does not count)
         if (
             not st.alt_locked
             and st.lifted
@@ -486,7 +602,6 @@ class FlightCore:
             st.t_alt_lock = now - st.t0
             st.ignore_y = False
             st.y_baseline = float(st.obs_y)
-            # Avoid derivative spike across baseline change
             self.ctrl.reset_motion()
             st.end_mono = now + cfg.hold_secs
             if st.hover_thr is None:
@@ -494,33 +609,13 @@ class FlightCore:
             save_ref = True
             st.phase = Phase.HOLD
             st.hover_confirm_meas_streak = 0
+            st.confirmed_hover = False
             note = f"altitude hold y_baseline={st.y_baseline:+.1f}"
         elif st.lifted and not st.alt_locked and st.lift_t is not None and (now - st.lift_t) >= cfg.alt_lock_give_up_s:
             self._terminate(
                 st, now, f"no calm altitude lock in {cfg.alt_lock_give_up_s:.0f}s after liftoff", SafetyAction.LAND
             )
             return self._decision(st, now)
-
-        # Hover confirm: NEW measurements that are both TRACKING and visually calm
-        if st.alt_locked:
-            if new_valid and snap is not None and snap.state == TrackingState.TRACKING and usable_now:
-                visually_calm = (
-                    abs(st.obs_vx) <= cfg.vy_lock_thresh
-                    and abs(st.obs_vy) <= cfg.vy_lock_thresh
-                    and abs(st.obs_vs) <= 0.15
-                )
-                if visually_calm:
-                    st.hover_confirm_meas_streak += 1
-                    if st.hover_confirm_meas_streak >= cfg.hover_confirm_streak:
-                        if not st.confirmed_hover:
-                            st.t_hover = now - st.t0
-                        st.confirmed_hover = True
-                else:
-                    st.hover_confirm_meas_streak = 0
-                    st.confirmed_hover = False
-            elif new_invalid or stale:
-                st.hover_confirm_meas_streak = 0
-                st.confirmed_hover = False
 
         # Close escalate from fresh usable obs (time-based steps OK on fresh cache)
         if usable_now and st.cmd_fresh:
@@ -561,21 +656,21 @@ class FlightCore:
         if st.armed and st.post_arm_ok and not st.lifted:
             if st.climb_t is None:
                 st.phase = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
-                t0 = st.takeoff_t0 or st.t0
+                t0 = st.takeoff_t0 if st.takeoff_t0 is not None else st.t0
                 if (now - t0) >= cfg.climb_give_up:
                     self._terminate(st, now, f"no y-change liftoff in {cfg.climb_give_up:.0f}s", SafetyAction.LAND)
                     return self._decision(st, now)
             elif now < st.climb_t + cfg.stop_climb_after_s:
                 st.phase = Phase.COAST_CLIMB
             else:
-                # Timed thr cut finished → float. Liftoff remains gated on LIFT_PX evidence.
+                # Timed thr cut finished → float. Liftoff remains gated on sustained evidence.
                 st.hover_thr = cfg.float_thr
                 st.stopping = True
                 if st.lifted:
                     st.phase = Phase.STOP_CLIMB
                 else:
                     st.phase = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
-                    t0 = st.takeoff_t0 or st.t0
+                    t0 = st.takeoff_t0 if st.takeoff_t0 is not None else st.t0
                     if (now - t0) >= cfg.climb_give_up:
                         self._terminate(
                             st, now, f"no confirmed liftoff (LIFT_PX) in {cfg.climb_give_up:.0f}s", SafetyAction.LAND

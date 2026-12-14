@@ -280,6 +280,7 @@ class ReferenceTracker:
         lost_after_fails: int = 3,
         min_origin_features: int = MIN_ORIGIN_FEATURES,
         match_budget_ms: float = MATCH_BUDGET_MS,
+        offline_ignore_match_budget: bool = False,
     ):
         self.matcher = _load_matcher(matcher_path)
         self.history: Deque[FrameRecord] = deque(maxlen=history)
@@ -289,6 +290,8 @@ class ReferenceTracker:
         self.lost_after_fails = lost_after_fails
         self.min_origin_features = min_origin_features
         self.match_budget_ms = match_budget_ms
+        # Offline/deterministic replay only: skip wall-clock match deadlines (production unchanged).
+        self.offline_ignore_match_budget = bool(offline_ignore_match_budget)
         self._lock = threading.RLock()
 
         self.origin_gray: Optional[np.ndarray] = None
@@ -412,13 +415,22 @@ class ReferenceTracker:
             self.state_reason = reason
         self.state = st
 
+    def _budget_remaining(self, deadline: float) -> bool:
+        if self.offline_ignore_match_budget:
+            return True
+        return time.monotonic() < deadline
+
     def process_frame(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
         with self._lock:
             return self._process_frame_locked(frame, capture_t)
 
     def _process_frame_locked(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
         t_proc0 = time.monotonic()
-        budget_deadline = t_proc0 + self.match_budget_ms / 1000.0
+        budget_deadline = (
+            float("inf")
+            if self.offline_ignore_match_budget
+            else t_proc0 + self.match_budget_ms / 1000.0
+        )
         self._frame_i += 1
         self._meas_i += 1
         fid = self._frame_i
@@ -454,7 +466,7 @@ class ReferenceTracker:
 
         if hit is None or hit["n"] < self.min_ok or hit["conf_track"] < 0.20:
             # 2) One wide attempt on current ref if budget allows
-            if time.monotonic() < budget_deadline:
+            if self._budget_remaining(budget_deadline):
                 t2 = time.monotonic()
                 hit_w = match_pair(self.matcher, self.current_ref_gray, g, allow_wide=True)
                 attempts += 1
@@ -599,7 +611,7 @@ class ReferenceTracker:
         promote an unlinked history match to absolute.
         """
         # 0) Rematch original reference while budget remains (restores ABSOLUTE).
-        if self.origin_gray is not None and time.monotonic() < budget_deadline:
+        if self.origin_gray is not None and self._budget_remaining(budget_deadline):
             hit = match_pair(self.matcher, self.origin_gray, g, allow_wide=False)
             if (
                 hit is not None
@@ -625,7 +637,7 @@ class ReferenceTracker:
             r for r in recent if not r.linked_to_origin
         ]
         for rec in candidates:
-            if time.monotonic() >= budget_deadline:
+            if not self._budget_remaining(budget_deadline):
                 break
             hit = match_pair(
                 self.matcher, rec.gray, g, allow_wide=HISTORY_ALLOW_WIDE

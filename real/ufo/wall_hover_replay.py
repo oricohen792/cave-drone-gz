@@ -104,12 +104,17 @@ class SimCompleted:
 
 @dataclass
 class VisionSimWorker:
-    """Models: busy processing one frame; latest waiting frame; completed mailbox."""
+    """Models: busy processing one frame; latest waiting frame; completed mailbox.
+
+    processing tuple: (frame, start_t, ready_t, optional_precomputed_snap)
+    Each in-flight frame carries its own ready_t — mutating default proc_s never
+    retimes a previously scheduled completion.
+    """
 
     proc_s: float = 0.04
-    processing: Optional[Tuple[SimFrame, float]] = None  # (frame, start_t)
+    processing: Optional[Tuple[SimFrame, float, float, Any]] = None
     waiting: Optional[SimFrame] = None
-    mailbox: Optional[SimCompleted] = None  # latest completed, not yet consumed as NEW
+    mailbox: Optional[SimCompleted] = None
     latest_completed: Optional[SimCompleted] = None
     last_consumed_fid: int = -1
     frames_received: int = 0
@@ -118,29 +123,56 @@ class VisionSimWorker:
     measurements_completed: int = 0
     measurements_consumed: int = 0
     measurements_superseded: int = 0
+    dropped_fids: List[int] = field(default_factory=list)
+    processed_fids: List[int] = field(default_factory=list)
+    consumed_fids: List[int] = field(default_factory=list)
     process_fn: Optional[Any] = None  # (fid, capture_t, payload) -> snap
+    # Optional: (fid, capture_t, payload, now) -> (snap, proc_s). Used by measured model.
+    eager_process_fn: Optional[Any] = None
+    # Optional: fid -> proc_s for recorded model (missing keys raise).
+    recorded_proc_s: Optional[Dict[int, float]] = None
+
+    def _proc_for(self, fid: int) -> float:
+        if self.recorded_proc_s is not None:
+            if fid not in self.recorded_proc_s:
+                raise KeyError(f"recorded processing trace missing frame id {fid}")
+            return float(self.recorded_proc_s[fid])
+        return float(self.proc_s)
+
+    def _start_processing(self, fr: SimFrame, now: float) -> None:
+        snap = None
+        if self.eager_process_fn is not None:
+            snap, proc = self.eager_process_fn(fr.fid, fr.capture_t, fr.payload, now)
+            ready = now + max(1e-6, float(proc))
+        else:
+            proc = self._proc_for(fr.fid)
+            ready = now + max(1e-6, float(proc))
+        self.processing = (fr, now, ready, snap)
 
     def on_frame(self, fid: int, capture_t: float, now: float, frame_payload: Any) -> None:
         self.frames_received += 1
         fr = SimFrame(fid=fid, capture_t=capture_t, payload=frame_payload)
         if self.processing is None:
-            self.processing = (fr, now)
+            self._start_processing(fr, now)
         else:
             if self.waiting is not None:
                 self.frames_dropped += 1
+                self.dropped_fids.append(self.waiting.fid)
             self.waiting = fr
 
     def _finish(self, now: float) -> None:
         if self.processing is None:
             return
-        fr, start = self.processing
-        if now + 1e-12 < start + self.proc_s:
+        fr, start, ready, pre_snap = self.processing
+        if now + 1e-12 < ready:
             return
-        snap = None
-        if self.process_fn is not None:
+        snap = pre_snap
+        if snap is None and self.process_fn is not None:
             snap = self.process_fn(fr.fid, fr.capture_t, fr.payload)
-        done = SimCompleted(fid=fr.fid, capture_t=fr.capture_t, ready_t=start + self.proc_s, snap=snap, proc_s=self.proc_s)
+        proc = ready - start
+        done = SimCompleted(fid=fr.fid, capture_t=fr.capture_t, ready_t=ready, snap=snap, proc_s=proc)
         self.frames_processed += 1
+        self.processed_fids.append(fr.fid)
         self.measurements_completed += 1
         if self.mailbox is not None and self.mailbox.fid != self.last_consumed_fid:
             self.measurements_superseded += 1
@@ -150,15 +182,13 @@ class VisionSimWorker:
         if self.waiting is not None:
             nxt = self.waiting
             self.waiting = None
-            self.processing = (nxt, now)
+            self._start_processing(nxt, now)
 
     def poll_completed(self, now: float) -> Optional[SimCompleted]:
-        """Advance processing; return mailbox contents if a completion just happened or is pending."""
-        # May complete multiple chained waiting frames if proc_s is tiny
         guard = 0
         while self.processing is not None and guard < 8:
-            fr, start = self.processing
-            if now + 1e-12 < start + self.proc_s:
+            _fr, _start, ready, _snap = self.processing
+            if now + 1e-12 < ready:
                 break
             self._finish(now)
             guard += 1
@@ -174,13 +204,16 @@ class VisionSimWorker:
             return None
         self.last_consumed_fid = self.mailbox.fid
         self.measurements_consumed += 1
-        out = self.mailbox
-        # Keep latest_completed for freshness; clear NEW mailbox identity via consumed id
-        return out
+        self.consumed_fids.append(self.mailbox.fid)
+        return self.mailbox
+
+    def accounting_ok(self) -> bool:
+        leftover = (1 if self.processing else 0) + (1 if self.waiting else 0)
+        return self.frames_received == self.frames_processed + self.frames_dropped + leftover
 
 
-def run_perception(frames, matcher) -> Dict:
-    tr = ReferenceTracker(matcher)
+def run_perception(frames, matcher, *, offline_deterministic: bool = True) -> Dict:
+    tr = ReferenceTracker(matcher, offline_ignore_match_budget=offline_deterministic)
     if len(frames) < 2:
         return {}
     t0, _, im0 = frames[0]
@@ -307,6 +340,35 @@ def resolve_start_mode(flight_id: str, start_mode: str) -> Tuple[str, str]:
     return "full", "unknown recording; default full"
 
 
+def load_recorded_proc_trace(path: str) -> Dict[int, float]:
+    """Load {frame_id: proc_seconds} or list of {id, proc_ms|proc_s} entries."""
+    import json
+
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    out: Dict[int, float] = {}
+    if isinstance(raw, dict) and "frames" in raw:
+        raw = raw["frames"]
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            out[int(k)] = float(v) if float(v) < 10 else float(v) / 1000.0
+        return out
+    if isinstance(raw, list):
+        for i, item in enumerate(raw):
+            if isinstance(item, (int, float)):
+                out[i] = float(item) if float(item) < 10 else float(item) / 1000.0
+            else:
+                fid = int(item.get("id", item.get("fid", i)))
+                if "proc_s" in item:
+                    out[fid] = float(item["proc_s"])
+                elif "proc_ms" in item:
+                    out[fid] = float(item["proc_ms"]) / 1000.0
+                else:
+                    raise ValueError(f"trace entry missing proc_s/proc_ms: {item}")
+        return out
+    raise ValueError(f"unsupported recorded trace format in {path}")
+
+
 def run_deterministic_controller(
     frames,
     matcher,
@@ -315,14 +377,17 @@ def run_deterministic_controller(
     start_mode: str = "auto",
     processing_model: str = "fixed",
     fixed_proc_s: float = 0.04,
+    recorded_trace_path: Optional[str] = None,
     event_trace: bool = False,
+    offline_deterministic: bool = True,
 ) -> Dict:
     if len(frames) < 2:
         return {}
+    if fixed_proc_s <= 0:
+        raise ValueError(f"fixed_proc_s must be > 0, got {fixed_proc_s}")
 
     mode, mode_why = resolve_start_mode(flight_id, start_mode)
     ctrl = wall_hover.WallHoverControl(pitch_bias=0, trim=(0, 0, 0))
-    # Production defaults; only hold_secs shortened for offline end bound
     cfg = make_flight_config(
         want_fly=True,
         hold_secs=30.0,
@@ -330,44 +395,58 @@ def run_deterministic_controller(
         debug_roll_zero=False,
     )
     core = FlightCore(ctrl, cfg, fence_fn=wall_hover.fence)
-    tracker = ReferenceTracker(matcher)
+    tracker = ReferenceTracker(matcher, offline_ignore_match_budget=offline_deterministic)
 
     t0_rec = frames[0][0]
-    # Virtual clock: use small positive epoch so capture_t=0 is not special-cased elsewhere
     V0 = 0.0
     v_t = V0
     core.begin(v_t)
 
-    ages = []
-    proc = []
+    ages_at_consumption: List[float] = []
+    ages_cached: List[float] = []
+    proc: List[float] = []
     phase_time = {p.value: 0.0 for p in Phase}
     last_phase = core.state.phase
     last_phase_t = v_t
     control_ticks = 0
-    max_ctrl_delay = 0.0
+    max_ctrl_compute_s = 0.0
+    mock_tx: List[Dict[str, Any]] = []
+    land_initiation_t = None
     trace: List[str] = []
+    frames_arrived_since_ctrl: List[float] = []  # capture times
 
     def process_fn(fid, capture_t, payload):
         snap = tracker.process_frame(payload, capture_t)
         proc.append(snap.measurement.processing_duration_ms)
         return snap
 
+    recorded_map = None
+    effective_proc = fixed_proc_s
     if processing_model == "fixed":
-        proc_s = fixed_proc_s
+        worker = VisionSimWorker(proc_s=fixed_proc_s, process_fn=process_fn)
+    elif processing_model == "recorded":
+        if not recorded_trace_path:
+            raise ValueError("processing-model=recorded requires --recorded-trace PATH")
+        recorded_map = load_recorded_proc_trace(recorded_trace_path)
+        worker = VisionSimWorker(proc_s=fixed_proc_s, process_fn=process_fn, recorded_proc_s=recorded_map)
+        effective_proc = "per-frame-trace"
     elif processing_model == "measured":
-        proc_s = fixed_proc_s  # seed; updated per frame below
+        def eager(fid, capture_t, payload, now, _tr=tracker, _proc=proc):
+            t1 = time.monotonic()
+            snap = _tr.process_frame(payload, capture_t)
+            dt = max(0.001, time.monotonic() - t1)
+            _proc.append(1000.0 * dt)
+            return snap, dt
+
+        worker = VisionSimWorker(proc_s=fixed_proc_s, eager_process_fn=eager)
+        effective_proc = "hardware-measured"
     else:
-        proc_s = fixed_proc_s
+        raise ValueError(f"unknown processing_model {processing_model}")
 
-    worker = VisionSimWorker(proc_s=proc_s, process_fn=process_fn)
     frame_i = 0
-
-    # --- initialize per start mode ---
     ok, n, m0 = tracker.lock_origin(frames[0][2], V0)
     if not ok:
         return dict(termination="origin lock failed", start_mode=mode)
-
-    from wall_hover_vision import TrackerSnapshot
 
     latest_snap = tracker._snap(m0)
     if mode == "full":
@@ -383,61 +462,30 @@ def run_deterministic_controller(
         if event_trace:
             trace.append(f"t={V0:.3f} origin_lock features={n} phase={core.state.phase.value}")
     else:
-        # post-arm: skip arming; controller ready to climb with origin already locked
-        st = core.state
-        st.origin_locked = True
-        st.armed = True
-        st.post_arm_ok = True
-        st.phase = Phase.TAKEOFF
-        st.takeoff_t0 = V0
-        st.t_ref = 0.0
-        st.t_arm_done = 0.0
-        st.t_post_arm_ok = 0.0
-        st.last_usable_mono = V0
-        st.last_usable_capture_t = V0
-        st.last_frame_mono = V0
-        st.min_usable_capture_t = -1.0
-        st.end_mono = V0 + cfg.climb_give_up + cfg.alt_lock_give_up_s + cfg.hold_secs
+        core.init_post_arm_for_replay(V0, origin_capture_t=V0)
         frame_i = 1
         if event_trace:
             trace.append(f"t={V0:.3f} POST-ARM init (skip arming) features={n}")
 
     next_ctrl = V0 + CONTROL_PERIOD_S
     end_v = V0 + (frames[-1][0] - t0_rec) + 2.0
-    pending_new: Optional[Any] = None  # snap waiting to be consumed as NEW
 
     while v_t <= end_v and core.state.reason is None:
-        # Frame arrivals
         while frame_i < len(frames) and (frames[frame_i][0] - t0_rec) <= (v_t - V0) + 1e-9:
             cap = V0 + (frames[frame_i][0] - t0_rec)
-            if processing_model == "measured":
-                t0m = time.monotonic()
-                _ = tracker.process_frame  # duration measured inside process_fn
-                # process_fn will run when worker finishes; for measured, set proc from actual call
-                def _pf(fid, capture_t, payload, _tr=tracker, _proc=proc):
-                    t1 = time.monotonic()
-                    snap = _tr.process_frame(payload, capture_t)
-                    dt = time.monotonic() - t1
-                    _proc.append(snap.measurement.processing_duration_ms)
-                    worker.proc_s = max(0.001, dt)
-                    return snap
-
-                worker.process_fn = _pf
             worker.on_frame(fid=frame_i, capture_t=cap, now=v_t, frame_payload=frames[frame_i][2])
+            frames_arrived_since_ctrl.append(cap)
             if event_trace and flight_id == "153420":
                 trace.append(f"t={v_t:.3f} frame_arrive id={frame_i} cap={cap:.3f}")
             frame_i += 1
 
-        # Complete processing into mailbox (does not consume)
         worker.poll_completed(v_t)
-        if worker.mailbox is not None and worker.mailbox.fid != worker.last_consumed_fid:
-            pending_new = worker.mailbox.snap
-            if event_trace and flight_id == "153420" and worker.mailbox.ready_t <= v_t + 1e-9:
-                if not hasattr(worker, "_traced_ready"):
-                    worker._traced_ready = set()
-                if worker.mailbox.fid not in worker._traced_ready:
-                    worker._traced_ready.add(worker.mailbox.fid)
-                    trace.append(f"t={v_t:.3f} meas_ready fid={worker.mailbox.fid}")
+        if event_trace and flight_id == "153420" and worker.mailbox is not None:
+            if not hasattr(worker, "_traced_ready"):
+                worker._traced_ready = set()
+            if worker.mailbox.fid not in worker._traced_ready and worker.mailbox.ready_t <= v_t + 1e-9:
+                worker._traced_ready.add(worker.mailbox.fid)
+                trace.append(f"t={v_t:.3f} meas_ready fid={worker.mailbox.fid}")
 
         if worker.latest_completed is not None:
             latest_snap = worker.latest_completed.snap
@@ -450,29 +498,37 @@ def run_deterministic_controller(
                 last_phase = core.state.phase
                 last_phase_t = v_t
 
-            # Consume at most one NEW measurement from mailbox
             new_snap = None
             consumed = worker.consume_new()
             if consumed is not None:
                 new_snap = consumed.snap
+                ages_at_consumption.append(1000.0 * max(0.0, v_t - consumed.capture_t))
                 if event_trace and flight_id == "153420":
                     trace.append(
                         f"t={v_t:.3f} meas_consumed fid={consumed.fid} phase={core.state.phase.value}"
                     )
 
+            new_frame = bool(frames_arrived_since_ctrl)
+            frame_cap = frames_arrived_since_ctrl[-1] if frames_arrived_since_ctrl else None
+            frames_arrived_since_ctrl.clear()
+
             ev = ExternalEvents(
                 new_snap=new_snap,
                 latest_snap=latest_snap,
                 worker_ok=True,
-                new_frame=False,
+                new_frame=new_frame,
+                frame_capture_t=frame_cap,
             )
-            # Refresh last_frame_mono if frames keep arriving
-            if frame_i > 1:
-                core.state.last_frame_mono = v_t
             d = core.tick(v_t, ev)
             if latest_snap is not None:
-                ages.append(1000.0 * max(0.0, v_t - latest_snap.measurement.capture_t))
-            max_ctrl_delay = max(max_ctrl_delay, time.monotonic() - t_wall0)
+                ages_cached.append(1000.0 * max(0.0, v_t - latest_snap.measurement.capture_t))
+            # Mock independent UDP transmission sample
+            mock_tx.append(
+                dict(t=v_t, roll=d.req_roll, pitch=d.req_pitch, thr=d.req_thr, safety=d.safety.value)
+            )
+            if d.safety.value == "land" and land_initiation_t is None:
+                land_initiation_t = v_t - V0
+            max_ctrl_compute_s = max(max_ctrl_compute_s, time.monotonic() - t_wall0)
             next_ctrl += CONTROL_PERIOD_S
             if event_trace and flight_id == "153420" and (control_ticks <= 5 or d.note or d.reason):
                 trace.append(
@@ -482,13 +538,12 @@ def run_deterministic_controller(
             if d.reason:
                 break
 
-        # Advance virtual time
         candidates = [next_ctrl]
         if frame_i < len(frames):
             candidates.append(V0 + (frames[frame_i][0] - t0_rec))
         if worker.processing is not None:
-            fr, start = worker.processing
-            candidates.append(start + worker.proc_s)
+            _fr, _start, ready, _snap = worker.processing
+            candidates.append(ready)
         future = [c for c in candidates if c > v_t + 1e-12]
         v_t = min(future) if future else v_t + CONTROL_PERIOD_S
 
@@ -499,6 +554,9 @@ def run_deterministic_controller(
         start_mode=mode,
         start_mode_reason=mode_why,
         processing_model=processing_model,
+        effective_proc_s=effective_proc if isinstance(effective_proc, str) else float(effective_proc),
+        fixed_proc_s=float(fixed_proc_s),
+        offline_deterministic=bool(offline_deterministic),
         frames=len(frames),
         control_ticks=control_ticks,
         frames_received=worker.frames_received,
@@ -507,23 +565,32 @@ def run_deterministic_controller(
         measurements_completed=worker.measurements_completed,
         measurements_consumed=worker.measurements_consumed,
         measurements_superseded=worker.measurements_superseded,
+        processed_fids=list(worker.processed_fids),
+        dropped_fids=list(worker.dropped_fids),
+        consumed_fids=list(worker.consumed_fids),
+        accounting_ok=worker.accounting_ok(),
         proc=_stats(proc),
-        meas_age=_stats([a for a in ages if a == a]),
-        max_control_loop_delay_s=max_ctrl_delay,
+        meas_age_at_consumption=_stats(ages_at_consumption),
+        meas_age_cached=_stats(ages_cached),
+        max_controller_compute_s=max_ctrl_compute_s,
         t_ref=na(st.t_ref),
         t_arm_done=na(st.t_arm_done),
         t_post_arm_ok=na(st.t_post_arm_ok),
         t_climb=na(st.t_climb),
+        t_lift_evidence=na(st.t_lift_evidence),
         t_alt_lock=na(st.t_alt_lock),
         t_hover=na(st.t_hover),
         t_track_loss=na(st.t_track_loss),
         t_land_decision=na(st.t_land_decision),
+        t_mock_land_initiation=na(land_initiation_t),
         termination=st.reason or "end_of_recording",
         phase_times_s=phase_time,
         hover_declarations=1 if st.confirmed_hover else 0,
         false_hover_declarations="N/A",
+        physical_hover_confirmation="N/A",
         lifted=int(st.lifted),
         config_overrides="hold_secs=30 only",
+        mock_tx_samples=len(mock_tx),
     )
     if event_trace:
         out["event_trace"] = trace
@@ -561,7 +628,16 @@ def _flatten(prefix, d, out=None):
     return out
 
 
-def compare_flight(fid, matcher, mode, start_mode, processing_model):
+def compare_flight(
+    fid,
+    matcher,
+    mode,
+    start_mode,
+    processing_model,
+    *,
+    fixed_proc_s: float = 0.04,
+    recorded_trace_path: Optional[str] = None,
+):
     frames = load_frames(fid)
     print(f"\n=== flight {fid}: {len(frames)} frames (mode={mode}) ===")
     if len(frames) < 2:
@@ -581,6 +657,8 @@ def compare_flight(fid, matcher, mode, start_mode, processing_model):
             flight_id=fid,
             start_mode=start_mode,
             processing_model=processing_model,
+            fixed_proc_s=fixed_proc_s,
+            recorded_trace_path=recorded_trace_path,
             event_trace=(fid == "153420"),
         )
         _print("DETERMINISTIC", d)
@@ -594,14 +672,25 @@ def compare_flight(fid, matcher, mode, start_mode, processing_model):
     return out
 
 
-def run_wallclock(flight_id: str, matcher: str, *, max_wall_s: float = 12.0) -> Dict:
-    """Production VisionWorker + FlightCore with mocked drone; frames at recorded cadence."""
+def run_wallclock(
+    flight_id: str,
+    matcher: str,
+    *,
+    max_wall_s: float = 12.0,
+    start_mode: str = "auto",
+) -> Dict:
+    """Production VisionWorker + FlightCore with mocked drone; frames at recorded cadence.
+
+    Shares start-mode semantics with deterministic replay via init_post_arm_for_replay.
+    Camera timeline is not accelerated. Vision timing is hardware-dependent.
+    """
     import threading
-    from wall_hover_runtime import run_control_loop
+    from wall_hover_vision import VisionWorker
 
     frames = load_frames(flight_id)
     if len(frames) < 2:
         return {}
+    mode, mode_why = resolve_start_mode(flight_id, start_mode)
 
     class _Lock:
         def __enter__(self):
@@ -622,7 +711,8 @@ def run_wallclock(flight_id: str, matcher: str, *, max_wall_s: float = 12.0) -> 
 
         def emergency(self):
             self.emergencies += 1
-            self.sticks.update(roll=128, pitch=128, thr=0, yaw=128)
+            with self.lock:
+                self.sticks.update(roll=128, pitch=128, thr=0, yaw=128)
 
         def land(self):
             self.lands += 1
@@ -630,99 +720,201 @@ def run_wallclock(flight_id: str, matcher: str, *, max_wall_s: float = 12.0) -> 
         def note_stick_request(self):
             self.tx_log.append(dict(self.sticks))
 
-    class MockVideo:
-        def __init__(self):
-            self.frame = None
-
-        def set_frame(self, im):
-            self.frame = im
-
     drone = MockDrone()
-    video = MockVideo()
     safety_log: List[str] = []
-    stop = threading.Event()
+    land_t = None
     t0_rec = frames[0][0]
     span = frames[-1][0] - t0_rec
+    wall_limit = min(max_wall_s, span + 2.0)
 
-    def feeder():
-        wall0 = time.monotonic()
-        for t_rec, _p, im in frames:
-            if stop.is_set():
-                break
-            target = wall0 + (t_rec - t0_rec)
-            while time.monotonic() < target and not stop.is_set():
-                time.sleep(0.001)
-            video.set_frame(im.copy())
-            if time.monotonic() - wall0 >= max_wall_s:
-                break
-        # Hold last frame briefly so watchdog can fire on real worker latency
-        end = time.monotonic() + 1.2
-        while time.monotonic() < end and not stop.is_set():
-            time.sleep(0.02)
-
-    th = threading.Thread(target=feeder, daemon=True)
-    th.start()
-    out_dir = os.path.join(RESULTS, f"_wallclock_{flight_id}")
-    os.makedirs(out_dir, exist_ok=True)
-
-    def _note(msg):
-        print(f"  wallclock: {msg}")
+    cfg = make_flight_config(want_fly=True, hold_secs=30.0, persist_trim=False, debug_roll_zero=False)
+    ctrl = wall_hover.WallHoverControl(pitch_bias=0, trim=(0, 0, 0))
+    core = FlightCore(ctrl, cfg, fence_fn=wall_hover.fence)
+    tracker = ReferenceTracker(matcher)  # production budgets
+    vision = VisionWorker(tracker)
+    vision.start()
 
     wall0 = time.monotonic()
-    reason, out = run_control_loop(
-        drone=drone,
-        video=video,
-        secs=min(max_wall_s, span + 2.0),
-        ctrl=wall_hover.WallHoverControl(pitch_bias=0, trim=(0, 0, 0)),
-        matcher_path=matcher,
-        msvcrt=None,
-        fly=True,
-        persist_trim=False,
-        out=out_dir,
-        note=_note,
-        save_reference_frame=lambda *_a, **_k: None,
-        push_flight_artifacts_to_git=lambda *_a, **_k: None,
-        arm_motors=lambda *_a, **_k: None,
-        save_trim=lambda *_a, **_k: None,
-        fence=wall_hover.fence,
-        CLIMB_THR=wall_hover.CLIMB_THR,
-        CLIMB_GIVE_UP=wall_hover.CLIMB_GIVE_UP,
-        Y_CLIMB_PX=wall_hover.Y_CLIMB_PX,
-        LIFT_PX=wall_hover.LIFT_PX,
-        STOP_CLIMB_AFTER_S=wall_hover.STOP_CLIMB_AFTER_S,
-        STOP_CLIMB_THR=wall_hover.STOP_CLIMB_THR,
-        FLOAT_THR=wall_hover.FLOAT_THR,
-        VY_LOCK_THRESH_PX_S=wall_hover.VY_LOCK_THRESH_PX_S,
-        VY_LOCK_STREAK=wall_hover.VY_LOCK_STREAK,
-        ALT_LOCK_GIVE_UP_S=wall_hover.ALT_LOCK_GIVE_UP_S,
-        CLOSE_START=wall_hover.CLOSE_START,
-        CLOSE_STEP=wall_hover.CLOSE_STEP,
-        CLOSE_STEP_S=wall_hover.CLOSE_STEP_S,
-        CLOSE_MAX_EXTRA=wall_hover.CLOSE_MAX_EXTRA,
-        CLOSE_SETTLE_DS=wall_hover.CLOSE_SETTLE_DS,
-        CLOSE_VS_RELIEF=wall_hover.CLOSE_VS_RELIEF,
-        TAKEOFF_ROLL_GAIN=wall_hover.TAKEOFF_ROLL_GAIN,
-        TAKEOFF_PITCH_GAIN=wall_hover.TAKEOFF_PITCH_GAIN,
-        TAKEOFF_ROLL_LIMIT=wall_hover.TAKEOFF_ROLL_LIMIT,
-        CLOSE_ROLL_LIMIT=wall_hover.CLOSE_ROLL_LIMIT,
-        TAKEOFF_CLOSE_STEP=wall_hover.TAKEOFF_CLOSE_STEP,
-        DEBUG_ROLL_ZERO=False,
-        on_safety_action=lambda kind: safety_log.append(kind),
-    )
-    stop.set()
-    th.join(timeout=1.0)
+    core.begin(wall0)
+    ok, n, _ = tracker.lock_origin(frames[0][2], wall0)
+    if not ok:
+        vision.stop(0.05)
+        return dict(termination="origin lock failed", start_mode=mode, start_mode_reason=mode_why)
+
+    if mode == "post-arm":
+        core.init_post_arm_for_replay(wall0, origin_capture_t=wall0)
+        print(f"  wallclock: POST-ARM init ({mode_why})")
+    else:
+        d0 = core.tick(
+            wall0,
+            ExternalEvents(
+                new_frame=True,
+                frame_capture_t=wall0,
+                origin_lock_result=(True, n),
+                worker_ok=True,
+            ),
+        )
+        print(f"  wallclock: full start phase={d0.phase.value} ({mode_why})")
+
+    frame_i = 1
+    next_ctrl = wall0 + CONTROL_PERIOD_S
+    stop_reason = None
+    arrived_caps: List[float] = []
+
+    while time.monotonic() - wall0 < wall_limit and core.state.reason is None:
+        now = time.monotonic()
+        while frame_i < len(frames):
+            target = wall0 + (frames[frame_i][0] - t0_rec)
+            if now + 1e-3 < target:
+                break
+            # Receipt time is the only available production timestamp (not exposure).
+            vision.submit(frames[frame_i][2], now)
+            arrived_caps.append(now)
+            frame_i += 1
+
+        if now < next_ctrl:
+            time.sleep(min(0.002, next_ctrl - now))
+            continue
+
+        new_snap = vision.take_new()
+        latest = vision.latest()
+        new_frame = bool(arrived_caps)
+        frame_cap = arrived_caps[-1] if arrived_caps else None
+        arrived_caps.clear()
+        d = core.tick(
+            now,
+            ExternalEvents(
+                new_snap=new_snap,
+                latest_snap=latest,
+                worker_ok=vision.worker_ok(),
+                new_frame=new_frame,
+                frame_capture_t=frame_cap,
+            ),
+        )
+        with drone.lock:
+            r, p, th, y = d.stick_bytes
+            drone.sticks.update(roll=r, pitch=p, thr=th, yaw=y)
+        drone.note_stick_request()
+        if d.safety.value != "none":
+            safety_log.append(d.safety.value)
+            land_t = now - wall0
+            if d.safety.value == "emergency":
+                drone.emergency()
+            else:
+                drone.land()
+            stop_reason = d.reason
+            break
+        next_ctrl = now + CONTROL_PERIOD_S
+
+    vision.stop(0.05)
     elapsed = time.monotonic() - wall0
+    st = core.state
     return dict(
         mode="wallclock",
         flight=flight_id,
-        termination=reason,
+        start_mode=mode,
+        start_mode_reason=mode_why,
+        termination=stop_reason or st.reason or "time is up",
         wall_s=elapsed,
         emergencies=drone.emergencies,
+        lands=drone.lands,
         safety_callbacks=list(safety_log),
         tx_samples=len(drone.tx_log),
-        note="hardware-dependent VisionWorker; camera timeline not accelerated",
-        out=out,
+        t_land_decision=na(st.t_land_decision),
+        t_mock_land_initiation=na(land_t),
+        t_climb=na(st.t_climb),
+        note=(
+            "hardware-dependent VisionWorker; camera timeline not accelerated; "
+            "frame receipt time used as capture_t (no sensor exposure clock)"
+        ),
     )
+
+
+def run_sensitivity(
+    flights: List[str],
+    matcher: str,
+    proc_ms_list: List[float],
+    csv_out: str,
+    *,
+    start_mode: str = "auto",
+) -> List[Dict]:
+    """P2: full-recording perception once per flight + deterministic controller per latency."""
+    import subprocess
+
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=HERE, text=True
+        ).strip()
+    except Exception:
+        commit = "unknown"
+
+    rows = []
+    for fid in flights:
+        frames = load_frames(fid)
+        if len(frames) < 2:
+            continue
+        perc = run_perception(frames, matcher)
+        for proc_ms in proc_ms_list:
+            fixed_s = float(proc_ms) / 1000.0
+            d = run_deterministic_controller(
+                frames,
+                matcher,
+                flight_id=fid,
+                start_mode=start_mode,
+                processing_model="fixed",
+                fixed_proc_s=fixed_s,
+            )
+            row = dict(
+                flight=fid,
+                controller_commit=commit,
+                replay_start_mode=d.get("start_mode"),
+                processing_model="fixed",
+                effective_proc_ms=proc_ms,
+                frames_received=d.get("frames_received"),
+                frames_processed=d.get("frames_processed"),
+                frames_dropped=d.get("frames_dropped"),
+                measurements_completed=d.get("measurements_completed"),
+                measurements_consumed=d.get("measurements_consumed"),
+                measurements_superseded=d.get("measurements_superseded"),
+                # Full-recording perception (not truncated by early controller exit)
+                full_raw_match_pct=perc.get("raw_valid_pct"),
+                full_absolute_pct=perc.get("absolute_pct"),
+                full_relative_pct=perc.get("relative_pct"),
+                full_fresh_usable_abs_pct=perc.get("fresh_usable_abs_pct"),
+                full_first_abs_loss_s=perc.get("first_abs_loss_s"),
+                full_first_abs_relocalize_s=perc.get("first_abs_relocalize_s"),
+                full_longest_abs_interval_s=perc.get("longest_abs_interval_s"),
+                full_longest_relative_only_s=perc.get("longest_relative_only_s"),
+                full_longest_tracking_loss_s=perc.get("longest_tracking_loss_s"),
+                meas_age_consumption_med=(d.get("meas_age_at_consumption") or {}).get("med"),
+                meas_age_consumption_p95=(d.get("meas_age_at_consumption") or {}).get("p95"),
+                meas_age_cached_med=(d.get("meas_age_cached") or {}).get("med"),
+                meas_age_cached_p95=(d.get("meas_age_cached") or {}).get("p95"),
+                t_climb=d.get("t_climb"),
+                t_lift_evidence=d.get("t_lift_evidence"),
+                t_alt_lock=d.get("t_alt_lock"),
+                t_hover=d.get("t_hover"),
+                physical_hover_confirmation=d.get("physical_hover_confirmation"),
+                t_track_loss=d.get("t_track_loss"),
+                t_land_decision=d.get("t_land_decision"),
+                t_mock_land_initiation=d.get("t_mock_land_initiation"),
+                termination=d.get("termination"),
+            )
+            rows.append(row)
+            print(
+                f"  sens {fid} proc={proc_ms:.0f}ms term={row['termination']} "
+                f"drop={row['frames_dropped']} abs_full={row['full_absolute_pct']}"
+            )
+
+    os.makedirs(os.path.dirname(csv_out) or ".", exist_ok=True)
+    if rows:
+        keys = sorted({k for r in rows for k in r})
+        with open(csv_out, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=keys)
+            w.writeheader()
+            w.writerows(rows)
+        print(f"\nWrote {csv_out}")
+    return rows
 
 
 def main():
@@ -730,33 +922,61 @@ def main():
     ap.add_argument("--matcher", default=DEFAULT_MATCHER)
     ap.add_argument("--flight", action="append", dest="flights")
     ap.add_argument("--compare", action="store_true")
-    ap.add_argument("--mode", default="both", choices=("perception", "deterministic", "both", "compare", "wallclock"))
+    ap.add_argument(
+        "--mode",
+        default="both",
+        choices=("perception", "deterministic", "both", "compare", "wallclock", "sensitivity"),
+    )
     ap.add_argument("--start-mode", default="auto", choices=("full", "post-arm", "auto"))
     ap.add_argument("--processing-model", default="fixed", choices=("fixed", "recorded", "measured"))
     ap.add_argument("--fixed-proc-ms", type=float, default=40.0)
+    ap.add_argument("--recorded-trace", default=None, help="JSON processing-duration trace for --processing-model recorded")
     ap.add_argument("--csv-out", default=os.path.join(RESULTS, "wall_hover_replay_compare.csv"))
     ap.add_argument("--wallclock-max-s", type=float, default=12.0)
     args = ap.parse_args()
+    if args.fixed_proc_ms <= 0:
+        raise SystemExit("--fixed-proc-ms must be > 0")
+    fixed_proc_s = args.fixed_proc_ms / 1000.0
     flights = args.flights or DEFAULT_FLIGHTS
+
+    if args.mode == "sensitivity":
+        run_sensitivity(
+            flights,
+            args.matcher,
+            [5, 10, 20, 40, 80, 120],
+            args.csv_out if "sensitivity" in args.csv_out or args.csv_out.endswith(".csv")
+            else os.path.join(RESULTS, "wall_hover_latency_sensitivity.csv"),
+            start_mode=args.start_mode,
+        )
+        return
+
     if args.mode == "wallclock":
         for fid in flights:
             print(f"\n=== wallclock flight {fid} ===")
-            row = run_wallclock(fid, args.matcher, max_wall_s=args.wallclock_max_s)
+            row = run_wallclock(
+                fid, args.matcher, max_wall_s=args.wallclock_max_s, start_mode=args.start_mode
+            )
             print(
-                f"  term={row.get('termination')} wall_s={row.get('wall_s'):.2f} "
-                f"safety={row.get('safety_callbacks')} emerg={row.get('emergencies')}"
+                f"  start={row.get('start_mode')} term={row.get('termination')} "
+                f"wall_s={row.get('wall_s'):.2f} safety={row.get('safety_callbacks')}"
             )
         return
-    mode = "perception" if args.mode == "compare" else args.mode
 
+    mode = "perception" if args.mode == "compare" else args.mode
     rows = []
     for fid in flights:
         blocks = compare_flight(
-            fid, args.matcher, mode, args.start_mode, args.processing_model
+            fid,
+            args.matcher,
+            mode,
+            args.start_mode,
+            args.processing_model,
+            fixed_proc_s=fixed_proc_s,
+            recorded_trace_path=args.recorded_trace,
         )
         if not blocks:
             continue
-        row = dict(flight=fid)
+        row = dict(flight=fid, fixed_proc_ms=args.fixed_proc_ms)
         for name, block in blocks.items():
             row.update(_flatten(name, block))
         rows.append(row)
