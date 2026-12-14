@@ -293,6 +293,17 @@ def load_commit(sha):
         f.write(src)
     spec = importlib.util.spec_from_file_location(f"_yaron_{sha}", path)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    # his code runs from _yaron/<sha>/ but must use the real folder: flights, results and trim.json (Yaron's file)
+    for m in [mod] + [sys.modules[n[:-3]] for n in os.listdir(folder) if n.endswith(".py") and n[:-3] in sys.modules
+                      and n[:-3] not in CONSOLE_MODULES and getattr(sys.modules[n[:-3]], "__file__", "").startswith(folder)]:
+        if hasattr(m, "HERE"):
+            m.HERE = HERE
+        if hasattr(m, "TRIM_PATH"):
+            old, m.TRIM_PATH = m.TRIM_PATH, os.path.join(HERE, "trim.json")
+            for fn in vars(m).values():                  # defaults like load_trim(path=TRIM_PATH) were bound at import
+                d = getattr(fn, "__defaults__", None)
+                if callable(fn) and d and old in d:
+                    fn.__defaults__ = tuple(m.TRIM_PATH if x == old else x for x in d)
     for name in ("push_flight_artifacts_to_git", "push_reference_to_git"):        # never git-push in the air
         if hasattr(mod, name):
             setattr(mod, name, lambda out_dir: None)
