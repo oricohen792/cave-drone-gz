@@ -305,10 +305,15 @@ def pack(entry, out_dir):
         if os.path.exists(os.path.join(out_dir, "reference.jpg")):
             shutil.copy(os.path.join(out_dir, "reference.jpg"), os.path.join(dst, name + "-reference.jpg"))
             entry["reference"] = f"{day}/{name}-reference.jpg"
+        try:                                             # the program's own log lines and reference pictures, for the replay
+            import replaydata
+            replaydata.add(entry, out_dir, dst, name, time.mktime(time.strptime(entry["when"], "%Y-%m-%d %H:%M:%S")) + 1.0, time.time())
+        except Exception as e:
+            log("נתוני ההקלטה נכשלו: " + repr(e)[:120])
         try:                                             # the video with Yaron's analysis (arrows to the reference)
             import flowvideo
-            if flowvideo.make(out_dir, os.path.join(dst, name + "-flow.mp4")):
-                entry["flow_video"] = f"{day}/{name}-flow.mp4"
+            if flowvideo.make(out_dir, os.path.join(dst, name + "-refnow.mp4")):
+                entry["flow_video"] = f"{day}/{name}-refnow.mp4"
         except Exception as e:
             log("וידאו הניתוח נכשל: " + repr(e)[:120])
         fr = os.path.join(out_dir, "frames")
@@ -462,6 +467,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div class="note" id="note"></div>
 <div class="live">
  <div><img id="cam" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
+ <div id="rref" style="display:none;margin-top:6px"><div class="mixnote">תמונת הייחוס שהתוכנית השתמשה בה ברגע הזה (מהתמונות שהיא שמרה): <span id="rreft"></span></div>
+  <img id="refimg" style="width:50%;border-radius:8px;border:2px solid #3ccf5a"></div>
  <div id="rctl" class="rctl" style="display:none" dir="ltr">
   <button class="sec" onclick="seek(-1)" title="שנייה אחורה (Shift+←)">⏪ 1s</button>
   <button class="fr" onclick="step(-1)" title="תמונה אחורה (←)">◀ frame</button>
@@ -506,7 +513,8 @@ function runStop(){
 }
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
-function live(){ mode='live'; rec=null; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
+let recLog=[], lastRef='', lastLogN=-1;
+function live(){ mode='live'; rec=null; $('rref').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
 // replay controls: the video is 20 frames a second, one frame = 0.05 s
 const FRAME=0.05;
 function seek(sec){ const v=$('rv'); v.currentTime=Math.max(0,Math.min((v.duration||0),v.currentTime+sec)); }
@@ -524,7 +532,9 @@ async function openRun(i){
  const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
  if(isRunning) return;                                   // never while something flies
  mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex';
- v.src=API+'/media/'+(x.flow_video||x.video); v.currentTime=0;
+ v.src=API+'/media/'+x.video;                      // the flight's own video (nothing computed again)
+ recLog=[]; if(x.log){ try{ recLog=await (await fetch(API+'/media/'+x.log)).json(); }catch(e){} }
+ $('rref').style.display=x.refs&&x.refs.length?'block':'none'; v.currentTime=0;
  recRows=[]; recHead=[];
  if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
  showRec(); window.scrollTo({top:0,behavior:'smooth'});
@@ -533,6 +543,11 @@ function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.len
 function showRec(){
  const x=rec; if(!x) return;
  { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); }
+ { const ft=parseFloat((recRow()||{}).t||$('rv').currentTime);       // the program's own time of this frame
+   const r=(x.refs||[]).filter(r=>r[0]<=ft+0.001).pop()||(x.refs||[])[0];
+   if(r&&r[1]!==lastRef){ lastRef=r[1]; $('refimg').src=API+'/media/'+r[1]; $('rreft').textContent='(נלקחה ב-'+r[0].toFixed(2)+' שניות)'; }
+   const L=recLog.filter(l=>l[0]<=ft); if(L.length!==lastLogN){ lastLogN=L.length;
+     $('log').textContent=L.map(l=>'+'+l[0].toFixed(1)+'s  '+l[1]).join('\\n'); $('log').scrollTop=1e9; } }
  $('cur').innerHTML=kv({'קומיט':x.commit||x.program,'מה רץ':x.label,'מתי':x.when,'שניות (קוד)':x.secs,'נטייה (קוד)':x.trim,'איך נגמר':x.result,'החזיק':x.held});
  const t=recRow()||{};
  const pick={'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,'סיבוב':t.yaw,'גלגול':t.roll,'עלרוד':t.pitch,'גז':t.thr};
@@ -567,7 +582,7 @@ async function runs(){
 const held=x=>parseFloat(String(x.held||'0'))||0;
 function runRow(x,i){
  return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
-  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.flow_video?'<a href="'+API+'/media/'+x.flow_video+'" target="_blank" onclick="event.stopPropagation()">ניתוח</a> ':'')+
+  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
 function pickProg(k){                                    // choose the program to run, and open / close its runs
@@ -610,7 +625,7 @@ function viewTick(s){
  $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
     'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
  $('note').textContent='';
- const l=(s.log||[]).join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
+ const l=(s.log||[]).join('\\n'); if(mode!=='replay'&&l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
 }
 // ---- flowchart: the selected option, optionally next to another one; lines that differ are marked ----
 const PH={takeoff:'המראה',hold:'החזקה',climb:'טיפוס',search:'חיפוש הייחוס',land:'נחיתה של הקוד',flight:'טיסה',wait_ref:'מחכה לייחוס',rise:'עלייה',lock:'נעילה'};
@@ -778,7 +793,8 @@ def relay_media(token):
     while True:
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
-            want = [r.get(k) for r in load_runs() for k in ("csv", "reference", "video", "flow_video") if r.get(k)]
+            want = [r.get(k) for r in load_runs() for k in ("csv", "reference", "video", "flow_video", "log") if r.get(k)] + \
+                   [f for r in load_runs() for _, f in (r.get("refs") or [])]
             for rel in reversed(want):                      # newest flight first
                 f = os.path.join(HERE, "results", *rel.split("/"))
                 if rel not in have and os.path.isfile(f):
@@ -834,11 +850,12 @@ class H(BaseHTTPRequestHandler):
                                             flying=False), ensure_ascii=False).encode("utf-8"))
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
-            allowed = {r.get(k) for r in load_runs() for k in ("video", "flow_video", "csv", "reference")}
+            allowed = {r.get(k) for r in load_runs() for k in ("video", "flow_video", "csv", "reference", "log")} | \
+                {f for r in load_runs() for _, f in (r.get("refs") or [])}
             path = os.path.join(HERE, "results", *rel.split("/"))
             if rel not in allowed or not os.path.isfile(path):
                 self.send_error(404); return
-            ctype = {"mp4": "video/mp4", "csv": "text/plain; charset=utf-8", "jpg": "image/jpeg"}.get(rel.rsplit(".", 1)[-1], "application/octet-stream")
+            ctype = {"mp4": "video/mp4", "csv": "text/plain; charset=utf-8", "jpg": "image/jpeg", "json": "application/json; charset=utf-8"}.get(rel.rsplit(".", 1)[-1], "application/octet-stream")
             data = open(path, "rb").read()
             import re as _re
             m = _re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))

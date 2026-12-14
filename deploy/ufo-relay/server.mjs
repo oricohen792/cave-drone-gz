@@ -19,8 +19,8 @@ let flows = readJson("flows.json", {});
 let state = null, stateT = 0, frame = null, frameT = 0;
 const viewers = new Set();
 
-const MEDIA_RE = /^\d{8}\/[\w.-]+\.(mp4|csv|jpg)$/;
-const CTYPE = { mp4: "video/mp4", csv: "text/plain; charset=utf-8", jpg: "image/jpeg" };
+const MEDIA_RE = /^\d{8}\/[\w.-]+\.(mp4|csv|jpg|json)$/;
+const CTYPE = { mp4: "video/mp4", csv: "text/plain; charset=utf-8", jpg: "image/jpeg", json: "application/json; charset=utf-8" };
 
 function send(res, code, body = "", ctype = "application/json") {
   res.writeHead(code, { "Content-Type": ctype, "Cache-Control": "no-store" });
