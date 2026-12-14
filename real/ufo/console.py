@@ -590,14 +590,14 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <div id="log"></div></div>
 </div>
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים + נעילה על השטיח</h2>
- <div class="mixnote">1) ARM. 2) הערכים הקבועים למשך "שניות לפני הנעילה". 3) נעילה: כשהתמונה חדה (באוויר) הפריים הוא הייחוס ומרכזו נקודת הנעילה (צלב ירוק בווידאו). 4) ריחוף: הקוד מחזיק את הנקודה במרכז התמונה, נקודה מימין = roll ימינה (kx), נקודה למטה = pitch אחורה (ky), מעל הערכים הקבועים; גז = "גז בריחוף". אם הרחפן מתקן לכיוון ההפוך, שים ערך שלילי. אין נעילה תוך 2 שניות או הנעילה אבדה לחצי שנייה = נחיתה. 5) נחיתה אוטומטית. </div>
+ <div class="mixnote">1) ARM. 2) הערכים הקבועים למשך "שניות לפני הנעילה". 3) נעילה: כשהתמונה חדה (באוויר) הפריים הוא הייחוס ומרכזו נקודת הנעילה (צלב ירוק בווידאו). 4) ריחוף: הקוד מחזיק את הנקודה במרכז התמונה, נקודה מימין = roll ימינה (kx), נקודה למטה = pitch אחורה (ky), מעל הערכים הקבועים; גז = "גז בריחוף". אם הרחפן מתקן לכיוון ההפוך, שים ערך שלילי. אין נעילה תוך 2 שניות = נחיתה. הנקודה אבדה = נעילה חדשה על הנקודה הבאה שחדה (המטרה ריחוף יציב); שנייה שלמה בלי נקודה = נחיתה. 5) נחיתה אוטומטית. </div>
  <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז ירידה איטית בלי דגל נחיתה: אותם roll / pitch / yaw, הגז עובר תוך חצי שנייה ל"גז ירידה" ונשאר שם "שניות ירידה", ואז כיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
  <div class="mrow">
   <label>thr (גז)<input id="m_thr" type="number" value="50" step="1"></label>
   <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" step="1"></label>
   <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" step="1"></label>
   <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" step="1"></label>
-  <label>שניות לפני הנעילה<input id="m_secs" type="number" value="1.5" step="any"></label>
+  <label>שניות לפני הנעילה<input id="m_secs" type="number" value="1" step="any"></label>
   <label>שניות ריחוף נעול (0 = בלי)<input id="m_hover" type="number" value="3" step="any"></label>
   <label>גז בריחוף<input id="m_hthr" type="number" value="0" step="1"></label>
   <label>תיקון ימינה/שמאלה kx<input id="m_kx" type="number" value="0.15" step="any"></label>
@@ -643,6 +643,7 @@ if(VIEW){                // the server page opened on the PC that runs the conso
 }
 const MKEYS=['thr','roll','pitch','yaw','secs','hover','hthr','kx','ky','dthr','down'];
 if(localStorage.getItem('m_ver')!=='2'){ ['secs','kx','ky'].forEach(k=>localStorage.removeItem('m_'+k)); localStorage.setItem('m_ver','2'); }   // 18:50 tuning: new defaults once
+if(localStorage.getItem('m_ver2')!=='3'){ localStorage.removeItem('m_secs'); localStorage.setItem('m_ver2','3'); }   // 18:55: seconds before the lock 1.0 once
 MKEYS.forEach(k=>{ const v=localStorage.getItem('m_'+k); if(v!==null) $('m_'+k).value=v;
  $('m_'+k).addEventListener('change',()=>localStorage.setItem('m_'+k,$('m_'+k).value)); });
 function manualRun(){
