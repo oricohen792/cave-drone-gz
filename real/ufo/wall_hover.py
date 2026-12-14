@@ -17,8 +17,8 @@ Signs (front camera, same as vision_hold / rise10):
 
   python wall_hover.py --selftest
   python wall_hover.py --dry 20                 # motors off; live corrections from the camera
-  python wall_hover.py --fly 120 --pitch-trim 0
-  python ufo_session.py wall_hover.py --fly 120 --pitch-trim 0
+  python wall_hover.py --fly 120 --pitch-trim 30
+  python ufo_session.py wall_hover.py --fly 120 --pitch-trim 30
 
 Trim (learned lean against constant drift) is loaded/saved in trim.json.
 SPACE = motors off at once; any other key = land.
@@ -61,7 +61,7 @@ class WallHoverControl:
         limit=30,
         thr_limit=40,
         trim_limit=30,
-        pitch_bias=0.0,  # no constant lean-back (was -30; caused drift away from wall)
+        pitch_bias=30.0,  # constant lean toward wall (+); was 0 / -30 lean-back drifted away
         trim=(0.0, 0.0, 0.0),
         roll_limit_max=70,
         roll_push_rate=35.0,
@@ -905,7 +905,7 @@ def main():
             except ValueError:
                 pass
 
-    pitch_bias = arg("--pitch-trim", 0.0, float)
+    pitch_bias = arg("--pitch-trim", 30.0, float)
     settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
