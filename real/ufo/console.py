@@ -58,6 +58,7 @@ class WebKeys:
 
 
 keys = WebKeys()
+fly_lock = threading.Lock()
 
 
 class _FlushWriter:
@@ -347,6 +348,16 @@ def pack(entry, out_dir):
     log(S["note"])
 
 
+def run_flight_safe(program, params=None):
+    """run_flight, but a failure before the flight starts never leaves the console stuck as 'running'."""
+    try:
+        run_flight(program, params)
+    except Exception:
+        log("ההרצה נכשלה לפני ההמראה: " + traceback.format_exc()[-300:])
+    finally:
+        S["running"] = False                             # run_flight returns only when the flight is over
+
+
 def run_flight(program, params=None):
     """Film, run, pack. Everything the flight does (time in the air, pitch, lock, landing) is the chosen code's
     own: the options its main() gets when it is run with no arguments."""
@@ -526,7 +537,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
  <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז גז 0 וכיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
  <div class="mrow">
-  <label>thr (גז)<input id="m_thr" type="number" value="40" min="-127" max="127" step="1"></label>
+  <label>thr (גז)<input id="m_thr" type="number" value="50" min="-127" max="127" step="1"></label>
   <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" min="-60" max="60" step="1"></label>
   <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" min="-60" max="60" step="1"></label>
   <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" min="-60" max="60" step="1"></label>
@@ -559,6 +570,7 @@ MKEYS.forEach(k=>{ const v=localStorage.getItem('m_'+k); if(v!==null) $('m_'+k).
  $('m_'+k).addEventListener('change',()=>localStorage.setItem('m_'+k,$('m_'+k).value)); });
 function manualRun(){
  if(VIEW||isRunning) return;
+ isRunning=true; $('m_go').disabled=true;                 // no second run from a double click
  const params={}; MKEYS.forEach(k=>params[k]=+$('m_'+k).value);
  post('/fly',{program:'manual',params});
 }
@@ -1010,9 +1022,11 @@ class H(BaseHTTPRequestHandler):
             ready = drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2
             prog = str(d.get("program", ""))
             valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
-            if S["running"] or not ready or not valid:
-                self._send(409, b'{"ok":false}'); return
-            threading.Thread(target=run_flight, args=(prog, d.get("params")), daemon=True).start()
+            with fly_lock:                               # one run at a time: a double click must not start two
+                if S["running"] or not ready or not valid:
+                    self._send(409, b'{"ok":false}'); return
+                S["running"] = True
+            threading.Thread(target=run_flight_safe, args=(prog, d.get("params")), daemon=True).start()
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
         elif self.path == "/wifi":
