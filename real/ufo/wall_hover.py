@@ -4,9 +4,8 @@ Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| 
 lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; pitch stays level (0) until then
-(lean-back on the floor scoots into the wall). On y-move: cut thr to STOP_CLIMB_THR immediately
-(no coast at +40), hold that briefly, then stop-climb / pitch-bias / wall fight.
+Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active (no forced
+pitch 0). On y-move: cut thr to STOP_CLIMB_THR immediately (no coast at +40), then stop-climb.
 When armed, after stop-climb thr stays at STOP_CLIMB_THR (-40). Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
@@ -442,7 +441,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
-        f"thr {CLIMB_THR:+d} + pitch 0 until y>={Y_CLIMB_PX:.0f}px, "
+        f"thr {CLIMB_THR:+d} until y>={Y_CLIMB_PX:.0f}px (PD pitch on), "
         f"then cut thr {STOP_CLIMB_THR:+d} immediately (coast {STOP_CLIMB_AFTER_S:.1f}s); "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
         f"close escalate if s>={CLOSE_START:.2f} until scale relief"
