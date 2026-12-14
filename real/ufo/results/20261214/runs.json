@@ -13792,5 +13792,81 @@
   },
   "log": "20261214/20261214-183246-manual-log.json",
   "flow_video": "20261214/20261214-183246-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-183259-manual",
+  "when": "2026-12-14 18:32:58",
+  "program": "manual",
+  "commit": "77a405f8",
+  "label": "77a405f8 | 14/12 15:45 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, ואז נחיתה רכה (רק הגז יורד בהדרגה). בלי ניתוח תמונה | thr +40  roll +0  pitch -25  yaw +0  0.5 s  descent thr -80 for 2 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "2s with the same roll/pitch/yaw (no land flag), then motors off. No picture analysis.",
+  "params": {
+   "thr": 40,
+   "roll": 0,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 0.5,
+   "down": 2.0,
+   "dthr": -80
+  },
+  "airtime": 7.0,
+  "video": "20261214/20261214-183259-manual.mp4",
+  "csv": "20261214/20261214-183259-manual.csv",
+  "reference": "20261214/20261214-183259-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-183259-manual-ref00.jpg"
+   ]
+  ],
+  "timing": {
+   "decisions": 101,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 70
+  },
+  "log": "20261214/20261214-183259-manual-log.json",
+  "flow_video": "20261214/20261214-183259-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-183324-manual",
+  "when": "2026-12-14 18:33:23",
+  "program": "manual",
+  "commit": "77a405f8",
+  "label": "77a405f8 | 14/12 15:45 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, ואז נחיתה רכה (רק הגז יורד בהדרגה). בלי ניתוח תמונה | thr +40  roll +0  pitch -25  yaw +0  0.5 s  descent thr -80 for 2 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "2s with the same roll/pitch/yaw (no land flag), then motors off. No picture analysis.",
+  "params": {
+   "thr": 40,
+   "roll": 0,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 0.5,
+   "down": 2.0,
+   "dthr": -80
+  },
+  "airtime": 7.0,
+  "video": "20261214/20261214-183324-manual.mp4",
+  "csv": "20261214/20261214-183324-manual.csv",
+  "reference": "20261214/20261214-183324-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-183324-manual-ref00.jpg"
+   ]
+  ],
+  "timing": {
+   "decisions": 80,
+   "per_s": 15.0,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  },
+  "log": "20261214/20261214-183324-manual-log.json",
+  "flow_video": "20261214/20261214-183324-manual-refnow.mp4"
  }
 ]
