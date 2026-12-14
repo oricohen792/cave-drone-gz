@@ -550,6 +550,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <span id="selp" class="selp"></span>
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
+ <a href="/decisions" target="_blank" style="font-size:14px">טבלת החלטות ↗</a>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
  <button class="small" id="calib" onclick="post('/calibrate')" title="רק על משטח ישר, מנועים כבויים. 3 שניות לא להזיז">כייל (על הרצפה)</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
@@ -892,6 +893,9 @@ tick();
 </script></body></html>"""
 
 
+DEC_PAGE = '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>רחפן - החלטות</title>\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n body{font-family:system-ui,Arial;margin:0;background:#14171c;color:#e8eaed}.page{max-width:1300px;margin:0 auto;padding:10px}\n .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#1f242c;border-radius:10px;padding:10px;margin-bottom:10px}\n a{color:#7fb0ff} select{font-size:15px;padding:7px;border-radius:8px;background:#14171c;color:#e8eaed;border:1px solid #3a4150;flex:1;min-width:300px}\n .pics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.pic{background:#1f242c;border-radius:10px;padding:8px}\n .pic img{width:100%;border-radius:8px;image-rendering:pixelated;background:#000;min-height:120px}.pic h3{margin:0 0 6px;font-size:14px}\n .info{font-size:13px;color:#cfd6e4;margin:6px 0;direction:ltr;text-align:left;font-family:Consolas,monospace}\n .tw{background:#1f242c;border-radius:10px;padding:6px;max-height:48vh;overflow:auto}\n table{border-collapse:collapse;width:100%;font-size:12px;font-family:Consolas,monospace;direction:ltr}\n th,td{padding:3px 6px;border-bottom:1px solid #2a303a;text-align:right;white-space:nowrap}th{position:sticky;top:0;background:#1f242c;color:#aab}\n tr{cursor:pointer}tr:hover td{background:#232c3d}tr.sel td{background:#2f3d24}td.bad{color:#f25757;font-weight:700}td.newref{color:#f0b429;font-weight:700}\n .note{font-size:12px;color:#8b93a3}\n</style></head><body><div class="page">\n<div class="bar"><a href="/">← חזרה לקונסולה</a><b>החלטות לכל טיסה</b>\n <select id="run"></select><span class="note">רק טיסות שהקוד שלהן רושם לכל החלטה את התמונה והייחוס (frame_id, reference_id). חצים ↑↓ = החלטה קודמת / הבאה</span></div>\n<div class="pics">\n <div class="pic"><h3>התמונה שעליה נמדדה ההחלטה</h3><img id="fimg"><div class="info" id="finfo"></div></div>\n <div class="pic"><h3>תמונת הייחוס שאליה הושוותה</h3><img id="rimg"><div class="info" id="rinfo"></div></div>\n</div>\n<div class="tw"><table><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>phase</th></tr></thead><tbody id="rows"></tbody></table></div>\n<div class="note" id="sum"></div>\n</div>\n<script>\nconst $=id=>document.getElementById(id); const esc=s=>String(s==null?\'\':s).replace(/[&<>"]/g,c=>({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c]));\nconst API=(location.port===\'8765\'||location.hostname===\'localhost\'||location.hostname===\'127.0.0.1\')?\'\':\'\';\nlet D=null, cur=0;\nasync function loadRuns(){ const r=await (await fetch(API+\'/dec/runs\')).json();\n $(\'run\').innerHTML=r.map(x=>\'<option value="\'+esc(x.id)+\'">\'+esc(x.when+\' | \'+x.commit+\' | \'+(x.result||\'\'))+\'</option>\').join(\'\')||\'<option>אין עדיין טיסות עם הלוג הזה</option>\';\n if(r.length) load(r[0].id); }\n$(\'run\').onchange=()=>load($(\'run\').value);\nasync function load(id){ D=await (await fetch(API+\'/dec/data?id=\'+encodeURIComponent(id))).json(); cur=0; draw(); show(0); }\nfunction draw(){ let prev=null;\n $(\'rows\').innerHTML=D.rows.map((z,k)=>{ const nr=prev!==null&&z.ref!==prev; prev=z.ref; const age=+z.age_ms, pr=+z.proc_ms;\n  return \'<tr data-k="\'+k+\'" onclick="show(\'+k+\')"><td>\'+k+\'</td><td>\'+esc(z.t)+\'</td><td>\'+esc(z.frame_id)+\'</td><td\'+(age>300?\' class="bad"\':\'\')+\'>\'+Math.round(age)+\'</td><td\'+(pr>100?\' class="bad"\':\'\')+\'>\'+(z.proc_ms===\'\'||z.proc_ms==null?\'\':Math.round(pr))+\'</td>\'\n   +\'<td\'+(nr?\' class="newref"\':\'\')+\'>\'+esc(z.ref)+\'</td><td>\'+esc(z.ref_reason)+\'</td><td\'+(z.state!==\'TRACKING\'?\' class="bad"\':\'\')+\'>\'+esc(z.state)+\'</td><td\'+(z.valid!==\'1\'?\' class="bad"\':\'\')+\'>\'+esc(z.valid)+\'</td>\'\n   +\'<td>\'+esc(z.method)+\'</td><td>\'+esc(z.inliers)+\'</td><td>\'+esc(z.x)+\'</td><td>\'+esc(z.y)+\'</td><td>\'+esc(z.s)+\'</td><td>\'+esc(z.roll)+\'</td><td>\'+esc(z.pitch)+\'</td><td>\'+esc(z.thr)+\'</td><td>\'+esc(z.phase)+\'</td></tr>\'; }).join(\'\');\n const ages=D.rows.map(z=>+z.age_ms).filter(x=>!isNaN(x)).sort((a,b)=>a-b);\n $(\'sum\').textContent=D.rows.length+\' החלטות | גיל תמונה חציוני \'+Math.round(ages[Math.floor(ages.length/2)]||0)+\' ms | \'+Object.keys(D.refs).length+\' תמונות ייחוס\';\n}\nfunction show(k){ if(!D||!D.rows.length) return; cur=Math.max(0,Math.min(D.rows.length-1,k)); const z=D.rows[cur];\n document.querySelectorAll(\'#rows tr\').forEach(tr=>tr.classList.toggle(\'sel\',+tr.dataset.k===cur));\n const tr=document.querySelector(\'#rows tr[data-k="\'+cur+\'"]\'); if(tr) tr.scrollIntoView({block:\'nearest\'});\n $(\'fimg\').src=z.frame?API+\'/frames/\'+D.frames_dir+\'/\'+z.frame:\'\'; \n $(\'finfo\').textContent=\'decision #\'+cur+\' at t=\'+z.t+\'s  |  frame \'+z.frame_id+\' taken at \'+z.capture_t+\'s  (\'+Math.round(+z.age_ms)+\' ms old)  |  \'+z.state+(z.valid===\'1\'?\'\':\'  INVALID\')+\'  |  \'+(z.method||\'\')+\' \'+(z.inliers||\'\')+\' pts\';\n const rf=D.refs[z.ref]; $(\'rimg\').src=rf?API+\'/frames/\'+D.frames_dir+\'/\'+rf:\'\';\n $(\'rinfo\').textContent=\'reference \'+z.ref+\'  |  \'+(z.ref_reason||\'\')+\'  |  ref age \'+(z.ref_age_ms||\'\')+\' ms\'+(rf?\'\':\'  (no valid picture for it)\');\n}\ndocument.addEventListener(\'keydown\',e=>{ if(e.key===\'ArrowDown\'){e.preventDefault();show(cur+1);} else if(e.key===\'ArrowUp\'){e.preventDefault();show(cur-1);} });\nloadRuns();\n</script></body></html>'
+
+
 def state_dict():
     cur = S["current"]
     return dict(S, options=options(), programs=programs(),
@@ -1026,6 +1030,28 @@ class H(BaseHTTPRequestHandler):
             self._send(200, b'{"console":true}')
         elif self.path == "/state":
             self._send(200, json.dumps(state_dict()).encode())
+        elif self.path == "/decisions":
+            self._send(200, DEC_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif self.path == "/dec/runs":
+            import decisions
+            self._send(200, json.dumps(decisions.runs(load_runs), ensure_ascii=False).encode("utf-8"))
+        elif self.path.startswith("/dec/data?id="):
+            import decisions
+            from urllib.parse import unquote
+            rid = unquote(self.path.split("=", 1)[1])
+            run = next((r for r in decisions.runs(load_runs) if r["id"] == rid), None)
+            if not run:
+                self.send_error(404); return
+            self._send(200, json.dumps(decisions.data(run), ensure_ascii=False).encode("utf-8"))
+        elif self.path.startswith("/frames/"):
+            import re as _re
+            rel = self.path[len("/frames/"):].split("?")[0]
+            if not _re.fullmatch(r"\d{8}/[\w.-]+-frames/\d{5}_t[\d.]+\.jpg", rel):
+                self.send_error(404); return
+            f = os.path.join(HERE, "results", *rel.split("/"))
+            if not os.path.isfile(f):
+                self.send_error(404); return
+            self._send(200, open(f, "rb").read(), "image/jpeg")
         elif self.path == "/runs":
             self._send(200, json.dumps(load_runs()).encode())
         elif self.path.startswith("/flow?p="):
