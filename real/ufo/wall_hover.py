@@ -6,6 +6,9 @@ Signs (front camera, same as vision_hold / rise10):
   picture down  (y > 0)  -> drone climbed       -> throttle down (-)
   picture grows (s > 1)  -> drone came closer   -> pitch back    (-)
 
+If lateral error is still growing (x and vx same sign), roll push ramps up until the
+slide reverses, then decays. SPACE still kills motors immediately.
+
   python wall_hover.py --selftest
   python wall_hover.py --dry 20                 # motors off; live corrections from the camera
   python wall_hover.py --fly 120 --pitch-trim -30
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import sys
 import time
@@ -31,7 +35,11 @@ DEFAULT_MATCHER = os.path.join(HERE, "wall_flow_v3.py")
 
 
 class WallHoverControl:
-    """u = clamp(Kp*error + Kv*rate + trim). Trim integrates residual velocity (anti-drift)."""
+    """u = clamp(Kp*error + Kv*rate + trim + push). Trim integrates residual velocity (anti-drift).
+
+    roll_push: while |x| grows (ex*vx > 0), add restoring stick and raise the roll clamp
+    until vx flips; decay when recovering or near center.
+    """
 
     def __init__(
         self,
@@ -49,6 +57,9 @@ class WallHoverControl:
         trim_limit=30,
         pitch_bias=0.0,
         trim=(0.0, 0.0, 0.0),
+        roll_limit_max=70,
+        roll_push_rate=35.0,
+        roll_push_decay=50.0,
     ):
         self.kp, self.kv = kp, kv
         self.kp_y, self.kv_y = kp_y, kv_y
@@ -58,6 +69,10 @@ class WallHoverControl:
         self.limit, self.thr_limit = limit, thr_limit
         self.trim_limit = trim_limit
         self.pitch_bias = float(pitch_bias)
+        self.roll_limit_max = float(roll_limit_max)
+        self.roll_push_rate = float(roll_push_rate)
+        self.roll_push_decay = float(roll_push_decay)
+        self.roll_push = 0.0
         self.trim = np.array(trim, dtype=float)  # roll, pitch, thr offsets
         if self.trim.shape != (3,):
             t = np.zeros(3)
@@ -75,14 +90,15 @@ class WallHoverControl:
     def reset_motion(self):
         self.prev = None
         self.vel[:] = 0
+        self.roll_push = 0.0
 
     def step(self, x, y, s, dt):
         """-> (roll, pitch, thr) stick offsets from 128, and a measurement dict."""
         cur = np.array([float(x), float(y), float(s)], dtype=float)
         if self.prev is not None and dt > 0.02:
-            raw = (cur - self.prev) / dt
+            raw_v = (cur - self.prev) / dt
             # scale channel of prev/cur is absolute scale, rate is d(s)/dt
-            self.vel = 0.6 * self.vel + 0.4 * raw
+            self.vel = 0.6 * self.vel + 0.4 * raw_v
         self.prev = cur
 
         ex = self._dz(x, self.dead_px)
@@ -95,10 +111,21 @@ class WallHoverControl:
             self.trim += self.ki * np.array([vx, -20.0 * vs, -vy]) * dt
             self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
 
+            # Lateral slide still getting worse -> ramp extra restoring roll until vx flips.
+            losing = abs(ex) > self.dead_px and ex * vx > 0.0
+            max_push = max(0.0, self.roll_limit_max - self.limit)
+            if losing:
+                self.roll_push = min(max_push, self.roll_push + self.roll_push_rate * dt)
+            else:
+                self.roll_push = max(0.0, self.roll_push - self.roll_push_decay * dt)
+
         def clamp(v, lim):
             return int(max(-lim, min(lim, v)))
 
-        roll = clamp(self.kp * ex + self.kv * vx + self.trim[0], self.limit)
+        raw_roll = self.kp * ex + self.kv * vx + self.trim[0]
+        if self.roll_push > 0.0 and abs(ex) > self.dead_px:
+            raw_roll += math.copysign(self.roll_push, ex)
+        roll = clamp(raw_roll, self.limit + self.roll_push)
         thr = clamp(-(self.kp_y * ey + self.kv_y * vy) + self.trim[2], self.thr_limit)
         pitch = clamp(
             self.pitch_bias - (self.ks * es + self.kvs * vs) + self.trim[1],
@@ -114,6 +141,7 @@ class WallHoverControl:
             trim_r=float(self.trim[0]),
             trim_p=float(self.trim[1]),
             trim_t=float(self.trim[2]),
+            roll_push=float(self.roll_push),
             roll=roll,
             pitch=pitch,
             thr=thr,
@@ -313,7 +341,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
     log.writerow(
-        "t phase ok x y s n rekeys vx vy vs roll pitch thr trim_r trim_p trim_t".split()
+        "t phase ok x y s n rekeys vx vy vs roll pitch thr trim_r trim_p trim_t roll_push".split()
     )
     vw = cv2.VideoWriter(
         os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240)
@@ -406,6 +434,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 f"{info.get('trim_r', 0):.2f}",
                 f"{info.get('trim_p', 0):.2f}",
                 f"{info.get('trim_t', 0):.2f}",
+                f"{info.get('roll_push', 0):.1f}",
             ]
         )
         if fly:
@@ -415,6 +444,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             print(
                 f"ok x{m['x']:+6.1f} y{m['y']:+6.1f} s{m['s']:.3f} n={m['n']:3d} "
                 f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d} "
+                f"push={info.get('roll_push', 0):.0f} "
                 f"trim[{ctrl.trim[0]:+.1f},{ctrl.trim[1]:+.1f},{ctrl.trim[2]:+.1f}]"
             )
 
@@ -464,6 +494,20 @@ def selftest():
     trim_ok = ctrl.trim[0] > 1.0
     ok &= trim_ok
     print(f"{'trim learns from drift':28s} trim_r={ctrl.trim[0]:+.2f}  {'PASS' if trim_ok else 'FAIL'}")
+
+    # Growing lateral error should ramp roll_push and exceed the base roll limit.
+    ctrl = WallHoverControl(trim=(0, 0, 0), ki=0.0, roll_push_rate=80.0)
+    x = 0.0
+    roll = 0
+    for _ in range(40):
+        x -= 4.0  # |x| growing, vx negative
+        (roll, _, _), info = ctrl.step(x, 0.0, 1.0, 0.05)
+    push_ok = info["roll_push"] > 5.0 and roll <= -31
+    ok &= push_ok
+    print(
+        f"{'roll push while losing':28s} push={info['roll_push']:.1f} roll={roll:+d}  "
+        f"{'PASS' if push_ok else 'FAIL'}"
+    )
     print("SELFTEST", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 
