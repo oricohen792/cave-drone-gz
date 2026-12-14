@@ -146,6 +146,17 @@ def refresh_commits(fetch=True):
     refresh_ours()
 
 
+def auto_refresh():
+    """New versions of Yaron's (and ours) show up by themselves: fetch every minute, never during a flight."""
+    while True:
+        time.sleep(60)
+        if not S["running"]:
+            try:
+                refresh_commits()
+            except Exception:
+                pass
+
+
 OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "chancheck.py"}
 our_sha, our_time = {}, {}
 
@@ -982,7 +993,7 @@ def watch():
 if __name__ == "__main__":
     drone, video = ufo_fly.Drone(), ufo_fly.Video()
     refresh_ours()                                        # our commit numbers are local: show them from the start
-    for target in (watch, telemetry, refresh_commits):
+    for target in (watch, telemetry, refresh_commits, auto_refresh):
         threading.Thread(target=target, daemon=True).start()
     start_relay()
     print(f"flight console: http://localhost:{PORT}")
