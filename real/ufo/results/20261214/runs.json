@@ -8349,5 +8349,32 @@
    ]
   ],
   "log": "20261214/20261214-135207-wallhover-log.json"
+ },
+ {
+  "id": "20261214-135335-wallhover",
+  "when": "2026-12-14 13:53:34",
+  "program": "62f08b48",
+  "commit": "62f08b48",
+  "label": "62f08b48 | 14/12 13:50 | ירון | On first y-move, cut motors immediately like SPACE.",
+  "secs": 120.0,
+  "trim": 30,
+  "result": "stop",
+  "held": "0.0s/120s",
+  "airtime": 5.2,
+  "video": "20261214/20261214-135335-wallhover.mp4",
+  "csv": "20261214/20261214-135335-wallhover.csv",
+  "reference": "20261214/20261214-135335-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-135335-wallhover-ref00.jpg"
+   ],
+   [
+    1.09,
+    "20261214/20261214-135335-wallhover-ref01.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-135335-wallhover-log.json",
+  "flow_video": "20261214/20261214-135335-wallhover-refnow.mp4"
  }
 ]
