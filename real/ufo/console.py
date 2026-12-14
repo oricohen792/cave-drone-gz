@@ -431,24 +431,25 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
-<div class="card" style="margin-top:10px"><h2 dir="ltr" style="text-align:left">Logical card of the selected option (11 building blocks)</h2>
- <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-  <span style="font-size:13px;color:#aab">Compare to:</span><select id="cmp" style="flex:1;min-width:220px"></select>
-  </div>
- <div class="mixnote" id="flowhead" dir="ltr" style="text-align:left"></div>
- <div id="flow" class="flow" dir="ltr"></div>
-</div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
  <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
  </div>
 </div>
 <script>
 const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
-const post=(u,b)=>fetch(u,{method:'POST',body:JSON.stringify(b||{})});
+let API='';
+const post=(u,b)=>fetch(API+u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let isRunning=false; const VIEW=!!window.VIEW;
-if(VIEW){ ['stop','w_drone'].forEach(i=>$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
+let isRunning=false; let VIEW=!!window.VIEW;
+function viewOnly(){ ['stop','w_drone'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
+if(VIEW){                // the server page opened on the PC that runs the console: same page, full control through it
+ document.querySelectorAll('button').forEach(b=>b.style.visibility='hidden');
+ const ac=new AbortController(); setTimeout(()=>ac.abort(),1500);
+ fetch('http://localhost:8765/ping',{cache:'no-store',signal:ac.signal}).then(r=>r.ok&&r.json())
+  .then(j=>{ if(j&&j.console){ API='http://localhost:8765'; VIEW=false; $('cam').src=API+'/stream'; lastProgs=''; } })
+  .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
+}
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
  if(VIEW) return;
@@ -462,9 +463,9 @@ async function openRun(i){
  const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
  if(isRunning) return;                                   // never while something flies
  mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block';
- v.src='/media/'+x.video; v.currentTime=0;
+ v.src=API+'/media/'+x.video; v.currentTime=0;
  recRows=[]; recHead=[];
- if(x.csv){ const t=await (await fetch('/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
+ if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
  showRec(); window.scrollTo({top:0,behavior:'smooth'});
 }
 function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
@@ -499,12 +500,12 @@ const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</s
 let runsT=0;
 async function runs(){
  if(Date.now()-runsT<3000) return; runsT=Date.now();
- const r=await (await fetch('/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
+ const r=await (await fetch(API+'/runs')).json(); const j=JSON.stringify(r); if(j===lastRuns) return; lastRuns=j;
  RUNS=r; $('runs').innerHTML=r.slice().reverse().map((x,i)=>'<tr class="run" onclick="openRun('+(r.length-1-i)+')">'+
   '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
   '<td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td>'+
   (x.video?'<span style="color:#7fb0ff">וידאו</span> ':'')+
-  (x.csv?'<a href="/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
+  (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
   || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
 }
 function viewTick(s){
@@ -516,7 +517,7 @@ function viewTick(s){
  $('status').style.color=!pc?'#f25757':(s.running?'#f0b429':(ok?'#3ccf5a':'#f25757'));
  const lamp=(on,tx)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+tx+(on?' ✓':' ✗')+'</span>';
  $('lamps').innerHTML=lamp(pc,'מחשב הרחפן')+lamp(ok,'רחפן');
- $('net').textContent='צפייה בלבד: רק המחשב שמחובר לרחפן מריץ טיסות';
+ $('net').innerHTML='צפייה בלבד. במחשב של הרחפן: <a href="http://localhost:8765/">פתח את השליטה</a> (או אשר בדפדפן גישה לרשת המקומית)';
  $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim}):'<b>עוד לא הורצה טיסה</b><span></span>';
  if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
  $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
@@ -527,8 +528,8 @@ function viewTick(s){
 // ---- flowchart: the selected option, optionally next to another one; lines that differ are marked ----
 const PH={takeoff:'המראה',hold:'החזקה',climb:'טיפוס',search:'חיפוש הייחוס',land:'נחיתה של הקוד',flight:'טיסה',wait_ref:'מחכה לייחוס',rise:'עלייה',lock:'נעילה'};
 let flowA=null, flowB=null, flowWait=null, flowSel='';
-async function getFlow(p){ if(!p) return null; try{ return await (await fetch('/flow?p='+encodeURIComponent(p))).json(); }catch(e){ return null; } }
-async function flowLoad(){
+async function getFlow(p){ if(!p) return null; try{ return await (await fetch(API+'/flow?p='+encodeURIComponent(p))).json(); }catch(e){ return null; } }
+async function flowLoad(){ if(!$('flow')) return;
  clearTimeout(flowWait); const a=$('prog').value, b=$('cmp').value;
  const [ra,rb]=await Promise.all([getFlow(a),getFlow(b)]);
  flowA=ra&&ra.doc; flowB=rb&&rb.doc; drawFlow(ra,rb);
@@ -557,23 +558,24 @@ function drawFlow(ra,rb){
  });
  $('flow').innerHTML=h+'</tbody></table>';
 }
-function flowOptions(opts){
+function flowOptions(opts){ if(!$('cmp')) return;
  const keep=$('cmp').value;
  $('cmp').innerHTML='<option value="">No comparison</option>'+opts.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
  $('cmp').value=keep; $('cmp').onchange=flowLoad;
 }
 async function tick(){
  try{
-  const s=await (await fetch('/state')).json();
+  const s=await (await fetch(API+'/state')).json();
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
     $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; flowOptions(s.options); }
   $('prog').onchange=()=>{ if(mode==='replay') live(); flowLoad(); };
-  if($('prog').value!==flowSel){ flowSel=$('prog').value; flowLoad(); }
+
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
   if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
   if(mode==='replay'){ const v=$('rv'); $('fly').style.display=''; $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
   if(VIEW){ viewTick(s); runs(); setTimeout(tick,300); return; }
+  $('fly').style.display='';
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
@@ -594,7 +596,7 @@ async function tick(){
  }catch(e){$('status').textContent='השרת לא עונה';}
  setTimeout(tick,300);
 }
-window.addEventListener('load',()=>setTimeout(()=>{$('cam').src='/stream';},50));
+window.addEventListener('load',()=>setTimeout(()=>{$('cam').src=API+'/stream';},50));
 tick();
 </script></body></html>"""
 
@@ -649,7 +651,7 @@ def relay_state(token):
             d = {"state": state_dict()}
             if rj != last_runs:
                 d["runs"] = runs
-            flows = {p: flow_doc(p) for p, _ in options()}
+            flows = {}                                      # logical cards removed from the page
             fj = json.dumps(flows, ensure_ascii=False)
             if fj != last_flows[0]:
                 d["flows"] = flows; last_flows[0] = fj
@@ -706,13 +708,25 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _cors(self):
+        # the server page (view only) asks "is the console running on this PC?"; if yes it opens the console here
+        self.send_header("Access-Control-Allow-Origin", "https://" + RELAY_HOST)
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def do_OPTIONS(self):
+        self.send_response(204); self._cors()
+        self.send_header("Access-Control-Allow-Methods", "GET, POST"); self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Content-Length", "0"); self.end_headers()
+
     def _send(self, code, body=b"", ctype="application/json"):
-        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store")
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store"); self._cors()
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
     def do_GET(self):
         if self.path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif self.path == "/ping":
+            self._send(200, b'{"console":true}')
         elif self.path == "/state":
             self._send(200, json.dumps(state_dict()).encode())
         elif self.path == "/runs":
