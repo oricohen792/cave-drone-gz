@@ -773,5 +773,21 @@
   "csv": "20261214/20261214-103353-wallhover.csv",
   "reference": "20261214/20261214-103353-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-103353-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-103929-wallhover",
+  "when": "2026-12-14 10:39:28",
+  "program": "acb0f47",
+  "commit": "acb0f47",
+  "label": "acb0f47 | 14/12 10:37 | ירון | Climb at thr +20 with level pitch until y moves; then wall pitch fight.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 19.9,
+  "video": "20261214/20261214-103929-wallhover.mp4",
+  "csv": "20261214/20261214-103929-wallhover.csv",
+  "reference": "20261214/20261214-103929-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-103929-wallhover-flow.mp4"
  }
 ]
