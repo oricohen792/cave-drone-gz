@@ -582,9 +582,14 @@ function flowOptions(opts){ if(!$('cmp')) return;
  $('cmp').innerHTML='<option value="">No comparison</option>'+opts.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
  $('cmp').value=keep; $('cmp').onchange=flowLoad;
 }
+let wasDown=false, lastVideoOk=true;
 async function tick(){
  try{
   const s=await (await fetch(API+'/state')).json();
+  // the picture stream ends when the console restarts or the video drops: reopen it when it comes back
+  const vok=s.video_age<2;
+  if(wasDown||(vok&&!lastVideoOk)){ $('cam').src=API+'/stream?'+Date.now(); }
+  wasDown=false; lastVideoOk=vok;
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
     $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; flowOptions(s.options); }
   $('prog').onchange=()=>{ if(mode==='replay') live(); flowLoad(); };
@@ -614,7 +619,7 @@ async function tick(){
   $('note').textContent=[s.fetch_note,s.note].filter(Boolean).join(' | ');
   const l=s.log.join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
   runs();
- }catch(e){$('status').textContent='השרת לא עונה';}
+ }catch(e){$('status').textContent='השרת לא עונה'; wasDown=true;}
  setTimeout(tick,300);
 }
 window.addEventListener('load',()=>setTimeout(()=>{$('cam').src=API+'/stream';},50));
@@ -766,7 +771,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_error(404); return
             ctype = {"mp4": "video/mp4", "csv": "text/plain; charset=utf-8", "jpg": "image/jpeg"}.get(rel.rsplit(".", 1)[-1], "application/octet-stream")
             self._send(200, open(path, "rb").read(), ctype)
-        elif self.path == "/stream":
+        elif self.path.split("?")[0] == "/stream":
             self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f"); self.end_headers()
             prev = None
             try:
