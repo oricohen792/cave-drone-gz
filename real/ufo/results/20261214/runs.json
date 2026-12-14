@@ -11557,5 +11557,37 @@
   ],
   "log": "20261214/20261214-155800-manual-log.json",
   "flow_video": "20261214/20261214-155800-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-155909-manual",
+  "when": "2026-12-14 15:59:08",
+  "program": "manual",
+  "commit": "77a405f8",
+  "label": "77a405f8 | 14/12 15:45 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, ואז נחיתה רכה (רק הגז יורד בהדרגה). בלי ניתוח תמונה | thr +20  roll -15  pitch -25  yaw +0  1 s  descent thr -80 for 1 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "1s with the same roll/pitch/yaw (no land flag), then motors off. No picture analysis.",
+  "params": {
+   "thr": 20,
+   "roll": -15,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 1.0,
+   "down": 1.0,
+   "dthr": -80
+  },
+  "airtime": 6.5,
+  "video": "20261214/20261214-155909-manual.mp4",
+  "csv": "20261214/20261214-155909-manual.csv",
+  "reference": "20261214/20261214-155909-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-155909-manual-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-155909-manual-log.json",
+  "flow_video": "20261214/20261214-155909-manual-refnow.mp4"
  }
 ]
