@@ -23,7 +23,12 @@ Signs (front camera, same as vision_hold / rise10):
   python wall_hover.py --dry 20
   python wall_hover.py --fly 120 --pitch-trim 0
   python wall_hover.py --fly 120 --load-trim
+  python wall_hover.py --fly 8 --stabilize   # classic HOLD loop (opt-out of takeoff calibration)
   python wall_hover_replay.py --compare
+
+Default --fly/--dry entry (and console run_loop) runs supervised takeoff-throttle
+calibration via takeoff_calibration.py — not the HOLD/stabilization loop.
+Pass --stabilize (or stabilize=True / WALL_HOVER_STABILIZE=1) for classic wall-hover.
 
 Trim defaults to zeros for diagnostic flights. Pass --load-trim to restore trim.json.
 SPACE = motors off at once; any other key = land.
@@ -430,6 +435,14 @@ def arm_motors(drone, msvcrt):
     return True
 
 
+def _want_stabilize(stabilize) -> bool:
+    """Classic HOLD loop only when explicitly requested."""
+    if stabilize is not None:
+        return bool(stabilize)
+    env = (os.environ.get("WALL_HOVER_STABILIZE") or "").strip().lower()
+    return env in ("1", "true", "yes", "stabilize")
+
+
 def run_loop(
     drone,
     video,
@@ -441,16 +454,65 @@ def run_loop(
     fly=True,
     persist_trim=False,
     on_safety_action=None,
+    stabilize=None,
 ):
-    """Lock wall ref at first frame; ignore y until stop-climb and |vy| calm; re-lock; hold.
+    """Entry used by console and CLI.
 
-    `settle` is kept as CLI compatibility but ignored.
-    Control ticks run on a monotonic clock independent of camera/vision latency.
+    Default: supervised takeoff-throttle calibration (no HOLD/stabilization).
+    Pass stabilize=True (or WALL_HOVER_STABILIZE=1 / --stabilize) for classic wall-hover.
+
+    `settle` is kept as CLI compatibility but ignored in both modes.
     persist_trim: if False (default diagnostic), do not write trim.json.
     on_safety_action: optional callback invoked immediately on LAND/EMERGENCY,
     before cleanup/git (console should pass land_like_code and skip duplicate land).
     """
     del settle
+    if not _want_stabilize(stabilize):
+        # Console invokes run_loop on the selected commit; no console changes required.
+        from takeoff_calibration import run_supervised_calibration_flight
+
+        land_done = {"v": False}
+
+        def _land_fn():
+            if land_done["v"]:
+                return
+            land_done["v"] = True
+            if on_safety_action is not None:
+                on_safety_action("land")
+            else:
+                try:
+                    drone.land_and_stop()
+                except Exception:
+                    try:
+                        drone.emergency()
+                    except Exception:
+                        pass
+
+        note("wall_hover: supervised takeoff calibration (pass --stabilize for classic HOLD)")
+        reason, out_dir = run_supervised_calibration_flight(
+            drone,
+            video,
+            msvcrt,
+            matcher_path=matcher_path,
+            store_path=os.path.join(HERE, "takeoff_calibration.json"),
+            observe_s=min(3.0, float(secs) if secs else 3.0),
+            max_total_s=max(8.0, float(secs) if secs else 8.0),
+            note=note,
+            arm_fn=arm_motors,
+            land_fn=_land_fn,
+        )
+        if (reason == "stop" or "stop" in str(reason)) and on_safety_action is not None:
+            try:
+                on_safety_action("emergency")
+            except Exception:
+                pass
+            try:
+                drone.emergency()
+            except Exception:
+                pass
+        return reason, out_dir
+
+    # --- classic stabilization / HOLD path ---
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
     from wall_hover_runtime import run_control_loop
@@ -584,6 +646,7 @@ def main():
     pitch_bias = arg("--pitch-trim", 0.0, float)
     settle = arg("--settle", 3.0, float)
     load_trim_flag = "--load-trim" in argv
+    stabilize = "--stabilize" in argv
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
         matcher = os.path.join(HERE, matcher)
@@ -604,8 +667,9 @@ def main():
         if fly:
             if not drone.last_reply or time.time() - drone.last_reply > 2:
                 die("NOT READY: no reply from the drone -> no takeoff")
+            mode = "classic wall-hover HOLD" if stabilize else "takeoff calibration probe"
             if input(
-                f"REAL FLIGHT, wall hover {secs:.0f} s. Area clear, drone on the floor? "
+                f"REAL FLIGHT, {mode}, {secs:.0f} s. Area clear, drone on the floor? "
                 "Press Enter to FLY (n + Enter cancels): "
             ).strip().lower() in ("n", "no"):
                 die("cancelled")
@@ -620,8 +684,9 @@ def main():
             settle=settle,
             fly=fly,
             persist_trim=load_trim_flag,
+            stabilize=stabilize,
         )
-        if reason == "stop":
+        if reason == "stop" or "stop" in str(reason):
             flown = False
     finally:
         if flown:

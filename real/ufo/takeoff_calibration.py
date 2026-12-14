@@ -31,6 +31,19 @@ DEFAULT_THR_MAX = 100
 MIN_USEFUL_CONTROL_WINDOW_S = 0.25
 MIN_MOVING_FRAMES = 3
 
+# Reliability: a single observation must not establish a search bound.
+DEFAULT_MIN_DECISIVE_FOR_BOUND = 2
+DEFAULT_MAX_POSTERIOR_STD_FOR_BOUND = 0.22
+DEFAULT_MEAN_INSUFFICIENT = 0.30
+DEFAULT_MEAN_SUFFICIENT = 0.70
+
+# Live runner vision / freeze guards
+CAMERA_FREEZE_S = 0.40
+POST_ARM_FRESH_FRAMES = 3
+POST_ARM_VALIDATE_S = 1.5
+BAD_TRACK_ABORT_STREAK = 2
+MEASUREMENT_STALE_MS = 250.0
+
 
 class PhysicalOutcome(str, Enum):
     """Operator-confirmed (or high-confidence) physical ground truth."""
@@ -65,6 +78,15 @@ class Eligibility(str, Enum):
     EXCLUDE_INSUFFICIENT_OBS = "EXCLUDE_INSUFFICIENT_OBS"
     EXCLUDE_SESSION_MISMATCH = "EXCLUDE_SESSION_MISMATCH"
     EXCLUDE_HOLD_NOT_HOVER = "EXCLUDE_HOLD_NOT_HOVER"
+
+
+class SearchStatus(str, Enum):
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+    SEARCHING = "SEARCHING"
+    NEEDS_CONFIRMATION = "NEEDS_CONFIRMATION"
+    CONVERGED = "CONVERGED"
+    CONTRADICTORY = "CONTRADICTORY"
+    OUT_OF_RANGE = "OUT_OF_RANGE"
 
 
 @dataclass
@@ -114,6 +136,9 @@ class TrialRecord:
     notes: str = ""
     created_at: float = field(default_factory=time.time)
     raises_throttle_evidence: bool = False  # explicit: may this trial raise recommended thr?
+    tx_verified: bool = False  # successful TX of the tested throttle offset
+    thrust_sufficient: bool = False  # lift or excessive: power existed
+    controllable_takeoff: bool = False  # verified controllable liftoff only
 
 
 @dataclass
@@ -122,6 +147,10 @@ class SessionMeta:
     battery_or_session_id: Optional[str] = None
     thr_min: int = DEFAULT_THR_MIN
     thr_max: int = DEFAULT_THR_MAX
+    min_decisive_for_bound: int = DEFAULT_MIN_DECISIVE_FOR_BOUND
+    max_posterior_std_for_bound: float = DEFAULT_MAX_POSTERIOR_STD_FOR_BOUND
+    mean_insufficient: float = DEFAULT_MEAN_INSUFFICIENT
+    mean_sufficient: float = DEFAULT_MEAN_SUFFICIENT
     created_at: float = field(default_factory=time.time)
     notes: str = ""
 
@@ -129,13 +158,16 @@ class SessionMeta:
 @dataclass
 class SearchState:
     highest_insufficient: Optional[int] = None
-    lowest_sufficient: Optional[int] = None
+    lowest_sufficient: Optional[int] = None  # lowest thrust-sufficient (lift or excessive)
+    lowest_controllable: Optional[int] = None  # lowest verified controllable liftoff
     recommended_offset: Optional[int] = None
     recommended_reason: str = ""
     uncertainty: Dict[str, Any] = field(default_factory=dict)
     monotonicity_ok: bool = True
     monotonicity_note: str = ""
     next_probe: Optional[int] = None
+    status: str = SearchStatus.INSUFFICIENT_DATA.value
+    operator_confirmation_required: bool = False
 
 
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
@@ -199,14 +231,7 @@ def classify_trial(
     Never allow vision-loss / freeze / insufficient-obs to raise throttle.
     """
     raises = False
-    if not tx_verified:
-        return (
-            TrialOutcome.INCONCLUSIVE,
-            Eligibility.EXCLUDE_UNVERIFIED_TX,
-            "command transmission not verified",
-            False,
-        )
-    if vision in (VisionQuality.FROZEN, VisionQuality.INSUFFICIENT_TIME):
+    if vision in (VisionQuality.FROZEN, VisionQuality.INSUFFICIENT_TIME) and physical == PhysicalOutcome.UNKNOWN:
         return (
             TrialOutcome.INCONCLUSIVE,
             Eligibility.EXCLUDE_INSUFFICIENT_OBS,
@@ -227,15 +252,44 @@ def classify_trial(
             f"observation {observation_duration_s:.2f}s < {min_obs_s:.2f}s",
             False,
         )
+    # Unknown physical + unverified TX: never invent bracket evidence.
+    if physical == PhysicalOutcome.UNKNOWN and not tx_verified:
+        return (
+            TrialOutcome.INCONCLUSIVE,
+            Eligibility.EXCLUDE_UNVERIFIED_TX,
+            "command transmission not verified",
+            False,
+        )
 
     if physical == PhysicalOutcome.GROUNDED:
+        if not tx_verified:
+            return (
+                TrialOutcome.VERIFIED_GROUNDED,
+                Eligibility.EXCLUDE_UNVERIFIED_TX,
+                "operator verified grounded but command transmission not verified",
+                False,
+            )
         return TrialOutcome.VERIFIED_GROUNDED, Eligibility.ELIGIBLE, "operator verified grounded", False
     if physical == PhysicalOutcome.EXCESSIVE:
-        # Enough thrust existed; usable for upper bracket / controllability penalty.
+        if not tx_verified:
+            return (
+                TrialOutcome.EXCESSIVE_MOTION,
+                Eligibility.EXCLUDE_UNVERIFIED_TX,
+                "operator verified excessive motion but command transmission not verified",
+                False,
+            )
+        # Thrust-sufficient evidence only — not a controllable operating recommendation.
         return TrialOutcome.EXCESSIVE_MOTION, Eligibility.ELIGIBLE, "operator verified excessive motion", False
     if physical == PhysicalOutcome.LIFTED:
         cw = metrics.control_window_s
         if cw is not None and cw < MIN_USEFUL_CONTROL_WINDOW_S:
+            if not tx_verified:
+                return (
+                    TrialOutcome.EXCESSIVE_MOTION,
+                    Eligibility.EXCLUDE_UNVERIFIED_TX,
+                    f"short control window {cw:.3f}s; TX unverified",
+                    False,
+                )
             return (
                 TrialOutcome.EXCESSIVE_MOTION,
                 Eligibility.ELIGIBLE,
@@ -243,10 +297,24 @@ def classify_trial(
                 False,
             )
         if metrics.n_valid_moving_frames < MIN_MOVING_FRAMES and vision != VisionQuality.GOOD:
+            if not tx_verified:
+                return (
+                    TrialOutcome.EXCESSIVE_MOTION,
+                    Eligibility.EXCLUDE_UNVERIFIED_TX,
+                    "few valid moving frames; TX unverified",
+                    False,
+                )
             return (
                 TrialOutcome.EXCESSIVE_MOTION,
                 Eligibility.ELIGIBLE,
                 "liftoff with few valid moving frames",
+                False,
+            )
+        if not tx_verified:
+            return (
+                TrialOutcome.VERIFIED_LIFTOFF,
+                Eligibility.EXCLUDE_UNVERIFIED_TX,
+                "operator verified liftoff but command transmission not verified",
                 False,
             )
         return TrialOutcome.VERIFIED_LIFTOFF, Eligibility.ELIGIBLE, "operator verified liftoff", False
@@ -318,11 +386,25 @@ def analyze_flight_csv(
     tx_vals = [_i(r, "last_transmitted_throttle") for r in takeoff_rows]
     tx_vals = [v for v in tx_vals if v is not None]
     transmitted = statistics.mode(tx_vals) if tx_vals else None
-    tx_ok_flags = [str(r.get("tx_ok") or "").lower() for r in takeoff_rows]
-    tx_verified = any(x in ("1", "true", "yes") for x in tx_ok_flags) or (
-        transmitted is not None and any(str(r.get("tx_seq") or "").strip() not in ("", "0") for r in takeoff_rows)
-    )
-    # Older CSVs often lack TX columns; treat request presence as unverified but analyzable.
+    # Require a successful TX of the *tested* throttle offset (or absolute 128+offset).
+    # Any nonzero seq / unrelated ok flag is not enough.
+    tx_verified = False
+    for r in takeoff_rows:
+        ok_flag = str(r.get("tx_ok") or "").lower() in ("1", "true", "yes")
+        if not ok_flag:
+            continue
+        tx_thr = _i(r, "last_transmitted_throttle")
+        req = _i(r, "requested_throttle", "thr")
+        if tx_thr is None or req is None:
+            continue
+        if tx_thr == req or tx_thr == (128 + req) or (
+            throttle_offset and (tx_thr == throttle_offset or tx_thr == (128 + throttle_offset))
+        ):
+            # Prefer match against the climb probe offset when known.
+            if 15 <= req <= 120 or tx_thr == throttle_offset or tx_thr == (128 + throttle_offset):
+                if throttle_offset == 0 or abs(tx_thr - throttle_offset) <= 1 or abs(tx_thr - (128 + throttle_offset)) <= 1:
+                    tx_verified = True
+                    break
     if not any((r.get("last_transmitted_throttle") or "").strip() for r in takeoff_rows):
         tx_verified = False
 
@@ -475,28 +557,25 @@ def analyze_flight_csv(
     # and do NOT promote software hover/liftoff flags to verified physical outcomes.
     physical = operator_physical
 
+    # Missing TX columns ⇒ unverified (never invent successful transmission).
+    if not any(k in rows[0] for k in ("tx_ok", "last_transmitted_throttle", "tx_seq")):
+        tx_verified = False
+
     outcome, eligibility, reason, raises = classify_trial(
         physical=physical,
         vision=vision,
         metrics=metrics,
         software_liftoff=bool(software_liftoff),
         observation_duration_s=observation_duration_s,
-        tx_verified=True if not any(k in rows[0] for k in ("tx_ok", "last_transmitted_throttle")) else tx_verified,
+        tx_verified=tx_verified,
     )
-    # Historical CSVs: missing TX columns => allow analysis but mark unverified when columns exist empty.
-    if any(k in rows[0] for k in ("last_transmitted_throttle", "tx_seq", "tx_ok")):
-        empty_tx = not any((r.get("last_transmitted_throttle") or "").strip() for r in takeoff_rows)
-        if empty_tx and physical == PhysicalOutcome.UNKNOWN:
-            # Still classify vision, but cannot raise throttle from this flight.
-            raises = False
-            if outcome == TrialOutcome.VERIFIED_LIFTOFF:
-                pass
-            elif vision == VisionQuality.LOST:
-                outcome, eligibility, reason = (
-                    TrialOutcome.VISION_LOST,
-                    Eligibility.EXCLUDE_VISION_LOST,
-                    "vision lost; TX unobserved; not evidence for higher throttle",
-                )
+    if not tx_verified and physical == PhysicalOutcome.UNKNOWN and vision == VisionQuality.LOST:
+        outcome, eligibility, reason = (
+            TrialOutcome.VISION_LOST,
+            Eligibility.EXCLUDE_VISION_LOST,
+            "vision lost; TX unobserved; not evidence for higher throttle",
+        )
+        raises = False
 
     # Climb never detected is NOT grounded.
     if not climb_seen and not lift_seen and physical == PhysicalOutcome.UNKNOWN:
@@ -548,6 +627,7 @@ def analyze_flight_csv(
             "initial_pitch": pitch0,
             "climb_seen": climb_seen,
             "lift_seen": lift_seen,
+            "tx_verified": tx_verified,
         },
         flight_id=flight_id,
         physical_outcome=physical.value,
@@ -557,6 +637,9 @@ def analyze_flight_csv(
         exclusion_reason=reason,
         controllability=asdict(metrics),
         raises_throttle_evidence=raises,
+        tx_verified=bool(tx_verified),
+        thrust_sufficient=(outcome == TrialOutcome.EXCESSIVE_MOTION or outcome == TrialOutcome.VERIFIED_LIFTOFF),
+        controllable_takeoff=(outcome == TrialOutcome.VERIFIED_LIFTOFF and eligibility == Eligibility.ELIGIBLE),
         notes="",
     )
 
@@ -732,6 +815,7 @@ class TakeoffCalibration:
         return trial
 
     def set_operator_outcome(self, trial_id: str, physical: PhysicalOutcome, persist: bool = True) -> TrialRecord:
+        """Operator confirms physical outcome only — never manufactures TX success."""
         for i, t in enumerate(self.trials):
             if t.trial_id != trial_id:
                 continue
@@ -741,37 +825,17 @@ class TakeoffCalibration:
                 if k in (t.controllability or {})
             }) if t.controllability else ControllabilityMetrics()
             vision = VisionQuality(t.vision_quality) if t.vision_quality in VisionQuality.__members__ else VisionQuality.DEGRADED
+            # Preserve original transmission verification (operator cannot invent TX success).
+            tx_verified = bool(t.tx_verified)
+            # Short control window remains excessive even after operator confirms lift.
             outcome, eligibility, reason, raises = classify_trial(
                 physical=physical,
                 vision=vision,
                 metrics=metrics,
                 software_liftoff=False,
                 observation_duration_s=t.observation_duration_s,
-                tx_verified=True,
+                tx_verified=tx_verified,
             )
-            # Operator grounded/lifted overrides vision-lost exclusion for bracket updates,
-            # but vision-lost still cannot *raise* throttle without verified lift.
-            if physical == PhysicalOutcome.GROUNDED:
-                outcome, eligibility, reason, raises = (
-                    TrialOutcome.VERIFIED_GROUNDED,
-                    Eligibility.ELIGIBLE,
-                    "operator confirmed grounded",
-                    False,
-                )
-            elif physical == PhysicalOutcome.LIFTED:
-                outcome, eligibility, reason, raises = (
-                    TrialOutcome.VERIFIED_LIFTOFF,
-                    Eligibility.ELIGIBLE,
-                    "operator confirmed liftoff",
-                    False,
-                )
-            elif physical == PhysicalOutcome.EXCESSIVE:
-                outcome, eligibility, reason, raises = (
-                    TrialOutcome.EXCESSIVE_MOTION,
-                    Eligibility.ELIGIBLE,
-                    "operator confirmed excessive motion",
-                    False,
-                )
             nt = replace(
                 t,
                 operator_physical_outcome=physical.value,
@@ -780,6 +844,14 @@ class TakeoffCalibration:
                 eligibility=eligibility.value,
                 exclusion_reason=reason,
                 raises_throttle_evidence=raises,
+                tx_verified=tx_verified,
+                thrust_sufficient=(
+                    outcome in (TrialOutcome.EXCESSIVE_MOTION, TrialOutcome.VERIFIED_LIFTOFF)
+                    and eligibility == Eligibility.ELIGIBLE
+                ),
+                controllable_takeoff=(
+                    outcome == TrialOutcome.VERIFIED_LIFTOFF and eligibility == Eligibility.ELIGIBLE
+                ),
             )
             self.trials[i] = nt
             self.recompute_search()
@@ -792,7 +864,10 @@ class TakeoffCalibration:
         by: Dict[int, Dict[str, Any]] = {}
         for t in trials:
             thr = int(t.throttle_offset)
-            st = by.setdefault(thr, {"lift": 0, "ground": 0, "excess": 0, "vision_lost": 0, "inconclusive": 0, "trials": []})
+            st = by.setdefault(
+                thr,
+                {"lift": 0, "ground": 0, "excess": 0, "vision_lost": 0, "inconclusive": 0, "trials": []},
+            )
             st["trials"].append(t)
             oc = t.trial_outcome
             if oc == TrialOutcome.VERIFIED_LIFTOFF.value:
@@ -806,13 +881,43 @@ class TakeoffCalibration:
             else:
                 st["inconclusive"] += 1
         for thr, st in by.items():
-            # Sufficient evidence: lift or excessive (power enough). Failure: grounded only.
+            # Thrust success posterior: controllable lift OR excessive (power existed).
             succ = st["lift"] + st["excess"]
             fail = st["ground"]
             st["posterior"] = beta_posterior(succ, fail)
             st["n_decisive"] = succ + fail
-            st["contradiction"] = st["lift"] > 0 and st["ground"] > 0
+            st["contradiction"] = (st["lift"] > 0 or st["excess"] > 0) and st["ground"] > 0
+            # Controllable-only posterior (excessive excluded).
+            st["posterior_controllable"] = beta_posterior(st["lift"], fail)
         return by
+
+    def _reliable_insufficient(self, st: Dict[str, Any]) -> bool:
+        if st["contradiction"]:
+            return False
+        if st["ground"] < self.session.min_decisive_for_bound:
+            return False
+        if st["lift"] > 0 or st["excess"] > 0:
+            return False
+        post = st["posterior"]
+        return post["mean"] <= self.session.mean_insufficient and post["std"] <= self.session.max_posterior_std_for_bound
+
+    def _reliable_thrust_sufficient(self, st: Dict[str, Any]) -> bool:
+        if st["contradiction"]:
+            return False
+        if st["ground"] > 0:
+            return False
+        if (st["lift"] + st["excess"]) < self.session.min_decisive_for_bound:
+            return False
+        post = st["posterior"]
+        return post["mean"] >= self.session.mean_sufficient and post["std"] <= self.session.max_posterior_std_for_bound
+
+    def _reliable_controllable(self, st: Dict[str, Any]) -> bool:
+        if st["contradiction"]:
+            return False
+        if st["ground"] > 0 or st["lift"] < self.session.min_decisive_for_bound:
+            return False
+        post = st["posterior_controllable"]
+        return post["mean"] >= self.session.mean_sufficient and post["std"] <= self.session.max_posterior_std_for_bound
 
     def recompute_search(self) -> SearchState:
         trials = [
@@ -822,37 +927,32 @@ class TakeoffCalibration:
             and self.session.thr_min <= t.throttle_offset <= self.session.thr_max
         ]
         by = self._level_stats(trials)
+        thr_min, thr_max = self.session.thr_min, self.session.thr_max
+
         hi_ins: Optional[int] = None
-        lo_suf: Optional[int] = None
+        lo_thrust: Optional[int] = None
+        lo_ctrl: Optional[int] = None
+        any_contradiction = False
         for thr in sorted(by):
             st = by[thr]
-            # Reliably insufficient: posterior mean low with at least one grounded and no lift/excess
-            if st["ground"] > 0 and st["lift"] == 0 and st["excess"] == 0:
-                p = st["posterior"]["mean"]
-                if p < 0.35:
-                    hi_ins = thr if hi_ins is None else max(hi_ins, thr)
-            # Reliably sufficient: at least one lift/excess and mean high enough
-            if (st["lift"] + st["excess"]) > 0 and st["ground"] == 0:
-                if st["posterior"]["mean"] > 0.55 or (st["lift"] + st["excess"]) >= 1 and st["n_decisive"] >= 1:
-                    lo_suf = thr if lo_suf is None else min(lo_suf, thr)
-            # Contradictions: keep both observations; shrink confidence, do not discard
             if st["contradiction"]:
-                # Do not update brackets from contradictory levels
-                if hi_ins == thr:
-                    hi_ins = None
-                if lo_suf == thr:
-                    lo_suf = None
+                any_contradiction = True
+                continue
+            if self._reliable_insufficient(st):
+                hi_ins = thr if hi_ins is None else max(hi_ins, thr)
+            if self._reliable_thrust_sufficient(st):
+                lo_thrust = thr if lo_thrust is None else min(lo_thrust, thr)
+            if self._reliable_controllable(st):
+                lo_ctrl = thr if lo_ctrl is None else min(lo_ctrl, thr)
 
-        # Isotonic check on decisive posteriors
+        # Isotonic check — violations change search status, not only a note.
         xs = sorted(by)
         ps = [by[x]["posterior"]["mean"] for x in xs]
         mono_ok = True
         mono_note = ""
         if len(xs) >= 3 and sum(by[x]["n_decisive"] for x in xs) >= 4:
             iso = pava_isotonic(xs, ps)
-            # If raw means differ a lot from isotonic, flag
             max_dev = max(abs(a - b) for a, b in zip(ps, iso)) if ps else 0.0
-            # Also check raw violations count
             viol = sum(1 for i in range(len(ps) - 1) if ps[i] > ps[i + 1] + 0.15)
             if viol >= 2 or max_dev > 0.25:
                 mono_ok = False
@@ -861,83 +961,140 @@ class TakeoffCalibration:
                     f"isotonic_dev={max_dev:.2f}, raw_violations={viol}"
                 )
 
-        # Next probe: binary search between brackets; else mid of limits; else densify uncertain
-        thr_min, thr_max = self.session.thr_min, self.session.thr_max
+        status = SearchStatus.INSUFFICIENT_DATA
         next_probe: Optional[int] = None
-        if hi_ins is not None and lo_suf is not None and lo_suf - hi_ins > 1:
-            next_probe = (hi_ins + lo_suf) // 2
-        elif hi_ins is not None and lo_suf is None:
-            next_probe = min(thr_max, hi_ins + max(2, (thr_max - hi_ins) // 2))
-        elif lo_suf is not None and hi_ins is None:
-            next_probe = max(thr_min, lo_suf - max(2, (lo_suf - thr_min) // 2))
-        else:
-            next_probe = (thr_min + thr_max) // 2
+        operator_confirmation_required = False
+        recommended = None
+        reason = "insufficient decisive trials"
 
-        # Do not extrapolate outside limits
+        if any_contradiction and not mono_ok:
+            status = SearchStatus.CONTRADICTORY
+            next_probe = None
+            reason = "contradictory observations and monotonicity violations — no probe"
+        elif any_contradiction:
+            status = SearchStatus.CONTRADICTORY
+            next_probe = None
+            reason = "contradictory observations at one or more throttle levels"
+        elif not mono_ok:
+            status = SearchStatus.CONTRADICTORY
+            next_probe = None
+            reason = mono_note or "monotonicity invalid"
+        elif hi_ins is not None and lo_thrust is not None:
+            if lo_thrust <= hi_ins:
+                status = SearchStatus.CONTRADICTORY
+                next_probe = None
+                reason = f"inverted bracket insufficient={hi_ins} sufficient={lo_thrust}"
+            elif lo_thrust - hi_ins <= 1:
+                # Adjacent valid bounds: converged — do NOT reset to global midpoint.
+                if lo_ctrl is not None:
+                    status = SearchStatus.CONVERGED
+                    recommended = lo_ctrl
+                    reason = (
+                        f"converged: insufficient<={hi_ins}, controllable>={lo_ctrl}; "
+                        "operator confirmation required before use"
+                    )
+                else:
+                    status = SearchStatus.NEEDS_CONFIRMATION
+                    reason = (
+                        f"thrust bracket converged (insufficient<={hi_ins}, thrust>={lo_thrust}) "
+                        "but no reliable controllable takeoff yet"
+                    )
+                next_probe = None
+                operator_confirmation_required = True
+            else:
+                status = SearchStatus.SEARCHING
+                next_probe = (hi_ins + lo_thrust) // 2
+                reason = f"searching between {hi_ins} and {lo_thrust}"
+        elif hi_ins is not None and lo_thrust is None:
+            cand = hi_ins + max(2, (thr_max - hi_ins) // 2)
+            if cand > thr_max:
+                status = SearchStatus.OUT_OF_RANGE
+                next_probe = None
+                reason = f"insufficient bound {hi_ins} but cannot probe above thr_max={thr_max}"
+            else:
+                status = SearchStatus.SEARCHING
+                next_probe = min(thr_max, cand)
+                reason = f"searching above insufficient={hi_ins}"
+        elif lo_thrust is not None and hi_ins is None:
+            cand = lo_thrust - max(2, (lo_thrust - thr_min) // 2)
+            if cand < thr_min:
+                status = SearchStatus.OUT_OF_RANGE
+                next_probe = None
+                reason = f"sufficient bound {lo_thrust} but cannot probe below thr_min={thr_min}"
+            else:
+                status = SearchStatus.SEARCHING
+                next_probe = max(thr_min, cand)
+                reason = f"searching below thrust-sufficient={lo_thrust}"
+        else:
+            status = SearchStatus.INSUFFICIENT_DATA
+            next_probe = (thr_min + thr_max) // 2
+            reason = "insufficient decisive trials — initial midpoint probe"
+
         if next_probe is not None:
             next_probe = int(max(thr_min, min(thr_max, next_probe)))
 
-        # Recommendation: lowest sufficient with best controllability among near-threshold
-        recommended = None
-        reason = "insufficient decisive trials"
-        if lo_suf is not None:
+        # Operating recommendation: controllable liftoff only (never excessive-only).
+        if lo_ctrl is not None and mono_ok and not any_contradiction:
             candidates = []
             for thr, st in by.items():
-                if thr < lo_suf:
+                if thr < lo_ctrl or st["lift"] < self.session.min_decisive_for_bound:
                     continue
-                if st["lift"] + st["excess"] <= 0:
+                if not self._reliable_controllable(st):
                     continue
-                # Rank by controllability of lift/excess trials
                 scores = [
                     controllability_score(t.controllability or {})
                     for t in st["trials"]
-                    if t.trial_outcome in (
-                        TrialOutcome.VERIFIED_LIFTOFF.value,
-                        TrialOutcome.EXCESSIVE_MOTION.value,
-                    )
+                    if t.trial_outcome == TrialOutcome.VERIFIED_LIFTOFF.value
                 ]
                 score = statistics.mean(scores) if scores else 0.0
-                # Prefer closer to threshold if controllability similar
-                candidates.append((thr, score, -abs(thr - lo_suf)))
+                candidates.append((thr, score))
             if candidates:
-                candidates.sort(key=lambda x: (x[1], x[2], -x[0]), reverse=True)
-                # Actually: primary sort by score desc, then prefer lower thr among good scores
-                best_score = candidates[0][1]
-                near = [c for c in candidates if c[1] >= best_score - 0.15]
-                near.sort(key=lambda x: (x[0], -x[1]))  # lowest thr among good controllability
-                recommended = near[0][0]
-                reason = (
-                    f"lowest reliably sufficient offset with acceptable controllability "
-                    f"(bracket insufficient<={hi_ins}, sufficient>={lo_suf})"
-                )
+                candidates.sort(key=lambda x: (x[0], -x[1]))
+                recommended = candidates[0][0]
+                if status == SearchStatus.CONVERGED:
+                    reason = (
+                        f"converged controllable recommendation {recommended} "
+                        f"(insufficient<={hi_ins}, controllable>={lo_ctrl}); confirm before use"
+                    )
+                else:
+                    reason = f"lowest reliable controllable offset {recommended}"
+                operator_confirmation_required = True
 
-        # Uncertainty summary — never recommend raise from vision-lost alone
         unc = {
             "levels": {
                 str(thr): {
                     "posterior": st["posterior"],
+                    "posterior_controllable": st["posterior_controllable"],
                     "lift": st["lift"],
                     "ground": st["ground"],
                     "excess": st["excess"],
                     "vision_lost": st["vision_lost"],
                     "inconclusive": st["inconclusive"],
                     "contradiction": st["contradiction"],
+                    "reliable_insufficient": self._reliable_insufficient(st),
+                    "reliable_thrust_sufficient": self._reliable_thrust_sufficient(st),
+                    "reliable_controllable": self._reliable_controllable(st),
                 }
                 for thr, st in by.items()
             },
             "n_active_trials": len(self.active_trials()),
             "n_eligible": len(trials),
+            "min_decisive_for_bound": self.session.min_decisive_for_bound,
+            "status": status.value,
         }
 
         self.search = SearchState(
             highest_insufficient=hi_ins,
-            lowest_sufficient=lo_suf,
+            lowest_sufficient=lo_thrust,
+            lowest_controllable=lo_ctrl,
             recommended_offset=recommended,
             recommended_reason=reason,
             uncertainty=unc,
             monotonicity_ok=mono_ok,
             monotonicity_note=mono_note,
             next_probe=next_probe,
+            status=status.value,
+            operator_confirmation_required=operator_confirmation_required,
         )
         return self.search
 
@@ -948,7 +1105,10 @@ class TakeoffCalibration:
             "reason": self.search.recommended_reason,
             "highest_insufficient": self.search.highest_insufficient,
             "lowest_sufficient": self.search.lowest_sufficient,
+            "lowest_controllable": self.search.lowest_controllable,
             "next_probe": self.search.next_probe,
+            "status": self.search.status,
+            "operator_confirmation_required": self.search.operator_confirmation_required,
             "monotonicity_ok": self.search.monotonicity_ok,
             "monotonicity_note": self.search.monotonicity_note,
             "uncertainty": self.search.uncertainty,
@@ -1193,6 +1353,14 @@ class TakeoffResponseSim:
             exclusion_reason=reason,
             controllability=asdict(metrics),
             raises_throttle_evidence=raises,
+            tx_verified=True,
+            thrust_sufficient=(
+                outcome in (TrialOutcome.EXCESSIVE_MOTION, TrialOutcome.VERIFIED_LIFTOFF)
+                and eligibility == Eligibility.ELIGIBLE
+            ),
+            controllable_takeoff=(
+                outcome == TrialOutcome.VERIFIED_LIFTOFF and eligibility == Eligibility.ELIGIBLE
+            ),
         )
 
 
@@ -1229,7 +1397,14 @@ def strategy_binary(thr_min: int = DEFAULT_THR_MIN, thr_max: int = DEFAULT_THR_M
 def strategy_adaptive():
     def _gen(cal: TakeoffCalibration, _sim: TakeoffResponseSim) -> int:
         cal.recompute_search()
-        return int(cal.search.next_probe or ((cal.session.thr_min + cal.session.thr_max) // 2))
+        if cal.search.next_probe is None:
+            # Converged / needs confirmation — repeat last controllable or mid remaining gap.
+            if cal.search.lowest_controllable is not None:
+                return int(cal.search.lowest_controllable)
+            if cal.search.lowest_sufficient is not None:
+                return int(cal.search.lowest_sufficient)
+            return int((cal.session.thr_min + cal.session.thr_max) // 2)
+        return int(cal.search.next_probe)
 
     return _gen
 
@@ -1249,6 +1424,9 @@ def run_method_comparison(
     for name, gen in methods.items():
         cal = TakeoffCalibration(path=Path(tempfile.mkdtemp()) / f"{name}.json")
         cal.session.thr_min, cal.session.thr_max = DEFAULT_THR_MIN, DEFAULT_THR_MAX
+        # Synthetic plant: allow single decisive trial per level for algorithm comparison.
+        cal.session.min_decisive_for_bound = 1
+        cal.session.max_posterior_std_for_bound = 0.5
         sim = TakeoffResponseSim(SimConfig(true_threshold=true_threshold, seed=seed))
         incorrect = 0
         for i in range(n_trials):
@@ -1294,6 +1472,23 @@ def run_method_comparison(
 # ---- Supervised live calibration trial (console) -------------------------
 
 
+def _video_frame_identity(video, frame) -> Tuple[Any, float]:
+    """Return (identity, capture_t) for freshness tracking."""
+    if frame is None:
+        return None, float("nan")
+    fid = getattr(video, "frame_id", None)
+    if fid is None:
+        fid = getattr(video, "frame_seq", None)
+    if fid is None:
+        fid = id(frame)
+    cap = getattr(video, "capture_t", None)
+    if cap is None:
+        cap = getattr(video, "frame_capture_t", None)
+    if cap is None:
+        cap = time.time()
+    return fid, float(cap)
+
+
 def run_supervised_calibration_flight(
     drone,
     video,
@@ -1305,251 +1500,485 @@ def run_supervised_calibration_flight(
     max_total_s: float = 12.0,
     note=print,
     commit: Optional[str] = None,
+    tracker=None,
+    arm_fn=None,
+    land_fn=None,
+    clock=None,
+    sleep=None,
+    cv2_mod=None,
+    probe_override: Optional[int] = None,
+    persist: bool = True,
 ) -> Tuple[str, str]:
     """One operator-supervised takeoff probe. Does NOT run wall-hover HOLD/stabilization.
 
-    Arms, applies the calibration next_probe throttle (advisory store only), records
-    vision while level sticks, then lands. Never auto-retries and never writes production
-    climb_thr defaults.
+    Lifecycle: acquire ref → arm → validate fresh vision → probe → terminate (land/emergency)
+    → only then offline analysis. Never auto-retries; never writes production climb_thr.
+    Requires an explicit next_probe (no implicit +60 fallback after convergence).
     -> (reason, out_dir)
     """
-    import wall_hover
+    import cv2 as _cv2
+
+    cv2_mod = cv2_mod or _cv2
+    clock = clock or time.time
+    sleep = sleep or time.sleep
+
     from wall_hover_vision import PoseMode, ReferenceTracker, TrackingState
 
     cal = TakeoffCalibration(path=store_path or DEFAULT_STORE)
     cal.recompute_search()
-    probe = int(cal.search.next_probe if cal.search.next_probe is not None else 60)
+    if probe_override is not None:
+        probe = int(probe_override)
+    else:
+        if cal.search.next_probe is None:
+            return (
+                "no probe: search converged or confirmation required "
+                f"(status={cal.search.status}; confirm recommended_offset before flying)",
+                "",
+            )
+        probe = int(cal.search.next_probe)
     probe = int(max(cal.session.thr_min, min(cal.session.thr_max, probe)))
     rec = cal.recommendation()
     note(
-        f"takeoff_cal: advisory probe thr={probe:+d} "
-        f"(recommended={rec.get('recommended_offset')}, next={rec.get('next_probe')}; not auto-applied to production)"
+        f"takeoff_cal: advisory probe thr={probe:+d} status={rec.get('status')} "
+        f"(recommended={rec.get('recommended_offset')}; not auto-applied to production)"
     )
 
-    day = time.strftime("%Y%m%d")
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    day = time.strftime("%Y%m%d", time.localtime(clock()))
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(clock()))
     out = HERE / "results" / day / f"{stamp}-takeoffcal"
     frames_dir = out / f"{stamp}-takeoffcal-frames"
     out.mkdir(parents=True, exist_ok=True)
     frames_dir.mkdir(parents=True, exist_ok=True)
-
-    matcher = matcher_path or str(HERE / "wall_flow_v3.py")
-    tracker = ReferenceTracker(matcher)
     csv_path = out / f"{stamp}-takeoffcal.csv"
+
+    if tracker is None:
+        matcher = matcher_path or str(HERE / "wall_flow_v3.py")
+        tracker = ReferenceTracker(matcher)
+    if arm_fn is None:
+        import wall_hover
+
+        arm_fn = wall_hover.arm_motors
+
     fieldnames = [
-        "t",
-        "phase",
-        "ok",
-        "x",
-        "y",
-        "s",
-        "n",
-        "requested_throttle",
-        "last_transmitted_throttle",
-        "tx_seq",
-        "tx_ok",
-        "pose_mode",
-        "tracking_state",
-        "meas_kind",
-        "theta_deg",
-        "frame_id",
-        "measurement_age_ms",
-        "frame_capture_time",
-        "trim_r",
-        "trim_p",
-        "trim_t",
-        "requested_roll",
-        "requested_pitch",
-        "roll",
-        "pitch",
-        "thr",
-        "inlier_count",
-        "confirmed_hover",
+        "t", "phase", "ok", "x", "y", "s", "n",
+        "requested_throttle", "last_transmitted_throttle", "tx_seq", "tx_ok",
+        "pose_mode", "tracking_state", "meas_kind", "theta_deg", "frame_id",
+        "measurement_age_ms", "frame_capture_time",
+        "trim_r", "trim_p", "trim_t",
+        "requested_roll", "requested_pitch", "roll", "pitch", "thr",
+        "inlier_count", "confirmed_hover",
     ]
 
-    # Pre-arm: wait for a frame and lock reference (no climb yet).
-    t_wait0 = time.time()
-    frame = None
-    while time.time() - t_wait0 < 5.0:
-        if msvcrt is not None and msvcrt.kbhit():
-            ch = msvcrt.getch()
-            if ch == b" ":
-                drone.emergency()
-                return "stop before arm", str(out)
-            return "land before arm", str(out)
-        frame = getattr(video, "frame", None)
-        if frame is not None:
-            break
-        time.sleep(0.02)
-    if frame is None:
-        return "no video for reference", str(out)
-
-    ok_lock, n_feat, _meas = tracker.lock_origin(frame, time.time())
-    if not ok_lock:
-        return f"reference lock failed (features={n_feat})", str(out)
-    cv2.imwrite(str(out / f"{stamp}-takeoffcal-reference.jpg"), frame)
-    note(f"takeoff_cal: reference locked ({n_feat} features)")
-
-    if hasattr(drone, "armed"):
-        drone.armed = False
-    note("takeoff_cal: arming (no stabilization / HOLD)")
-    if not wall_hover.arm_motors(drone, msvcrt):
-        return "stop during arm", str(out)
-    if hasattr(drone, "armed"):
-        drone.armed = True
-
-    t0 = time.time()
-    climb_start = t0
-    phase = "takeoff"
-    reason = f"observe window {observe_s:.1f}s complete"
+    emergency_latched = False
+    flight_terminated = False
+    reason = "incomplete"
     rows: List[Dict[str, Any]] = []
-    frame_i = 0
-    abs_ok_after_motion = 0
+    writer = None
+    fh = None
     saw_motion = False
-    lost_after_motion = False
+    abs_ok_after_motion = 0
+    last_frame_ident = None
+    last_new_frame_t = None
+    last_good_abs_t = None
+    bad_streak = 0
+    frame_i = 0
+    phase = "wait_ref"
+    probe_active = False
+    t0 = clock()
 
-    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+    def do_emergency(why: str) -> str:
+        nonlocal emergency_latched, flight_terminated, probe_active, reason
+        reason = why
+        probe_active = False
+        if emergency_latched:
+            return why
+        emergency_latched = True
+        flight_terminated = True
+        try:
+            drone.emergency()
+        except Exception as e:
+            note(f"takeoff_cal: emergency() failed: {e!r}")
+        return why
+
+    def do_land(why: str) -> str:
+        nonlocal flight_terminated, probe_active, reason
+        reason = why
+        probe_active = False
+        if emergency_latched:
+            return why
+        flight_terminated = True
+        if land_fn is not None:
+            try:
+                land_fn()
+            except Exception as e:
+                note(f"takeoff_cal: land_fn failed: {e!r}")
+                do_emergency("land failed → emergency")
+        else:
+            try:
+                with drone.lock:
+                    drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+            except Exception:
+                pass
+        return why
+
+    def apply_probe_sticks() -> None:
+        if emergency_latched or flight_terminated or not probe_active:
+            return
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(roll=128, pitch=128, yaw=128, thr=128 + probe)
+        if hasattr(drone, "note_stick_request"):
+            try:
+                drone.note_stick_request()
+            except Exception:
+                pass
+
+    def poll_key() -> Optional[str]:
+        if msvcrt is None or not msvcrt.kbhit():
+            return None
+        ch = msvcrt.getch()
+        if ch == b" ":
+            return "stop"
+        return "land"
+
+    def write_row(now: float, snap, fr_ident, cap_t, meas_kind: str, force_values=None) -> Dict[str, Any]:
+        x = y = 0.0
+        s = 1.0
+        n = 0
+        pose = "UNKNOWN"
+        track = "WAITING_FOR_REFERENCE"
+        theta = 0.0
+        age = ""
+        ok = 0
+        if snap is not None and getattr(snap, "measurement", None) is not None:
+            m = snap.measurement
+            x, y, s = float(m.x), float(m.y), float(m.s)
+            n = int(m.inlier_count or m.n or 0)
+            pose = m.pose_mode.value if hasattr(m.pose_mode, "value") else str(m.pose_mode)
+            track = snap.state.value if hasattr(snap.state, "value") else str(snap.state)
+            theta = float(getattr(m, "theta_deg", 0.0) or 0.0)
+            age = f"{m.age_ms(now):.1f}"
+            ok = 1 if (m.valid and pose == PoseMode.ABSOLUTE.value) else 0
+        if force_values:
+            x = force_values.get("x", x)
+            y = force_values.get("y", y)
+            pose = force_values.get("pose_mode", pose)
+            track = force_values.get("tracking_state", track)
+            ok = force_values.get("ok", ok)
+            meas_kind = force_values.get("meas_kind", meas_kind)
+            n = force_values.get("n", n)
+        tx = {}
+        if hasattr(drone, "get_tx_snapshot"):
+            try:
+                tx = drone.get_tx_snapshot() or {}
+            except Exception:
+                tx = {}
+        # TX thr may be absolute stick byte; store as reported.
+        row = {
+            "t": f"{now - t0:.2f}",
+            "phase": phase,
+            "ok": str(ok),
+            "x": f"{x:.1f}",
+            "y": f"{y:.1f}",
+            "s": f"{s:.3f}",
+            "n": str(n),
+            "requested_throttle": str(probe if probe_active else 0),
+            "last_transmitted_throttle": str(tx.get("thr", "")),
+            "tx_seq": str(tx.get("seq", "")),
+            "tx_ok": str(tx.get("ok", "")),
+            "pose_mode": pose,
+            "tracking_state": track,
+            "meas_kind": meas_kind,
+            "theta_deg": f"{theta:.2f}",
+            "frame_id": str(frame_i),
+            "measurement_age_ms": str(age),
+            "frame_capture_time": f"{cap_t if cap_t == cap_t else now:.3f}",
+            "trim_r": "0",
+            "trim_p": "0",
+            "trim_t": "0",
+            "requested_roll": "0",
+            "requested_pitch": "0",
+            "roll": "0",
+            "pitch": "0",
+            "thr": str(probe if probe_active else 0),
+            "inlier_count": str(n),
+            "confirmed_hover": "0",
+        }
+        if writer is not None:
+            writer.writerow(row)
+            try:
+                fh.flush()
+            except Exception:
+                pass
+        rows.append(row)
+        return row
+
+    def ingest_after_flight() -> None:
+        if not csv_path.is_file():
+            return
+        try:
+            trial = analyze_flight_csv(
+                csv_path,
+                frames_dir=frames_dir if frames_dir.is_dir() else None,
+                commit=commit,
+                battery_or_session_id=cal.session.battery_or_session_id or cal.session.session_id,
+                operator_physical=PhysicalOutcome.UNKNOWN,
+            )
+            trial.throttle_offset = probe
+            trial.flight_id = stamp + "-takeoffcal"
+            trial.notes = f"supervised probe; saw_motion={saw_motion}; abs_frames_after_motion={abs_ok_after_motion}"
+            if persist:
+                cal.add_trial(trial, persist=True)
+            note(
+                f"takeoff_cal: stored trial {trial.trial_id[:8]}… outcome={trial.trial_outcome} "
+                f"(label physical outcome in console; recommendation not auto-applied)"
+            )
+        except Exception as e:
+            note(f"takeoff_cal: ingest failed: {e!r}")
+
+    try:
+        fh = csv_path.open("w", newline="", encoding="utf-8")
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
-        while time.time() - t0 < max_total_s:
-            now = time.time()
-            if msvcrt is not None and msvcrt.kbhit():
-                ch = msvcrt.getch()
-                if ch == b" ":
-                    reason = "stop"
+
+        # --- reference acquisition (fresh frame required) ---
+        phase = "wait_ref"
+        t_wait0 = clock()
+        frame = None
+        while clock() - t_wait0 < 5.0:
+            key = poll_key()
+            if key == "stop":
+                return do_emergency("stop before arm"), str(out)
+            if key == "land":
+                return do_land("land before arm"), str(out)
+            fr = getattr(video, "frame", None)
+            ident, cap_t = _video_frame_identity(video, fr)
+            if fr is not None and ident is not None:
+                if last_frame_ident is None or ident != last_frame_ident:
+                    last_frame_ident = ident
+                    last_new_frame_t = clock()
+                    frame = fr
                     break
-                reason = "land"
+            sleep(0.02)
+        if frame is None:
+            return do_land("no video for reference"), str(out)
+
+        ok_lock, n_feat, _meas = tracker.lock_origin(frame, last_new_frame_t or clock())
+        if not ok_lock:
+            return do_land(f"reference lock failed (features={n_feat})"), str(out)
+        try:
+            cv2_mod.imwrite(str(out / f"{stamp}-takeoffcal-reference.jpg"), frame)
+        except Exception as e:
+            note(f"takeoff_cal: reference imwrite failed: {e!r}")
+        note(f"takeoff_cal: reference locked ({n_feat} features)")
+
+        # --- arm ---
+        phase = "arming"
+        if hasattr(drone, "armed"):
+            drone.armed = False
+        note("takeoff_cal: arming (no stabilization / HOLD)")
+        armed_ok = arm_fn(drone, msvcrt)
+        if not armed_ok:
+            return do_emergency("stop during arm"), str(out)
+        if hasattr(drone, "armed"):
+            drone.armed = True
+
+        # --- post-arm fresh absolute vision before probe ---
+        phase = "post_arm"
+        t0 = clock()
+        fresh_abs = 0
+        t_pa = clock()
+        last_new_frame_t = clock()
+        while clock() - t_pa < POST_ARM_VALIDATE_S:
+            key = poll_key()
+            if key == "stop":
+                return do_emergency("stop"), str(out)
+            if key == "land":
+                return do_land("land"), str(out)
+            now = clock()
+            fr = getattr(video, "frame", None)
+            ident, cap_t = _video_frame_identity(video, fr)
+            if fr is None:
+                if last_new_frame_t is not None and (now - last_new_frame_t) > CAMERA_FREEZE_S:
+                    return do_land("camera freeze after arm"), str(out)
+                sleep(0.02)
+                continue
+            if ident == last_frame_ident:
+                if last_new_frame_t is not None and (now - last_new_frame_t) > CAMERA_FREEZE_S:
+                    return do_land("camera freeze after arm"), str(out)
+                sleep(0.02)
+                continue
+            # New frame
+            last_frame_ident = ident
+            last_new_frame_t = now
+            frame_i += 1
+            try:
+                snap = tracker.process_frame(fr, cap_t if cap_t == cap_t else now)
+            except Exception as e:
+                return do_emergency(f"tracking exception after arm: {e!r}"), str(out)
+            try:
+                cv2_mod.imwrite(str(frames_dir / f"{frame_i:05d}_t{now - t0:07.2f}.jpg"), fr)
+            except Exception:
+                pass
+            m = snap.measurement
+            pose = m.pose_mode.value if hasattr(m.pose_mode, "value") else str(m.pose_mode)
+            good = bool(m.valid and pose == PoseMode.ABSOLUTE.value and m.age_ms(now) <= MEASUREMENT_STALE_MS)
+            write_row(now, snap, ident, cap_t, "NEW_VALID_MEASUREMENT" if good else "NEW_INVALID_MEASUREMENT")
+            if good:
+                fresh_abs += 1
+                last_good_abs_t = now
+                if fresh_abs >= POST_ARM_FRESH_FRAMES:
+                    break
+            else:
+                bad_streak += 1
+                if bad_streak >= BAD_TRACK_ABORT_STREAK:
+                    return do_land("unreliable vision after arm before probe"), str(out)
+            sleep(0.02)
+        if fresh_abs < POST_ARM_FRESH_FRAMES:
+            return do_land("insufficient fresh absolute frames after arm"), str(out)
+
+        # --- active probe ---
+        phase = "takeoff"
+        probe_active = True
+        climb_start = clock()
+        bad_streak = 0
+        while clock() - t0 < max_total_s and not flight_terminated:
+            now = clock()
+            key = poll_key()
+            if key == "stop":
+                # Emergency first — no analysis, no stick neutralize to 128.
+                do_emergency("stop")
+                break
+            if key == "land":
+                # Record nothing extra; terminate then analyze outside.
+                do_land("land")
                 break
 
             fr = getattr(video, "frame", None)
-            snap = None
-            if fr is not None:
-                cap_t = time.time()
-                snap = tracker.process_frame(fr, cap_t)
-                frame_i += 1
-                cv2.imwrite(str(frames_dir / f"{frame_i:05d}_t{now - t0:07.2f}.jpg"), fr)
+            ident, cap_t = _video_frame_identity(video, fr)
+            new_frame = fr is not None and ident is not None and ident != last_frame_ident
+            if fr is None or not new_frame:
+                if last_new_frame_t is not None and (now - last_new_frame_t) > CAMERA_FREEZE_S:
+                    write_row(
+                        now,
+                        None,
+                        last_frame_ident,
+                        now,
+                        "STALE_MEASUREMENT",
+                        force_values={
+                            "ok": 0,
+                            "pose_mode": "UNKNOWN",
+                            "tracking_state": "LOST",
+                            "meas_kind": "STALE_MEASUREMENT",
+                        },
+                    )
+                    do_land("camera freeze during probe")
+                    break
+                # Keep probe command only while vision recently good.
+                if last_good_abs_t is None or (now - last_good_abs_t) > (MEASUREMENT_STALE_MS / 1000.0):
+                    write_row(
+                        now,
+                        None,
+                        last_frame_ident,
+                        now,
+                        "STALE_MEASUREMENT",
+                        force_values={"ok": 0, "pose_mode": "UNKNOWN", "tracking_state": "LOST"},
+                    )
+                    do_land("stale measurement during probe")
+                    break
+                apply_probe_sticks()
+                sleep(0.02)
+                continue
 
-            # Level sticks + probe throttle only (no PD stabilization).
-            thr_off = probe
-            roll_off = pitch_off = 0
-            with drone.lock:
-                drone.active = True
-                drone.sticks.update(
-                    roll=128 + roll_off,
-                    pitch=128 + pitch_off,
-                    yaw=128,
-                    thr=128 + thr_off,
+            last_frame_ident = ident
+            last_new_frame_t = now
+            frame_i += 1
+            try:
+                snap = tracker.process_frame(fr, cap_t if cap_t == cap_t else now)
+            except Exception as e:
+                write_row(
+                    now,
+                    None,
+                    ident,
+                    cap_t,
+                    "NEW_INVALID_MEASUREMENT",
+                    force_values={"ok": 0, "pose_mode": "UNKNOWN", "tracking_state": "LOST"},
                 )
-            if hasattr(drone, "note_stick_request"):
-                try:
-                    drone.note_stick_request()
-                except Exception:
-                    pass
+                do_emergency(f"tracking exception: {e!r}")
+                break
+            try:
+                cv2_mod.imwrite(str(frames_dir / f"{frame_i:05d}_t{now - t0:07.2f}.jpg"), fr)
+            except Exception as e:
+                note(f"takeoff_cal: frame imwrite failed: {e!r}")
 
-            x = y = 0.0
-            s = 1.0
-            n = 0
-            pose = "UNKNOWN"
-            track = "WAITING_FOR_REFERENCE"
-            theta = 0.0
-            age = ""
-            ok = 0
-            if snap is not None and snap.measurement is not None:
-                m = snap.measurement
-                x, y, s = float(m.x), float(m.y), float(m.s)
-                n = int(m.inlier_count or m.n or 0)
-                pose = m.pose_mode.value if hasattr(m.pose_mode, "value") else str(m.pose_mode)
-                track = snap.state.value if hasattr(snap.state, "value") else str(snap.state)
-                theta = float(getattr(m, "theta_deg", 0.0) or 0.0)
-                age = f"{m.age_ms(now):.1f}"
-                ok = 1 if (m.valid and pose == PoseMode.ABSOLUTE.value) else 0
-                if abs(y) >= 2.0 and pose == PoseMode.ABSOLUTE.value:
+            m = snap.measurement
+            pose = m.pose_mode.value if hasattr(m.pose_mode, "value") else str(m.pose_mode)
+            track = snap.state.value if hasattr(snap.state, "value") else str(snap.state)
+            age_ms = m.age_ms(now)
+            good_abs = bool(
+                m.valid
+                and pose == PoseMode.ABSOLUTE.value
+                and age_ms <= MEASUREMENT_STALE_MS
+                and track in (TrackingState.TRACKING.value, TrackingState.DEGRADED.value, "TRACKING", "DEGRADED")
+            )
+            # Relative-only / invalid / lost — independent of saw_motion.
+            terminal = False
+            if not good_abs:
+                bad_streak += 1
+                meas_kind = "NEW_INVALID_MEASUREMENT"
+                if pose == PoseMode.RELATIVE.value:
+                    meas_kind = "NEW_INVALID_MEASUREMENT"
+                if track in (TrackingState.LOST.value, "LOST") or age_ms > MEASUREMENT_STALE_MS:
+                    meas_kind = "STALE_MEASUREMENT" if age_ms > MEASUREMENT_STALE_MS else "NEW_INVALID_MEASUREMENT"
+                write_row(now, snap, ident, cap_t, meas_kind)
+                if bad_streak >= BAD_TRACK_ABORT_STREAK or track in (TrackingState.LOST.value, "LOST"):
+                    why = (
+                        "absolute tracking lost after motion"
+                        if saw_motion
+                        else "unreliable vision before verified motion"
+                    )
+                    do_land(why)
+                    terminal = True
+            else:
+                bad_streak = 0
+                last_good_abs_t = now
+                write_row(now, snap, ident, cap_t, "NEW_VALID_MEASUREMENT")
+                if abs(float(m.y)) >= 2.0:
                     saw_motion = True
                     abs_ok_after_motion += 1
-                if saw_motion and pose != PoseMode.ABSOLUTE.value:
-                    lost_after_motion = True
-                    reason = "absolute tracking lost after motion"
-                    break
+                apply_probe_sticks()
 
-            tx = {}
-            if hasattr(drone, "get_tx_snapshot"):
-                try:
-                    tx = drone.get_tx_snapshot() or {}
-                except Exception:
-                    tx = {}
-            row = {
-                "t": f"{now - t0:.2f}",
-                "phase": phase,
-                "ok": str(ok),
-                "x": f"{x:.1f}",
-                "y": f"{y:.1f}",
-                "s": f"{s:.3f}",
-                "n": str(n),
-                "requested_throttle": str(thr_off),
-                "last_transmitted_throttle": str(tx.get("thr", "")),
-                "tx_seq": str(tx.get("seq", "")),
-                "tx_ok": str(tx.get("ok", "")),
-                "pose_mode": pose,
-                "tracking_state": track,
-                "meas_kind": "NEW_VALID_MEASUREMENT" if ok else "NEW_INVALID_MEASUREMENT",
-                "theta_deg": f"{theta:.2f}",
-                "frame_id": str(frame_i),
-                "measurement_age_ms": str(age),
-                "frame_capture_time": f"{now:.3f}",
-                "trim_r": "0",
-                "trim_p": "0",
-                "trim_t": "0",
-                "requested_roll": "0",
-                "requested_pitch": "0",
-                "roll": "0",
-                "pitch": "0",
-                "thr": str(thr_off),
-                "inlier_count": str(n),
-                "confirmed_hover": "0",
-            }
-            writer.writerow(row)
-            rows.append(row)
+            if terminal:
+                break
 
             if (now - climb_start) >= observe_s:
-                if lost_after_motion:
-                    break
-                reason = f"observe window {observe_s:.1f}s complete (probe={probe:+d})"
+                do_land(f"observe window {observe_s:.1f}s complete (probe={probe:+d})")
                 break
-            time.sleep(0.02)
+            sleep(0.02)
 
-    # Safe end: never enter HOLD; cut climb and land.
-    with drone.lock:
-        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=128)
-    note(f"takeoff_cal: ending ({reason})")
+        if not flight_terminated:
+            do_land(reason if reason != "incomplete" else f"observe window complete (probe={probe:+d})")
 
-    # Ingest for operator labeling; physical still UNKNOWN until console label.
-    try:
-        trial = analyze_flight_csv(
-            csv_path,
-            frames_dir=frames_dir,
-            commit=commit,
-            battery_or_session_id=cal.session.battery_or_session_id or cal.session.session_id,
-            operator_physical=PhysicalOutcome.UNKNOWN,
-        )
-        # Force recorded probe (CSV modal) into store.
-        trial.throttle_offset = probe
-        trial.flight_id = stamp + "-takeoffcal"
-        trial.notes = f"supervised probe; saw_motion={saw_motion}; abs_frames_after_motion={abs_ok_after_motion}"
-        cal.add_trial(trial, persist=True)
-        # Mirror name expected by historical tools
-        mirror = out / f"{stamp}-wallhover.csv"
-        if not mirror.exists():
+    except Exception as e:
+        note(f"takeoff_cal: exception: {e!r}")
+        if not emergency_latched:
+            do_emergency(f"exception: {e!r}")
+    finally:
+        # Never leave probe sticks active; never overwrite emergency with thr=128.
+        probe_active = False
+        if not emergency_latched and not flight_terminated:
             try:
-                mirror.write_text(csv_path.read_text(encoding="utf-8"), encoding="utf-8")
+                do_land(reason)
+            except Exception:
+                do_emergency("cleanup emergency")
+        if fh is not None:
+            try:
+                fh.close()
             except Exception:
                 pass
-        note(
-            f"takeoff_cal: stored trial {trial.trial_id[:8]}… outcome={trial.trial_outcome} "
-            f"(label physical outcome in console; recommendation not auto-applied)"
-        )
-    except Exception as e:
-        note(f"takeoff_cal: ingest failed: {e!r}")
 
+    note(f"takeoff_cal: flight ended ({reason}); offline analysis begins")
+    ingest_after_flight()
     return reason, str(out)
 
 

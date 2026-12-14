@@ -31,14 +31,14 @@ SHOW_COMMITS = 2
 SSID, HOME_SSID = "WIFI-UFO-b08741", "Ori"
 RUNS = os.path.join(HERE, "flights", "console_runs.json")
 FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
-# Default / first option is takeoff calibration (not wall-hover stabilization).
+# Takeoff calibration is opt-in until P0/P1 runner guards are flight-proven.
 OURS = {
-    "cal": "שלנו: כיול גז המראה (ייעוץ) | ARM + probe, בלי ייצוב/HOLD",
     "ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
     "refa": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
     "orb": "שלנו: נעילה באוויר, ORB (rise10)",
+    "cal": "שלנו: כיול גז המראה (ייעוץ, opt-in) | ARM + probe, בלי ייצוב/HOLD",
 }
-DEFAULT_PROGRAM = "cal"
+DEFAULT_PROGRAM = "ref"
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
@@ -239,8 +239,14 @@ def load_commit(sha):
         raise RuntimeError("cannot read wall_hover.py at " + sha)
 
     companions_loaded = []
-    # Companions first (same commit). Order: vision then runtime (runtime imports vision).
-    for companion in ("wall_hover_vision.py", "wall_hover_core.py", "wall_hover_runtime.py"):
+    # Companions first (same commit). Order: vision/core/runtime, then takeoff calibration
+    # (wall_hover.run_loop defaults to calibration and imports takeoff_calibration).
+    for companion in (
+        "wall_hover_vision.py",
+        "wall_hover_core.py",
+        "wall_hover_runtime.py",
+        "takeoff_calibration.py",
+    ):
         c_code, c_src = sh(["git", "show", f"{sha}:real/ufo/{companion}"], cwd=REPO)
         if c_code != 0:
             continue
@@ -374,7 +380,7 @@ def _run_code(program, entry, mod, src, secs, trim):
         if program == "cal":
             from takeoff_calibration import run_supervised_calibration_flight
 
-            log("takeoff_cal: supervised probe (no wall-hover HOLD/stabilization)")
+            log("takeoff_cal: supervised probe (opt-in; no wall-hover HOLD/stabilization)")
             reason, out_dir = run_supervised_calibration_flight(
                 drone,
                 video,
@@ -385,9 +391,14 @@ def _run_code(program, entry, mod, src, secs, trim):
                 max_total_s=max(8.0, float(secs)),
                 note=log,
                 commit=our_sha.get("cal"),
+                land_fn=land_like_code,
             )
-            if reason != "stop":
-                land_like_code()
+            # Runner lands/emergencies before analysis. Re-assert emergency on stop.
+            if reason == "stop" or "stop" in str(reason):
+                try:
+                    drone.emergency()
+                except Exception:
+                    pass
         elif program in REF_FILES:
             ref = cv2.imread(os.path.join(HERE, REF_FILES[program]))
             reason, out_dir = ref_hover.fly(drone, video, secs, ref_hover.Control(pitch_trim=trim), ref_hover.RefTracker(ref), keys,
@@ -686,7 +697,7 @@ async function tick(){
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
     $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
     if(keep && s.options.some(o=>o[0]===keep)) $('prog').value=keep;
-    else if(s.options.some(o=>o[0]==='cal')) $('prog').value='cal';
+    else if(s.options.length) $('prog').value=s.options[0][0];
     flowOptions(s.options); }
   $('prog').onchange=()=>{ if(mode==='replay') live(); flowLoad(); };
 
