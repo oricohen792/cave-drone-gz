@@ -279,6 +279,12 @@ def pack(entry, out_dir):
         if os.path.exists(os.path.join(out_dir, "reference.jpg")):
             shutil.copy(os.path.join(out_dir, "reference.jpg"), os.path.join(dst, name + "-reference.jpg"))
             entry["reference"] = f"{day}/{name}-reference.jpg"
+        try:                                             # the video with Yaron's analysis (arrows to the reference)
+            import flowvideo
+            if flowvideo.make(out_dir, os.path.join(dst, name + "-flow.mp4")):
+                entry["flow_video"] = f"{day}/{name}-flow.mp4"
+        except Exception as e:
+            log("וידאו הניתוח נכשל: " + repr(e)[:120])
         fr = os.path.join(out_dir, "frames")
         if os.path.isdir(fr):
             shutil.rmtree(os.path.join(dst, name + "-frames"), ignore_errors=True); shutil.copytree(fr, os.path.join(dst, name + "-frames"))
@@ -463,7 +469,7 @@ async function openRun(i){
  const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
  if(isRunning) return;                                   // never while something flies
  mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block';
- v.src=API+'/media/'+x.video; v.currentTime=0;
+ v.src=API+'/media/'+(x.flow_video||x.video); v.currentTime=0;
  recRows=[]; recHead=[];
  if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
  showRec(); window.scrollTo({top:0,behavior:'smooth'});
@@ -504,7 +510,7 @@ async function runs(){
  RUNS=r; $('runs').innerHTML=r.slice().reverse().map((x,i)=>'<tr class="run" onclick="openRun('+(r.length-1-i)+')">'+
   '<td class="num">'+esc(x.when)+'</td><td class="num">'+esc(x.commit||x.program)+'</td><td>'+esc(x.label)+'</td><td class="num">'+esc(x.secs)+'</td><td class="num">'+esc(x.trim)+'</td>'+
   '<td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td>'+
-  (x.video?'<span style="color:#7fb0ff">וידאו</span> ':'')+
+  (x.video?'<span style="color:#7fb0ff">וידאו</span> ':'')+(x.flow_video?'<a href="'+API+'/media/'+x.flow_video+'" target="_blank" onclick="event.stopPropagation()">ניתוח</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>').join('')
   || '<tr><td colspan="8">עוד אין טיסות ביומן</td></tr>';
 }
@@ -683,7 +689,7 @@ def relay_media(token):
     while True:
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
-            want = [r.get(k) for r in load_runs() for k in ("csv", "reference", "video") if r.get(k)]
+            want = [r.get(k) for r in load_runs() for k in ("csv", "reference", "video", "flow_video") if r.get(k)]
             for rel in reversed(want):                      # newest flight first
                 f = os.path.join(HERE, "results", *rel.split("/"))
                 if rel not in have and os.path.isfile(f):
@@ -739,7 +745,7 @@ class H(BaseHTTPRequestHandler):
                                             flying=False), ensure_ascii=False).encode("utf-8"))
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
-            allowed = {r.get(k) for r in load_runs() for k in ("video", "csv", "reference")}
+            allowed = {r.get(k) for r in load_runs() for k in ("video", "flow_video", "csv", "reference")}
             path = os.path.join(HERE, "results", *rel.split("/"))
             if rel not in allowed or not os.path.isfile(path):
                 self.send_error(404); return

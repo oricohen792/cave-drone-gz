@@ -215,6 +215,7 @@
   "airtime": 21.9,
   "video": "20261214/20261214-075640-wallhover.mp4",
   "csv": "20261214/20261214-075640-wallhover.csv",
-  "reference": "20261214/20261214-075640-wallhover-reference.jpg"
+  "reference": "20261214/20261214-075640-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-075640-wallhover-flow.mp4"
  }
 ]
