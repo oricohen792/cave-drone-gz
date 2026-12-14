@@ -416,6 +416,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .sbar{height:10px;background:#14171c;border-radius:5px;position:relative}.sbar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+ .rctl{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}.rctl button{padding:6px 10px;font-size:14px}.rctl select{padding:5px;font-size:14px}
  .flow{display:block}
  table.lt{width:100%;border-collapse:collapse;font-size:13px;direction:ltr}table.lt td,table.lt th{text-align:left;padding:4px 6px;border-bottom:1px solid #2a303a;vertical-align:top}
  table.lt tr.bh td{background:#211f38;padding-top:8px}table.lt td.fk{color:#aab;white-space:nowrap}table.lt td.chg{background:#5a4a12}
@@ -442,7 +443,17 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div class="note" id="note"></div>
 <div class="live">
- <div><img id="cam" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video></div>
+ <div><img id="cam" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
+ <div id="rctl" class="rctl" style="display:none" dir="ltr">
+  <button onclick="seek(-1)" title="שנייה אחורה (Shift+←)">⏪ 1s</button>
+  <button onclick="step(-1)" title="תמונה אחורה (←)">◀ frame</button>
+  <button id="rpp" onclick="playPause()" title="עצירה / המשך (P)">⏸ Pause</button>
+  <button onclick="step(1)" title="תמונה קדימה (→)">frame ▶</button>
+  <button onclick="seek(1)" title="שנייה קדימה (Shift+→)">1s ⏩</button>
+  <select id="rspd" onchange="$('rv').playbackRate=+this.value" title="מהירות"><option value="0.25">x0.25</option><option value="0.5">x0.5</option><option value="1" selected>x1</option><option value="2">x2</option></select>
+  <input id="rpos" type="range" min="0" max="1000" value="0" style="flex:1;width:auto" oninput="const v=$('rv'); if(isFinite(v.duration)) v.currentTime=this.value/1000*v.duration">
+  <span id="rtime" class="num" style="min-width:90px"></span>
+ </div></div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
   <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
@@ -476,11 +487,24 @@ function runStop(){
 }
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
-function live(){ mode='live'; rec=null; const v=$('rv'); v.pause(); v.style.display='none'; $('cam').style.display='block'; }
+function live(){ mode='live'; rec=null; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
+// replay controls: the video is 20 frames a second, one frame = 0.05 s
+const FRAME=0.05;
+function seek(sec){ const v=$('rv'); v.currentTime=Math.max(0,Math.min((v.duration||0),v.currentTime+sec)); }
+function step(n){ const v=$('rv'); v.pause(); seek(n*FRAME); }
+function playPause(){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else v.pause(); }
+function rctlShow(){ const v=$('rv'); $('rpp').textContent=v.paused?'▶ Play':'⏸ Pause';
+ $('rtime').textContent=v.currentTime.toFixed(2)+' / '+(isFinite(v.duration)?v.duration.toFixed(2):'?')+' s';
+ if(isFinite(v.duration)&&v.duration>0) $('rpos').value=Math.round(v.currentTime/v.duration*1000); }
+['timeupdate','play','pause','seeked','loadedmetadata'].forEach(e=>$('rv').addEventListener(e,rctlShow));
+document.addEventListener('keydown',e=>{ if(mode!=='replay'||['INPUT','SELECT'].includes(e.target.tagName)) return;
+ if(e.code==='ArrowLeft'){ e.preventDefault(); e.shiftKey?seek(-1):step(-1); }
+ else if(e.code==='ArrowRight'){ e.preventDefault(); e.shiftKey?seek(1):step(1); }
+ else if(e.code==='KeyP'){ e.preventDefault(); playPause(); } });
 async function openRun(i){
  const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
  if(isRunning) return;                                   // never while something flies
- mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block';
+ mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex';
  v.src=API+'/media/'+(x.flow_video||x.video); v.currentTime=0;
  recRows=[]; recHead=[];
  if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
@@ -770,7 +794,19 @@ class H(BaseHTTPRequestHandler):
             if rel not in allowed or not os.path.isfile(path):
                 self.send_error(404); return
             ctype = {"mp4": "video/mp4", "csv": "text/plain; charset=utf-8", "jpg": "image/jpeg"}.get(rel.rsplit(".", 1)[-1], "application/octet-stream")
-            self._send(200, open(path, "rb").read(), ctype)
+            data = open(path, "rb").read()
+            import re as _re
+            m = _re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+            if m:                                        # seeking in the replay video needs byte ranges
+                a = int(m.group(1)) if m.group(1) else 0
+                z = min(int(m.group(2)), len(data) - 1) if m.group(2) else len(data) - 1
+                part = data[a:z + 1]
+                self.send_response(206); self.send_header("Content-Type", ctype); self._cors()
+                self.send_header("Content-Range", f"bytes {a}-{z}/{len(data)}"); self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(part))); self.end_headers(); self.wfile.write(part)
+                return
+            self.send_response(200); self.send_header("Content-Type", ctype); self._cors(); self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
         elif self.path.split("?")[0] == "/stream":
             self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f"); self.end_headers()
             prev = None
