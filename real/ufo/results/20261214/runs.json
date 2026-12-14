@@ -391,5 +391,21 @@
   "csv": "20261214/20261214-085558-wallhover.csv",
   "reference": "20261214/20261214-085558-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-085558-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-085629-wallhover",
+  "when": "2026-12-14 08:56:28",
+  "program": "3302094",
+  "commit": "3302094",
+  "label": "3302094 | ירון | 14/12 08:45 | Own ARM + thr ramp for takeoff; stop relying on TAKEOFF flag.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no liftoff in 15s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 23.3,
+  "video": "20261214/20261214-085629-wallhover.mp4",
+  "csv": "20261214/20261214-085629-wallhover.csv",
+  "reference": "20261214/20261214-085629-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-085629-wallhover-flow.mp4"
  }
 ]
