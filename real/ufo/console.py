@@ -827,18 +827,23 @@ def relay_frames(token):
 
 
 def relay_media(token):
-    R = Relay(token)
+    """Upload the flight files the server does not have: newest flight first, its video first. One file that fails
+    (e.g. a type the server does not accept yet) is skipped, it never stops the others."""
+    from urllib.parse import quote
+    R, failed = Relay(token), {}
     while True:
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
-            want = [r.get(k) for r in load_runs() for k in ("csv", "reference", "video", "flow_video", "log") if r.get(k)] + \
-                   [f for r in load_runs() for _, f in (r.get("refs") or [])]
-            for rel in reversed(want):                      # newest flight first
-                f = os.path.join(HERE, "results", *rel.split("/"))
-                if rel not in have and os.path.isfile(f):
-                    from urllib.parse import quote
-                    R.req("POST", "/push/media?f=" + quote(rel), open(f, "rb").read(), timeout=120)
-                    have.add(rel)
+            for r in reversed(load_runs()):
+                for rel in [r.get(k) for k in ("video", "csv", "reference", "log") if r.get(k)] + [f for _, f in (r.get("refs") or [])]:
+                    f = os.path.join(HERE, "results", *rel.split("/"))
+                    if rel in have or not os.path.isfile(f) or failed.get(rel, 0) > time.time():
+                        continue
+                    try:
+                        R.req("POST", "/push/media?f=" + quote(rel), open(f, "rb").read(), timeout=120)
+                        have.add(rel)
+                    except Exception:
+                        failed[rel] = time.time() + 600            # try that one again in 10 minutes
         except Exception:
             pass
         time.sleep(15)
