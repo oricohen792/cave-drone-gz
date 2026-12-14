@@ -610,7 +610,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div id="decview" style="display:none">
  <div class="card" style="margin-top:10px"><h2>כל ההחלטות של הריצה <span class="mixnote">(לחיצה על שורה: התמונה שנמדדה, הייחוס, והסרטון קופץ לרגע הזה. חצים למעלה / למטה = החלטה קודמת / הבאה)</span></h2></div>
  <div class="dpics">
-  <div class="card"><h2>התמונה שעליה נמדדה ההחלטה</h2><img id="dfimg"><div class="dinfo" id="dfinfo"></div></div>
+  <div class="card"><h2>התמונה שעליה נמדדה ההחלטה</h2><div style="position:relative"><img id="dfimg" onload="decArrow()" style="display:block"><canvas id="dfarr" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none"></canvas></div><div class="dinfo" id="dfinfo"></div></div>
   <div class="card"><h2>תמונת הייחוס שאליה הושוותה</h2><img id="drimg"><div class="dinfo" id="drinfo"></div></div>
  </div>
  <div class="card dtw"><table class="dtab"><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>phase</th></tr></thead><tbody id="drows"></tbody></table></div>
@@ -939,10 +939,25 @@ function decDraw(){ let prev=null;
  const ages=DD.rows.map(z=>+z.measurement_age_ms).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
  $('dsum').textContent=(DD.rows.length&&DD.rows[0].yaw===undefined?'*yaw = 0 קבוע: הקוד שולח תמיד 128 (מרכז, בלי סיבוב), זו לא החלטה | ':'')+DD.rows.length+' החלטות | גיל תמונה חציוני '+Math.round(ages[Math.floor(ages.length/2)]||0)+' ms | '+Object.keys(DD.refs).length+' תמונות ייחוס';
 }
+function decArrow(){
+ // the code's own x / y for this decision: shift of the picture center vs the origin, in pixels of its 320x240 frame.
+ // Red arrow from the center at true size (pixels of the frame); grey when the measurement was invalid (old values kept).
+ const im=$('dfimg'), c=$('dfarr'); if(!DD||!im.clientWidth) return; const z=DD.rows[dcur];
+ const W=im.clientWidth, H=im.clientHeight; c.width=W; c.height=H; const g=c.getContext('2d'); g.clearRect(0,0,W,H);
+ if(z.x===undefined||z.x==='') return;
+ const k=W/320, x=+z.x, y=+z.y, sc=+z.s||1, cx=W/2, cy=H/2, ex=cx+x*k, ey=cy+y*k, ok=z.measurement_valid==='1';
+ const col=ok?'#ff4d4d':'#9aa3b2';
+ g.strokeStyle='rgba(255,255,255,0.7)'; g.lineWidth=1; g.beginPath(); g.moveTo(cx-8,cy); g.lineTo(cx+8,cy); g.moveTo(cx,cy-8); g.lineTo(cx,cy+8); g.stroke();
+ g.strokeStyle=col; g.fillStyle=col; g.lineWidth=3; g.beginPath(); g.moveTo(cx,cy); g.lineTo(ex,ey); g.stroke();
+ const a=Math.atan2(ey-cy,ex-cx), L=Math.hypot(ex-cx,ey-cy); if(L>6){ g.beginPath(); g.moveTo(ex,ey); g.lineTo(ex-12*Math.cos(a-0.4),ey-12*Math.sin(a-0.4)); g.lineTo(ex-12*Math.cos(a+0.4),ey-12*Math.sin(a+0.4)); g.closePath(); g.fill(); }
+ g.strokeStyle='#3fb6ff'; g.lineWidth=2; g.beginPath(); g.arc(cx,cy,Math.max(4,40*k*sc/ (sc>0?1:1)),0,7); g.stroke();
+ g.font='bold 14px Consolas,monospace'; g.fillStyle='#000'; g.fillRect(6,6,190,22); g.fillStyle=col;
+ g.fillText('x '+x.toFixed(1)+'  y '+y.toFixed(1)+'  s '+sc.toFixed(3)+(ok?'':'  (old)'),10,22);
+}
 function decShow(k,jump=true){ if(!DD||!DD.rows.length) return; dcur=Math.max(0,Math.min(DD.rows.length-1,k)); const z=DD.rows[dcur];
  document.querySelectorAll('#drows tr').forEach(tr=>tr.classList.toggle('sel',+tr.dataset.k===dcur));
  const tr=document.querySelector('#drows tr[data-k="'+dcur+'"]'); if(tr) tr.scrollIntoView({block:'nearest'});
- $('dfimg').src=DD.img(z.frame);
+ $('dfimg').src=DD.img(z.frame); decArrow();
  $('dfinfo').textContent='decision #'+dcur+' at t='+z.t+'s | frame '+z.frame_id+' taken at '+z.cap.toFixed(2)+'s ('+Math.round(+z.measurement_age_ms)+' ms old) | '+z.tracking_state+(z.measurement_valid==='1'?'':' INVALID')+' | '+(z.match_method||'')+' '+(z.inlier_count||'')+' pts';
  const rf=DD.refs[z.reference_id]; $('drimg').src=rf?DD.img(rf):'';
  if(!DECMODE&&mode==='replay'&&DD.id===(rec&&rec.id)&&jump){ const v=$('rv'); stopSteps(); v.pause(); v.currentTime=Math.max(0,parseFloat(z.t)||0); }
