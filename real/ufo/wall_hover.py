@@ -339,8 +339,8 @@ def fence(m, min_ok):
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
 CLIMB_THR = 40  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
-Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
-LIFT_PX = 20  # stronger y move => definitely left the floor
+Y_CLIMB_PX = 10  # |picture-y| vs t0/live this far => climb started (sign can flip)
+LIFT_PX = 20  # stronger |y| move => definitely left the floor
 STOP_CLIMB_AFTER_S = 0.5  # how long to hold the thr cut after y-change
 STOP_CLIMB_THR = -20  # brief cut only — kill rise; -40 was too hard (far drift + rekeys in cut)
 FLOAT_THR = 10  # after cut: enough gas for +pitch to push toward wall without full climb
@@ -443,7 +443,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
-        f"thr {CLIMB_THR:+d} until y>={Y_CLIMB_PX:.0f}px (PD pitch on), "
+        f"thr {CLIMB_THR:+d} until |y|>={Y_CLIMB_PX:.0f}px (PD pitch on), "
         f"cut thr {STOP_CLIMB_THR:+d} for {STOP_CLIMB_AFTER_S:.1f}s, then FLOAT_THR {FLOAT_THR:+d}; "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
         f"close escalate if s>={CLOSE_START:.2f} until scale relief"
@@ -572,7 +572,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     vy_ema = 0.6 * vy_ema + 0.4 * rough
         prev_gray = rise._gray(fr)
 
-        # Climb / liftoff: picture-down y from frozen t0 OR live match (rekeys used to hide y).
+        # Climb / liftoff: |picture-y| from frozen t0 OR live match (rekeys used to hide y).
+        # Sign is usually + (pic down = climbed) but some takeoffs flip to −; use abs.
         y_t0 = None
         y_live = float(m["y"]) if m.get("ok") else None
         if armed and not lifted and lift_ref is not None and dt > 0.02:
@@ -584,24 +585,25 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 rise.ref = old_ref
             if p_lift is not None and p_lift[3] >= getattr(rise, "min_ok", 8):
                 y_t0 = float(p_lift[1])
-        y_cue = None
-        if y_t0 is not None:
-            y_cue = y_t0
-        if y_live is not None:
-            y_cue = y_live if y_cue is None else max(y_cue, y_live)
+        y_cands = [y for y in (y_t0, y_live) if y is not None]
+        y_cue = max(y_cands, key=abs) if y_cands else None
         if armed and not lifted and y_cue is not None:
-            if climb_t is None and y_cue >= Y_CLIMB_PX:
+            if climb_t is None and abs(y_cue) >= Y_CLIMB_PX:
                 climb_t = now
                 # Drop gas immediately — coast at +40 was thrusting into the wall.
                 ramp = STOP_CLIMB_THR
-                src = "t0" if (y_t0 is not None and y_t0 >= Y_CLIMB_PX) else "live"
+                src = (
+                    "t0"
+                    if (y_t0 is not None and abs(y_t0) >= Y_CLIMB_PX)
+                    else "live"
+                )
                 note(
                     f"wall_hover: climb seen at t={t_rel:.2f}s "
                     f"(y={y_cue:+.1f} px via {src}) -> cut thr {CLIMB_THR:+d}->{STOP_CLIMB_THR:+d} "
                     f"for {STOP_CLIMB_AFTER_S:.1f}s, then FLOAT_THR {FLOAT_THR:+d}"
                 )
             if (
-                y_cue >= LIFT_PX
+                abs(y_cue) >= LIFT_PX
                 and climb_t is not None
                 and now >= climb_t + STOP_CLIMB_AFTER_S
             ):
