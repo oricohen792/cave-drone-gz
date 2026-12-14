@@ -423,5 +423,19 @@
   "csv": "20261214/20261214-090143-wallhover.csv",
   "reference": "20261214/20261214-090143-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-090143-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-090353-refhover",
+  "when": "2026-12-14 09:03:52",
+  "program": "ref",
+  "commit": "23350d4",
+  "label": "23350d4 | שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
+  "secs": 20.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "9.5 s of 20",
+  "airtime": 18.4,
+  "video": "20261214/20261214-090353-refhover.mp4",
+  "csv": "20261214/20261214-090353-refhover.csv"
  }
 ]
