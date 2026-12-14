@@ -725,5 +725,21 @@
   "csv": "20261214/20261214-102139-wallhover.csv",
   "reference": "20261214/20261214-102139-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-102139-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-102811-wallhover",
+  "when": "2026-12-14 10:28:10",
+  "program": "0804be0",
+  "commit": "0804be0",
+  "label": "0804be0 | 14/12 10:27 | ירון | Restore stop-climb thr to -20 after y-move (worked better before).",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no y-change liftoff after pulse thr=+55",
+  "held": "0.0s/120s",
+  "airtime": 24.5,
+  "video": "20261214/20261214-102811-wallhover.mp4",
+  "csv": "20261214/20261214-102811-wallhover.csv",
+  "reference": "20261214/20261214-102811-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-102811-wallhover-flow.mp4"
  }
 ]
