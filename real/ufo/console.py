@@ -34,7 +34,7 @@ OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סי�
         "orb": "שלנו: נעילה באוויר, ORB (rise10)",
         "dir": "בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr",
         "lift": "כמו ההרמה ביד: המראה, 8 שניות במקום בלי שום תיקון (כל הערוצים באמצע), נחיתה. מודד תזוזה מתמונה לתמונה",
-        "manual": "ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה",
+        "manual": "ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, ואז כיבוי מיד. בלי ניתוח תמונה",
         "hop": "קפיצה: ARM, גז קבוע +40 שנייה אחת למעלה עם roll -15 ו-pitch -15 נגד הסחיפה, גז 0, כיבוי. בלי ניתוח תמונה"}
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
@@ -536,7 +536,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <div id="log"></div></div>
 </div>
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
- <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז גז 0 וכיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
+ <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז כיבוי מנועים מיד (בלי שלב נחיתה). סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
  <div class="mrow">
   <label>thr (גז)<input id="m_thr" type="number" value="50" step="1"></label>
   <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" step="1"></label>
