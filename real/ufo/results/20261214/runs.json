@@ -629,5 +629,21 @@
   "csv": "20261214/20261214-094700-wallhover.csv",
   "reference": "20261214/20261214-094700-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-094700-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-095119-wallhover",
+  "when": "2026-12-14 09:51:18",
+  "program": "110b3ce",
+  "commit": "110b3ce",
+  "label": "110b3ce | 14/12 09:50 | ירון | Raise default pitch-trim lean-back from -30 to -60.",
+  "secs": 120.0,
+  "trim": -60,
+  "result": "no y-change liftoff in 18s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 26.1,
+  "video": "20261214/20261214-095119-wallhover.mp4",
+  "csv": "20261214/20261214-095119-wallhover.csv",
+  "reference": "20261214/20261214-095119-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-095119-wallhover-flow.mp4"
  }
 ]
