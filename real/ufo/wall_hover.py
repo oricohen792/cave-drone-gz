@@ -4,7 +4,7 @@ Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| 
 lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active (no forced
+Takeoff: ARM, hold thr CLIMB_THR (+60) until picture-y moves; PD pitch/roll active (no forced
 pitch 0). On y-move: brief cut to STOP_CLIMB_THR (-20) for STOP_CLIMB_AFTER_S to kill the rise,
 then restore FLOAT_THR (~+10) so +pitch can still push toward the wall (tilt needs gas).
 Stay on FLOAT_THR until altitude lock; then thr = hover_thr + PD. Every frame is saved/pushed.
@@ -337,7 +337,7 @@ def fence(m, min_ok):
 
 # Armed: hardcode thr until picture-y moves, brief stop cut, then float for wall pitch.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_THR = 40  # hold this until y moves (positive = above stick center)
+CLIMB_THR = 60  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # |picture-y| vs t0/live this far => climb started (sign can flip)
 LIFT_PX = 20  # stronger |y| move => definitely left the floor
