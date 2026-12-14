@@ -139,28 +139,32 @@ def refresh_commits(fetch=True):
         S["fetch_note"] = "" if code == 0 else "לא הצלחתי למשוך מ-GitHub (אין אינטרנט?). מוצגים הקומיטים שכבר במחשב."
     # only the newest few of Yaron's versions in the combo (older commits stay in git and in the flight log)
     # every branch of Yaron's (origin/wall-hover-*), newest first: he opens new branches for new ideas
-    code, out = sh(["git", "log", "--remotes=origin/wall-hover*", "-" + str(SHOW_COMMITS), "--format=%h|%ad|%an|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
-    S["commits"] = [dict(zip(("sha", "time", "author", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
+    code, out = sh(["git", "log", "--remotes=origin/wall-hover*", "-" + str(SHOW_COMMITS), "--format=%h|%ad|%ct|%s", "--date=format:%d/%m %H:%M", "--", "real/ufo/wall_hover.py"], cwd=REPO)
+    S["commits"] = [dict(zip(("sha", "time", "epoch", "subject"), ln.split("|", 3))) for ln in out.splitlines() if ln.count("|") >= 3] if code == 0 else []
     refresh_ours()
 
 
 OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py"}
-our_sha = {}
+our_sha, our_time = {}, {}
 
 
 def refresh_ours():
     """The commit each of our own run options is at: the last commit on this checkout that touched its file
     (with a + when the file on disk has changes that are not committed yet)."""
     for prog, fname in OUR_FILES.items():
-        code, out = sh(["git", "log", "-1", "--format=%h", "--", "real/ufo/" + fname], cwd=REPO)
+        code, out = sh(["git", "log", "-1", "--format=%h|%ad|%ct", "--date=format:%d/%m %H:%M", "--", "real/ufo/" + fname], cwd=REPO)
+        sha, when, epoch = (out.strip().split("|") + ["?", "", "0"])[:3] if out.strip() else ("?", "", "0")
         dirty = sh(["git", "status", "--porcelain", "--", "real/ufo/" + fname], cwd=REPO)[1].strip() != ""
-        our_sha[prog] = (out.strip() or "?") + ("+" if dirty else "")
+        our_sha[prog] = sha + ("+" if dirty else "")
+        our_time[prog] = (when, int(epoch) if epoch.isdigit() else 0)
 
 
 def options():
-    """One row per commit, commit number first."""
-    ours = [[k, f"{our_sha.get(k, '?')} | {v}"] for k, v in OURS.items()]
-    return ours + [[c["sha"], f"{c['sha']} | ירון | {c['time']} | {c['subject']}"] for c in S["commits"]]
+    """One row per commit, commit number first, newest first (ours and Yaron's together)."""
+    rows = [(our_time.get(k, ("", 0))[1], k, f"{our_sha.get(k, '?')} | {our_time.get(k, ('', 0))[0]} | {v}") for k, v in OURS.items()]
+    rows += [(int(c.get("epoch") or 0), c["sha"], f"{c['sha']} | {c['time']} | ירון | {c['subject']}") for c in S["commits"]]
+    rows.sort(key=lambda r: -r[0])
+    return [[k, label] for _, k, label in rows]
 
 
 def label_of(program):
