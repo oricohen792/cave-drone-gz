@@ -407,5 +407,21 @@
   "csv": "20261214/20261214-085629-wallhover.csv",
   "reference": "20261214/20261214-085629-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-085629-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-090143-wallhover",
+  "when": "2026-12-14 09:01:42",
+  "program": "f3d3d0e",
+  "commit": "f3d3d0e",
+  "label": "f3d3d0e | ירון | 14/12 08:39 | Restore pitch-trim -30 default under roll-push (was lost vs 48f40f2).",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "9.6s/120s",
+  "airtime": 15.7,
+  "video": "20261214/20261214-090143-wallhover.mp4",
+  "csv": "20261214/20261214-090143-wallhover.csv",
+  "reference": "20261214/20261214-090143-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-090143-wallhover-flow.mp4"
  }
 ]
