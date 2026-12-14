@@ -597,11 +597,11 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" step="1"></label>
   <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" step="1"></label>
   <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" step="1"></label>
-  <label>שניות לפני הנעילה<input id="m_secs" type="number" value="1" step="any"></label>
+  <label>שניות לפני הנעילה<input id="m_secs" type="number" value="1.5" step="any"></label>
   <label>שניות ריחוף נעול (0 = בלי)<input id="m_hover" type="number" value="3" step="any"></label>
   <label>גז בריחוף<input id="m_hthr" type="number" value="0" step="1"></label>
-  <label>תיקון ימינה/שמאלה kx<input id="m_kx" type="number" value="0.2" step="any"></label>
-  <label>תיקון קדימה/אחורה ky<input id="m_ky" type="number" value="0.2" step="any"></label>
+  <label>תיקון ימינה/שמאלה kx<input id="m_kx" type="number" value="0.15" step="any"></label>
+  <label>תיקון קדימה/אחורה ky<input id="m_ky" type="number" value="0.15" step="any"></label>
   <label>גז ירידה<input id="m_dthr" type="number" value="-30" step="1"></label>
   <label>שניות ירידה<input id="m_down" type="number" value="3" step="any"></label>
   <button id="m_go" onclick="manualRun()" style="background:#2fa84f">הרצה עם הערכים האלה</button>
@@ -642,6 +642,7 @@ if(VIEW){                // the server page opened on the PC that runs the conso
   .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
 }
 const MKEYS=['thr','roll','pitch','yaw','secs','hover','hthr','kx','ky','dthr','down'];
+if(localStorage.getItem('m_ver')!=='2'){ ['secs','kx','ky'].forEach(k=>localStorage.removeItem('m_'+k)); localStorage.setItem('m_ver','2'); }   // 18:50 tuning: new defaults once
 MKEYS.forEach(k=>{ const v=localStorage.getItem('m_'+k); if(v!==null) $('m_'+k).value=v;
  $('m_'+k).addEventListener('change',()=>localStorage.setItem('m_'+k,$('m_'+k).value)); });
 function manualRun(){
