@@ -582,8 +582,9 @@ function showRec(){
  const x=rec; if(!x) return;
  { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); drawArrows(t); }
  { const ft=parseFloat((recRow()||{}).t||$('rv').currentTime);       // the program's own time of this frame
-   const r=(x.refs||[]).filter(r=>r[0]<=ft+0.001).pop()||(x.refs||[])[0];
-   if(r&&r[1]!==lastRef){ lastRef=r[1]; $('refimg').src=API+'/media/'+r[1]; $('rreft').textContent='(נלקחה ב-'+r[0].toFixed(2)+' שניות)'; }
+   const R=x.refs||[]; let ri=0; R.forEach((r,k)=>{ if(r[0]<=ft+0.001) ri=k; }); const r=R[ri];
+   if(r&&r[1]!==lastRef){ lastRef=r[1]; $('refimg').src=API+'/media/'+r[1];
+     $('rreft').textContent='ייחוס מספר '+(ri+1)+' מתוך '+R.length+' (נלקחה ב-'+r[0].toFixed(2)+' שניות)'; }
    const L=recLog.filter(l=>l[0]<=ft); if(L.length!==lastLogN){ lastLogN=L.length;
      $('log').textContent=L.map(l=>'+'+l[0].toFixed(1)+'s  '+l[1]).join('\\n'); $('log').scrollTop=1e9; } }
  $('cur').innerHTML=kv({'קומיט':x.commit||x.program,'מה רץ':x.label,'מתי':x.when,'שניות (קוד)':x.secs,'נטייה (קוד)':x.trim,'איך נגמר':x.result,'החזיק':x.held});
