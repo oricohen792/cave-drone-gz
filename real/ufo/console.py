@@ -15,7 +15,7 @@ imports work. Its git push is switched off (the console shares the run after lan
 flushed so the page can show it live, and the landing keeps the lean-back. STOP (or the space bar on the page)
 cuts the motors. The flight log is flights/console_runs.json; a copy goes to results/<day>/runs.json in the repo.
 """
-import importlib.util, json, os, shutil, subprocess, sys, threading, time, traceback
+import importlib.util, inspect, json, os, shutil, subprocess, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -226,26 +226,26 @@ def load_commit(sha):
     if code != 0:
         raise RuntimeError("cannot read wall_hover.py at " + sha)
 
-    # Companions first (import name must match wall_hover's `from wall_hover_vision import ...`).
-    for companion in ("wall_hover_vision.py",):
+    companions_loaded = []
+    # Companions first (same commit). Order: vision then runtime (runtime imports vision).
+    for companion in ("wall_hover_vision.py", "wall_hover_runtime.py"):
         c_code, c_src = sh(["git", "show", f"{sha}:real/ufo/{companion}"], cwd=REPO)
         if c_code != 0:
             continue
-        mod_name = companion[:-3]  # wall_hover_vision
+        mod_name = companion[:-3]
         c_path = os.path.join(HERE, f"_yaron_{sha}_{mod_name}.py")
         with open(c_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(c_src)
-        # Drop a stale working-tree module so the commit's copy is used.
         sys.modules.pop(mod_name, None)
         c_spec = importlib.util.spec_from_file_location(mod_name, c_path)
         c_mod = importlib.util.module_from_spec(c_spec)
         sys.modules[mod_name] = c_mod
         c_spec.loader.exec_module(c_mod)
+        companions_loaded.append(f"{mod_name}@{sha}")
 
     path = os.path.join(HERE, f"_yaron_{sha}.py")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(src)
-    # Fresh load of this sha's wall_hover (avoid cached _yaron_* from a prior run).
     sys.modules.pop(f"_yaron_{sha}", None)
     spec = importlib.util.spec_from_file_location(f"_yaron_{sha}", path)
     mod = importlib.util.module_from_spec(spec)
@@ -257,6 +257,9 @@ def load_commit(sha):
     mod.csv = FlushCsv()
     real_note = mod.note
     mod.note = lambda m: (real_note(m), log(m))[0]
+    mod._console_loaded_from = sha
+    mod._console_companions = list(companions_loaded)
+    log(f"console load_commit {sha}: companions={companions_loaded or ['(none)']}")
     return mod, src
 
 
@@ -367,16 +370,21 @@ def _run_code(program, entry, mod, src, secs, trim):
             )
             ctrl = mod.WallHoverControl(pitch_bias=trim, trim=trim_vec)
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
-            try:
-                reason, out_dir = mod.run_loop(
-                    drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
-                    fly=True, persist_trim=False, **kw,
-                )
-            except TypeError:
-                reason, out_dir = mod.run_loop(
-                    drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
-                    fly=True, **kw,
-                )
+            sig = inspect.signature(mod.run_loop)
+            call_kw = dict(kw)
+            if "persist_trim" in sig.parameters:
+                call_kw["persist_trim"] = False
+            if "fly" in sig.parameters:
+                call_kw["fly"] = True
+            log(
+                f"console run_loop sha={getattr(mod, '_console_loaded_from', '?')} "
+                f"companions={getattr(mod, '_console_companions', [])} "
+                f"persist_trim={call_kw.get('persist_trim', 'n/a')}"
+            )
+            reason, out_dir = mod.run_loop(
+                drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
+                **call_kw,
+            )
             if reason != "stop":
                 land_like_code()
     except BaseException as e:                           # also SystemExit from a program's die()
