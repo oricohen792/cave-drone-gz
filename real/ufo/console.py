@@ -482,7 +482,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <button id="rpp" onclick="playPause()" title="עצירה / המשך (P)">⏸ Pause</button>
   <button class="fr" onclick="step(1)" title="תמונה קדימה (→)">frame ▶</button>
   <button class="sec" onclick="seek(1)" title="שנייה קדימה (Shift+→)">1s ⏩</button>
-  <select id="rspd" onchange="$('rv').playbackRate=+this.value" title="מהירות"><option value="0.25">x0.25</option><option value="0.5">x0.5</option><option value="1" selected>x1</option><option value="2">x2</option></select>
+  <select id="rspd" onchange="setSpeed(this.value)" title="מהירות"><option value="f1">תמונה בשנייה</option><option value="f2">2 תמונות בשנייה</option><option value="f5">5 תמונות בשנייה</option><option value="0.1">x0.1</option><option value="0.25">x0.25</option><option value="0.5">x0.5</option><option value="1" selected>x1</option><option value="2">x2</option></select>
   <input id="rpos" type="range" min="0" max="1000" value="0" style="flex:1;width:auto" oninput="const v=$('rv'); if(isFinite(v.duration)) v.currentTime=this.value/1000*v.duration">
   <span id="rtime" class="num" style="min-width:90px"></span>
  </div></div>
@@ -513,7 +513,7 @@ if(VIEW){                // the server page opened on the PC that runs the conso
   .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
 }
 function runStop(){
- if(mode==='replay'){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else live(); return; }   // Play, or Stop = back to live
+ if(mode==='replay'){ const v=$('rv'); if(v.paused&&!stepTimer) playPause(); else live(); return; }   // Play, or Stop = back to live
  if(VIEW) return;
  if(isRunning){ key('land'); return; }
  if($('prog').value) post('/fly',{program:$('prog').value});          // no extra confirmation (Ori): the selected program is shown next to the button
@@ -521,13 +521,26 @@ function runStop(){
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
 let recLog=[], lastRef='', lastLogN=-1;
-function live(){ mode='live'; rec=null; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
+function live(){ stopSteps(); mode='live'; rec=null; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
 // replay controls: the video is 20 frames a second, one frame = 0.05 s
 const FRAME=0.05;
 function seek(sec){ const v=$('rv'); v.currentTime=Math.max(0,Math.min((v.duration||0),v.currentTime+sec)); }
-function step(n){ const v=$('rv'); v.pause(); seek(n*FRAME); }
-function playPause(){ const v=$('rv'); if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else v.pause(); }
-function rctlShow(){ const v=$('rv'); $('rpp').textContent=v.paused?'▶ Play':'⏸ Pause'; $('rpp').classList.toggle('on',!v.paused);
+function step(n){ const v=$('rv'); stopSteps(); v.pause(); seek(n*FRAME); rctlShow(); }
+// frame-by-frame playing: the browser cannot play slower than about x0.06, so here a timer steps one frame at a time
+let stepTimer=null, stepFps=0;
+function stopSteps(){ if(stepTimer){ clearInterval(stepTimer); stepTimer=null; } }
+function setSpeed(val){
+ const v=$('rv'); const wasPlaying=!v.paused||!!stepTimer; stopSteps();
+ if(val[0]==='f'){ stepFps=+val.slice(1); v.pause(); if(wasPlaying) startSteps(); }
+ else { stepFps=0; v.playbackRate=+val; if(wasPlaying) v.play(); }
+ rctlShow();
+}
+function startSteps(){ const v=$('rv'); stopSteps(); if(v.ended||v.currentTime>=v.duration-FRAME) v.currentTime=0;
+ stepTimer=setInterval(()=>{ if(v.currentTime>=v.duration-FRAME){ stopSteps(); rctlShow(); return; } v.currentTime=Math.min(v.duration,v.currentTime+FRAME); },1000/stepFps); rctlShow(); }
+function playPause(){ const v=$('rv');
+ if(stepFps){ if(stepTimer) stopSteps(); else startSteps(); rctlShow(); return; }
+ if(v.paused){ if(v.ended) v.currentTime=0; v.play(); } else v.pause(); }
+function rctlShow(){ const v=$('rv'); const playing=!v.paused||!!stepTimer; $('rpp').textContent=playing?'⏸ Pause':'▶ Play'; $('rpp').classList.toggle('on',playing);
  $('rtime').textContent=v.currentTime.toFixed(2)+' / '+(isFinite(v.duration)?v.duration.toFixed(2):'?')+' s';
  if(isFinite(v.duration)&&v.duration>0) $('rpos').value=Math.round(v.currentTime/v.duration*1000); }
 ['timeupdate','play','pause','seeked','loadedmetadata'].forEach(e=>$('rv').addEventListener(e,rctlShow));
@@ -581,7 +594,7 @@ function showRec(){
  const v=$('rv'); $('status').textContent='צפייה בריצה '+x.when+' | '+v.currentTime.toFixed(1)+' / '+(isFinite(v.duration)?v.duration.toFixed(1):'?')+' שניות'; $('status').style.color='#7fb0ff';
 }
 $('rv').addEventListener('timeupdate',()=>{ if(mode==='replay') showRec(); });
-const recBtn=()=>{ if(mode!=='replay') return; const v=$('rv'); $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; };
+const recBtn=()=>{ if(mode!=='replay') return; const v=$('rv'); const p=v.paused&&!stepTimer; $('fly').textContent=p?'Play':'Stop'; $('fly').style.background=p?'#2f6fed':'#b7791f'; };
 ['play','playing','pause','ended'].forEach(e=>$('rv').addEventListener(e,recBtn));
 $('rv').addEventListener('ended',()=>{ if(mode==='replay') showRec(); });
 function drawMix(r,p,t,y){
@@ -705,7 +718,7 @@ async function tick(){
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
   if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
-  if(mode==='replay'){ const v=$('rv'); $('fly').style.display=''; $('fly').textContent=v.paused?'Play':'Stop'; $('fly').style.background=v.paused?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
+  if(mode==='replay'){ const v=$('rv'); const pz=v.paused&&!stepTimer; $('fly').style.display=''; $('fly').textContent=pz?'Play':'Stop'; $('fly').style.background=pz?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
   if(VIEW){ viewTick(s); runs(); setTimeout(tick,300); return; }
   $('fly').style.display='';
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
