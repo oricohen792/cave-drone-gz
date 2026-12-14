@@ -293,11 +293,38 @@ def load_commit(sha):
         f.write(src)
     spec = importlib.util.spec_from_file_location(f"_yaron_{sha}", path)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    # helpers his code imports only inside a function (693c638a: takeoff_calibration in run_loop) are imported now,
+    # so their folder can be fixed below before they write anything
+    import ast as _ast
+    local = {n[:-3] for n in os.listdir(folder) if n.endswith(".py")} - CONSOLE_MODULES - {"wall_hover"}
+    todo, seen = [src], set()
+    while todo:
+        try:
+            tree = _ast.parse(todo.pop())
+        except SyntaxError:
+            continue
+        for node in _ast.walk(tree):
+            names = [a.name for a in node.names] if isinstance(node, _ast.Import) else \
+                    [node.module] if isinstance(node, _ast.ImportFrom) and node.module and not node.level else []
+            for nm in names:
+                nm = nm.split(".")[0]
+                if nm in local and nm not in seen and not nm.startswith("test"):
+                    seen.add(nm)
+                    try:
+                        importlib.import_module(nm)
+                        todo.append(open(os.path.join(folder, nm + ".py"), encoding="utf-8").read())
+                    except Exception as e:
+                        log(f"{nm} לא נטען מראש: {e!r}"[:160])
     # his code runs from _yaron/<sha>/ but must use the real folder: flights, results and trim.json (Yaron's file)
+    from pathlib import PurePath
     for m in [mod] + [sys.modules[n[:-3]] for n in os.listdir(folder) if n.endswith(".py") and n[:-3] in sys.modules
                       and n[:-3] not in CONSOLE_MODULES and getattr(sys.modules[n[:-3]], "__file__", "").startswith(folder)]:
+        for k, v in list(vars(m).items()):              # HERE, DEFAULT_STORE, ... that point into _yaron/<sha>
+            if isinstance(v, (str, PurePath)) and not k.startswith("__") and os.path.normcase(str(v)).startswith(os.path.normcase(folder)):
+                fixed = HERE + str(v)[len(folder):]
+                setattr(m, k, type(v)(fixed) if isinstance(v, PurePath) else fixed)
         if hasattr(m, "HERE"):
-            m.HERE = HERE
+            m.HERE = type(m.HERE)(HERE) if isinstance(m.HERE, PurePath) else HERE
         if hasattr(m, "TRIM_PATH"):
             old, m.TRIM_PATH = m.TRIM_PATH, os.path.join(HERE, "trim.json")
             for fn in vars(m).values():                  # defaults like load_trim(path=TRIM_PATH) were bound at import
@@ -343,9 +370,37 @@ def telemetry():
         time.sleep(0.15)
 
 
+def normalize_out(out_dir):
+    """A run that wrote results-style files (<name>.csv, <name>-frames/, <name>-reference.jpg; Yaron's takeoffcal) gets
+    the usual video.mp4 / log.csv / reference.jpg / frames next to them, so it is packed and replayed like every run."""
+    import glob as _g
+    name = os.path.basename(out_dir.rstrip("/\\"))
+    if not os.path.exists(os.path.join(out_dir, "log.csv")) and os.path.exists(os.path.join(out_dir, name + ".csv")):
+        shutil.copy(os.path.join(out_dir, name + ".csv"), os.path.join(out_dir, "log.csv"))
+    if not os.path.exists(os.path.join(out_dir, "reference.jpg")) and os.path.exists(os.path.join(out_dir, name + "-reference.jpg")):
+        shutil.copy(os.path.join(out_dir, name + "-reference.jpg"), os.path.join(out_dir, "reference.jpg"))
+    fr = os.path.join(out_dir, name + "-frames")
+    if not os.path.isdir(os.path.join(out_dir, "frames")) and os.path.isdir(fr):
+        shutil.copytree(fr, os.path.join(out_dir, "frames"))
+    files = sorted(_g.glob(os.path.join(out_dir, "frames", "*.jpg")))
+    if files and not os.path.exists(os.path.join(out_dir, "video.mp4")):
+        import cv2
+        vw = cv2.VideoWriter(os.path.join(out_dir, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
+        ts = [float(os.path.basename(f).split("_t")[1][:-4]) for f in files]
+        k = 0
+        for i in range(int(ts[-1] * 20) + 1):                # real time: each frame held until the next one
+            while k + 1 < len(files) and ts[k + 1] <= i / 20:
+                k += 1
+            im = cv2.imread(files[k])
+            if im is not None:
+                vw.write(cv2.resize(im, (320, 240)))
+        vw.release()
+
+
 def pack(entry, out_dir):
     """After landing: copy the run to results/<day>/ (h264 so it plays in a browser), add it to the flight log, push."""
     try:
+        normalize_out(out_dir)
         name = os.path.basename(out_dir); day = name[:8]
         dst = os.path.join(HERE, "results", day); os.makedirs(dst, exist_ok=True)
         src = os.path.join(out_dir, "video.mp4")
