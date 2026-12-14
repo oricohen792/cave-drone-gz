@@ -8105,5 +8105,28 @@
   ],
   "log": "20261214/20261214-134346-wallhover-log.json",
   "flow_video": "20261214/20261214-134346-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-134746-wallhover",
+  "when": "2026-12-14 13:47:45",
+  "program": "73bd81a8",
+  "commit": "73bd81a8",
+  "label": "73bd81a8 | 14/12 13:47 | ירון | Keep sticks zeroed on y-move abort after later thr overrides.",
+  "secs": 120.0,
+  "trim": 30,
+  "result": "y-move abort at t=0.54s (y=+14.0 px via t0; land)",
+  "held": "0.0s/120s",
+  "airtime": 8.2,
+  "video": "20261214/20261214-134746-wallhover.mp4",
+  "csv": "20261214/20261214-134746-wallhover.csv",
+  "reference": "20261214/20261214-134746-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-134746-wallhover-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-134746-wallhover-log.json",
+  "flow_video": "20261214/20261214-134746-wallhover-refnow.mp4"
  }
 ]
