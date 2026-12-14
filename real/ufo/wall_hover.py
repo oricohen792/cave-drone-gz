@@ -6,7 +6,7 @@ the current frame becomes the new reference (hard re-anchor) and control continu
 
 Takeoff: ARM motors if needed, then slowly ramp thr until picture-y moves (Y_CLIMB_PX);
 coast briefly, ease to hover_thr=ramp-HOVER_BELOW; lock y only when |vy| is calm.
-Default pitch-trim -30 (lean back). If the picture grows (closing), keep raising pitch-back
+Default pitch-trim -60 (lean back). If the picture grows (closing), keep raising pitch-back
 until scale actually backs off (drop from peak / negative vs), then hold; clear when s is calm.
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
@@ -18,8 +18,8 @@ Signs (front camera, same as vision_hold / rise10):
 
   python wall_hover.py --selftest
   python wall_hover.py --dry 20                 # motors off; live corrections from the camera
-  python wall_hover.py --fly 120 --pitch-trim -30
-  python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
+  python wall_hover.py --fly 120 --pitch-trim -60
+  python ufo_session.py wall_hover.py --fly 120 --pitch-trim -60
 
 Trim (learned lean against constant drift) is loaded/saved in trim.json.
 SPACE = motors off at once; any other key = land.
@@ -62,7 +62,7 @@ class WallHoverControl:
         limit=30,
         thr_limit=40,
         trim_limit=30,
-        pitch_bias=-30.0,  # lean back against forward creep
+        pitch_bias=-60.0,  # lean back against forward creep
         trim=(0.0, 0.0, 0.0),
         roll_limit_max=70,
         roll_push_rate=35.0,
@@ -354,7 +354,7 @@ ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock
 CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
 CLOSE_STEP = 4  # extra pitch-back units per step (negative pitch = lean back)
 CLOSE_STEP_S = 0.12
-CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias -30
+CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias -60
 CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push-back working
 CLOSE_VS_RELIEF = -0.08  # or scale rate clearly shrinking
 # During takeoff (ignore_y): fight wall/side drift harder — y is owned by the thr ramp.
@@ -861,7 +861,7 @@ def main():
             except ValueError:
                 pass
 
-    pitch_bias = arg("--pitch-trim", -30.0, float)
+    pitch_bias = arg("--pitch-trim", -60.0, float)
     settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
