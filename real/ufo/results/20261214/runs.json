@@ -10,7 +10,14 @@
   "held": "5.0 s of 5",
   "video": "20261213/20261213-151450-hover.mp4",
   "csv": "20261213/20261213-151450-hover.csv",
-  "commit": "a8a1bd1"
+  "commit": "a8a1bd1",
+  "timing": {
+   "decisions": 244,
+   "per_s": 27.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  },
+  "log": "20261213/20261213-151450-hover-log.json"
  },
  {
   "id": "20261213-152424-wallhover",
@@ -23,7 +30,14 @@
   "held": "2.7s/5s",
   "video": "20261213/20261213-152424-wallhover.mp4",
   "csv": "20261213/20261213-152424-wallhover.csv",
-  "commit": "62f2e82"
+  "commit": "62f2e82",
+  "timing": {
+   "decisions": 102,
+   "per_s": 15.5,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 110
+  },
+  "log": "20261213/20261213-152424-wallhover-log.json"
  },
  {
   "id": "20261213-153643-wallhover",
@@ -37,7 +51,14 @@
   "video": "20261213/20261213-153643-wallhover.mp4",
   "csv": "20261213/20261213-153643-wallhover.csv",
   "reference": "20261213/20261213-153643-wallhover-reference.jpg",
-  "commit": "f5dc063"
+  "commit": "f5dc063",
+  "timing": {
+   "decisions": 75,
+   "per_s": 16.8,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 100
+  },
+  "log": "20261213/20261213-153643-wallhover-log.json"
  },
  {
   "id": "20261213-154551-wallhover",
@@ -51,7 +72,14 @@
   "video": "20261213/20261213-154551-wallhover.mp4",
   "csv": "20261213/20261213-154551-wallhover.csv",
   "reference": "20261213/20261213-154551-wallhover-reference.jpg",
-  "commit": "0496c6b"
+  "commit": "0496c6b",
+  "timing": {
+   "decisions": 121,
+   "per_s": 17.8,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  },
+  "log": "20261213/20261213-154551-wallhover-log.json"
  },
  {
   "id": "20261213-154947-wallhover",
@@ -88,7 +116,13 @@
     "20261213/20261213-154947-wallhover-ref04.jpg"
    ]
   ],
-  "log": "20261213/20261213-154947-wallhover-log.json"
+  "log": "20261213/20261213-154947-wallhover-log.json",
+  "timing": {
+   "decisions": 77,
+   "per_s": 18.2,
+   "gap_med_ms": 65,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261213-163133-wallhover",
@@ -117,7 +151,13 @@
     3.36,
     "20261213/20261213-163133-wallhover-ref02.jpg"
    ]
-  ]
+  ],
+  "timing": {
+   "decisions": 85,
+   "per_s": 15.9,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261213-163638-wallhover",
@@ -219,7 +259,13 @@
     "20261213/20261213-163638-wallhover-ref20.jpg"
    ]
   ],
-  "log": "20261213/20261213-163638-wallhover-log.json"
+  "log": "20261213/20261213-163638-wallhover-log.json",
+  "timing": {
+   "decisions": 206,
+   "per_s": 17.4,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261213-170026-wallhover",
@@ -240,7 +286,13 @@
     "20261213/20261213-170026-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261213/20261213-170026-wallhover-log.json"
+  "log": "20261213/20261213-170026-wallhover-log.json",
+  "timing": {
+   "decisions": 419,
+   "per_s": 20.9,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261213-170355-refhover",
@@ -255,7 +307,13 @@
   "airtime": 11.3,
   "video": "20261213/20261213-170355-refhover.mp4",
   "csv": "20261213/20261213-170355-refhover.csv",
-  "log": "20261213/20261213-170355-refhover-log.json"
+  "log": "20261213/20261213-170355-refhover-log.json",
+  "timing": {
+   "decisions": 199,
+   "per_s": 20.9,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261213-170652-refhover",
@@ -270,7 +328,13 @@
   "airtime": 11.1,
   "video": "20261213/20261213-170652-refhover.mp4",
   "csv": "20261213/20261213-170652-refhover.csv",
-  "log": "20261213/20261213-170652-refhover-log.json"
+  "log": "20261213/20261213-170652-refhover-log.json",
+  "timing": {
+   "decisions": 238,
+   "per_s": 25.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261213-171211-wallhover",
@@ -297,7 +361,13 @@
     "20261213/20261213-171211-wallhover-ref01.jpg"
    ]
   ],
-  "log": "20261213/20261213-171211-wallhover-log.json"
+  "log": "20261213/20261213-171211-wallhover-log.json",
+  "timing": {
+   "decisions": 377,
+   "per_s": 23.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261213-171522-wallhover",
@@ -320,7 +390,13 @@
     "20261213/20261213-171522-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261213/20261213-171522-wallhover-log.json"
+  "log": "20261213/20261213-171522-wallhover-log.json",
+  "timing": {
+   "decisions": 149,
+   "per_s": 28.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261213-171546-wallhover",
@@ -343,7 +419,13 @@
     "20261213/20261213-171546-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261213/20261213-171546-wallhover-log.json"
+  "log": "20261213/20261213-171546-wallhover-log.json",
+  "timing": {
+   "decisions": 209,
+   "per_s": 26.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261213-171714-wallhover",
@@ -381,7 +463,13 @@
     "20261213/20261213-171714-wallhover-ref04.jpg"
    ]
   ],
-  "log": "20261213/20261213-171714-wallhover-log.json"
+  "log": "20261213/20261213-171714-wallhover-log.json",
+  "timing": {
+   "decisions": 85,
+   "per_s": 19.8,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-075640-wallhover",
@@ -604,7 +692,13 @@
     "20261214/20261214-075640-wallhover-ref50.jpg"
    ]
   ],
-  "log": "20261214/20261214-075640-wallhover-log.json"
+  "log": "20261214/20261214-075640-wallhover-log.json",
+  "timing": {
+   "decisions": 372,
+   "per_s": 22.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-083525-wallhover",
@@ -635,7 +729,13 @@
     "20261214/20261214-083525-wallhover-ref02.jpg"
    ]
   ],
-  "log": "20261214/20261214-083525-wallhover-log.json"
+  "log": "20261214/20261214-083525-wallhover-log.json",
+  "timing": {
+   "decisions": 110,
+   "per_s": 23.8,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-083559-wallhover",
@@ -666,7 +766,13 @@
     "20261214/20261214-083559-wallhover-ref02.jpg"
    ]
   ],
-  "log": "20261214/20261214-083559-wallhover-log.json"
+  "log": "20261214/20261214-083559-wallhover-log.json",
+  "timing": {
+   "decisions": 90,
+   "per_s": 19.1,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-084020-wallhover",
@@ -693,7 +799,13 @@
     "20261214/20261214-084020-wallhover-ref01.jpg"
    ]
   ],
-  "log": "20261214/20261214-084020-wallhover-log.json"
+  "log": "20261214/20261214-084020-wallhover-log.json",
+  "timing": {
+   "decisions": 364,
+   "per_s": 27.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-084243-wallhover",
@@ -720,7 +832,13 @@
     "20261214/20261214-084243-wallhover-ref01.jpg"
    ]
   ],
-  "log": "20261214/20261214-084243-wallhover-log.json"
+  "log": "20261214/20261214-084243-wallhover-log.json",
+  "timing": {
+   "decisions": 270,
+   "per_s": 27.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-084600-wallhover",
@@ -743,7 +861,13 @@
     "20261214/20261214-084600-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-084600-wallhover-log.json"
+  "log": "20261214/20261214-084600-wallhover-log.json",
+  "timing": {
+   "decisions": 391,
+   "per_s": 26.6,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-084634-refhover",
@@ -758,7 +882,13 @@
   "airtime": 13.0,
   "video": "20261214/20261214-084634-refhover.mp4",
   "csv": "20261214/20261214-084634-refhover.csv",
-  "log": "20261214/20261214-084634-refhover-log.json"
+  "log": "20261214/20261214-084634-refhover-log.json",
+  "timing": {
+   "decisions": 289,
+   "per_s": 25.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-084949-wallhover",
@@ -781,7 +911,13 @@
     "20261214/20261214-084949-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-084949-wallhover-log.json"
+  "log": "20261214/20261214-084949-wallhover-log.json",
+  "timing": {
+   "decisions": 336,
+   "per_s": 22.4,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-085030-wallhover",
@@ -804,7 +940,13 @@
     "20261214/20261214-085030-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-085030-wallhover-log.json"
+  "log": "20261214/20261214-085030-wallhover-log.json",
+  "timing": {
+   "decisions": 375,
+   "per_s": 24.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-085152-wallhover",
@@ -827,7 +969,13 @@
     "20261214/20261214-085152-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-085152-wallhover-log.json"
+  "log": "20261214/20261214-085152-wallhover-log.json",
+  "timing": {
+   "decisions": 352,
+   "per_s": 23.4,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-085232-wallhover",
@@ -1018,7 +1166,13 @@
     "20261214/20261214-085232-wallhover-ref42.jpg"
    ]
   ],
-  "log": "20261214/20261214-085232-wallhover-log.json"
+  "log": "20261214/20261214-085232-wallhover-log.json",
+  "timing": {
+   "decisions": 456,
+   "per_s": 19.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-085558-wallhover",
@@ -1041,7 +1195,13 @@
     "20261214/20261214-085558-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-085558-wallhover-log.json"
+  "log": "20261214/20261214-085558-wallhover-log.json",
+  "timing": {
+   "decisions": 406,
+   "per_s": 27.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-085629-wallhover",
@@ -1064,7 +1224,13 @@
     "20261214/20261214-085629-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-085629-wallhover-log.json"
+  "log": "20261214/20261214-085629-wallhover-log.json",
+  "timing": {
+   "decisions": 290,
+   "per_s": 19.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-090143-wallhover",
@@ -1091,7 +1257,13 @@
     "20261214/20261214-090143-wallhover-ref01.jpg"
    ]
   ],
-  "log": "20261214/20261214-090143-wallhover-log.json"
+  "log": "20261214/20261214-090143-wallhover-log.json",
+  "timing": {
+   "decisions": 225,
+   "per_s": 21.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-090353-refhover",
@@ -1106,7 +1278,13 @@
   "airtime": 18.4,
   "video": "20261214/20261214-090353-refhover.mp4",
   "csv": "20261214/20261214-090353-refhover.csv",
-  "log": "20261214/20261214-090353-refhover-log.json"
+  "log": "20261214/20261214-090353-refhover-log.json",
+  "timing": {
+   "decisions": 453,
+   "per_s": 27.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-090504-wallhover",
@@ -1129,7 +1307,13 @@
     "20261214/20261214-090504-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-090504-wallhover-log.json"
+  "log": "20261214/20261214-090504-wallhover-log.json",
+  "timing": {
+   "decisions": 142,
+   "per_s": 27.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-090526-wallhover",
@@ -1152,7 +1336,13 @@
     "20261214/20261214-090526-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-090526-wallhover-log.json"
+  "log": "20261214/20261214-090526-wallhover-log.json",
+  "timing": {
+   "decisions": 297,
+   "per_s": 22.7,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-090830-wallhover",
@@ -1599,7 +1789,13 @@
     "20261214/20261214-090830-wallhover-ref106.jpg"
    ]
   ],
-  "log": "20261214/20261214-090830-wallhover-log.json"
+  "log": "20261214/20261214-090830-wallhover-log.json",
+  "timing": {
+   "decisions": 169,
+   "per_s": 11.3,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 150
+  }
  },
  {
   "id": "20261214-091254-wallhover",
@@ -2042,7 +2238,13 @@
     "20261214/20261214-091254-wallhover-ref105.jpg"
    ]
   ],
-  "log": "20261214/20261214-091254-wallhover-log.json"
+  "log": "20261214/20261214-091254-wallhover-log.json",
+  "timing": {
+   "decisions": 200,
+   "per_s": 12.0,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 190
+  }
  },
  {
   "id": "20261214-091347-wallhover",
@@ -2369,7 +2571,13 @@
     "20261214/20261214-091347-wallhover-ref76.jpg"
    ]
   ],
-  "log": "20261214/20261214-091347-wallhover-log.json"
+  "log": "20261214/20261214-091347-wallhover-log.json",
+  "timing": {
+   "decisions": 101,
+   "per_s": 6.0,
+   "gap_med_ms": 155,
+   "gap_p90_ms": 290
+  }
  },
  {
   "id": "20261214-091521-wallhover",
@@ -2680,7 +2888,13 @@
     "20261214/20261214-091521-wallhover-ref72.jpg"
    ]
   ],
-  "log": "20261214/20261214-091521-wallhover-log.json"
+  "log": "20261214/20261214-091521-wallhover-log.json",
+  "timing": {
+   "decisions": 160,
+   "per_s": 11.4,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 260
+  }
  },
  {
   "id": "20261214-092535-wallhover",
@@ -3087,7 +3301,13 @@
     "20261214/20261214-092535-wallhover-ref96.jpg"
    ]
   ],
-  "log": "20261214/20261214-092535-wallhover-log.json"
+  "log": "20261214/20261214-092535-wallhover-log.json",
+  "timing": {
+   "decisions": 179,
+   "per_s": 16.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 130
+  }
  },
  {
   "id": "20261214-093151-wallhover",
@@ -3226,7 +3446,13 @@
     "20261214/20261214-093151-wallhover-ref29.jpg"
    ]
   ],
-  "log": "20261214/20261214-093151-wallhover-log.json"
+  "log": "20261214/20261214-093151-wallhover-log.json",
+  "timing": {
+   "decisions": 307,
+   "per_s": 17.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-093500-wallhover",
@@ -3405,7 +3631,13 @@
     "20261214/20261214-093500-wallhover-ref39.jpg"
    ]
   ],
-  "log": "20261214/20261214-093500-wallhover-log.json"
+  "log": "20261214/20261214-093500-wallhover-log.json",
+  "timing": {
+   "decisions": 190,
+   "per_s": 10.5,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 240
+  }
  },
  {
   "id": "20261214-094042-wallhover",
@@ -3492,7 +3724,13 @@
     "20261214/20261214-094042-wallhover-ref16.jpg"
    ]
   ],
-  "log": "20261214/20261214-094042-wallhover-log.json"
+  "log": "20261214/20261214-094042-wallhover-log.json",
+  "timing": {
+   "decisions": 232,
+   "per_s": 12.7,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-094202-wallhover",
@@ -3731,7 +3969,13 @@
     "20261214/20261214-094202-wallhover-ref54.jpg"
    ]
   ],
-  "log": "20261214/20261214-094202-wallhover-log.json"
+  "log": "20261214/20261214-094202-wallhover-log.json",
+  "timing": {
+   "decisions": 108,
+   "per_s": 6.0,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 340
+  }
  },
  {
   "id": "20261214-094700-wallhover",
@@ -4034,7 +4278,13 @@
     "20261214/20261214-094700-wallhover-ref70.jpg"
    ]
   ],
-  "log": "20261214/20261214-094700-wallhover-log.json"
+  "log": "20261214/20261214-094700-wallhover-log.json",
+  "timing": {
+   "decisions": 106,
+   "per_s": 5.8,
+   "gap_med_ms": 160,
+   "gap_p90_ms": 320
+  }
  },
  {
   "id": "20261214-095119-wallhover",
@@ -4177,7 +4427,13 @@
     "20261214/20261214-095119-wallhover-ref30.jpg"
    ]
   ],
-  "log": "20261214/20261214-095119-wallhover-log.json"
+  "log": "20261214/20261214-095119-wallhover-log.json",
+  "timing": {
+   "decisions": 133,
+   "per_s": 7.3,
+   "gap_med_ms": 95,
+   "gap_p90_ms": 270
+  }
  },
  {
   "id": "20261214-100428-wallhover",
@@ -4348,7 +4604,13 @@
     "20261214/20261214-100428-wallhover-ref37.jpg"
    ]
   ],
-  "log": "20261214/20261214-100428-wallhover-log.json"
+  "log": "20261214/20261214-100428-wallhover-log.json",
+  "timing": {
+   "decisions": 73,
+   "per_s": 14.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 150
+  }
  },
  {
   "id": "20261214-101247-wallhover",
@@ -4415,7 +4677,13 @@
     "20261214/20261214-101247-wallhover-ref11.jpg"
    ]
   ],
-  "log": "20261214/20261214-101247-wallhover-log.json"
+  "log": "20261214/20261214-101247-wallhover-log.json",
+  "timing": {
+   "decisions": 204,
+   "per_s": 9.8,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 130
+  }
  },
  {
   "id": "20261214-101436-wallhover",
@@ -4474,7 +4742,13 @@
     "20261214/20261214-101436-wallhover-ref09.jpg"
    ]
   ],
-  "log": "20261214/20261214-101436-wallhover-log.json"
+  "log": "20261214/20261214-101436-wallhover-log.json",
+  "timing": {
+   "decisions": 86,
+   "per_s": 12.6,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-101838-wallhover",
@@ -4497,7 +4771,13 @@
     "20261214/20261214-101838-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-101838-wallhover-log.json"
+  "log": "20261214/20261214-101838-wallhover-log.json",
+  "timing": {
+   "decisions": 313,
+   "per_s": 25.4,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-102139-wallhover",
@@ -4520,7 +4800,13 @@
     "20261214/20261214-102139-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-102139-wallhover-log.json"
+  "log": "20261214/20261214-102139-wallhover-log.json",
+  "timing": {
+   "decisions": 104,
+   "per_s": 17.0,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-102811-wallhover",
@@ -4595,7 +4881,13 @@
     "20261214/20261214-102811-wallhover-ref13.jpg"
    ]
   ],
-  "log": "20261214/20261214-102811-wallhover-log.json"
+  "log": "20261214/20261214-102811-wallhover-log.json",
+  "timing": {
+   "decisions": 377,
+   "per_s": 22.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-103131-wallhover",
@@ -4618,7 +4910,13 @@
     "20261214/20261214-103131-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-103131-wallhover-log.json"
+  "log": "20261214/20261214-103131-wallhover-log.json",
+  "timing": {
+   "decisions": 401,
+   "per_s": 24.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-103353-wallhover",
@@ -4641,7 +4939,13 @@
     "20261214/20261214-103353-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-103353-wallhover-log.json"
+  "log": "20261214/20261214-103353-wallhover-log.json",
+  "timing": {
+   "decisions": 414,
+   "per_s": 27.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-103929-wallhover",
@@ -4664,7 +4968,13 @@
     "20261214/20261214-103929-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-103929-wallhover-log.json"
+  "log": "20261214/20261214-103929-wallhover-log.json",
+  "timing": {
+   "decisions": 342,
+   "per_s": 27.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-104029-wallhover",
@@ -4855,7 +5165,13 @@
     "20261214/20261214-104029-wallhover-ref42.jpg"
    ]
   ],
-  "log": "20261214/20261214-104029-wallhover-log.json"
+  "log": "20261214/20261214-104029-wallhover-log.json",
+  "timing": {
+   "decisions": 134,
+   "per_s": 13.6,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 200
+  }
  },
  {
   "id": "20261214-104411-wallhover",
@@ -5302,7 +5618,13 @@
     "20261214/20261214-104411-wallhover-ref106.jpg"
    ]
   ],
-  "log": "20261214/20261214-104411-wallhover-log.json"
+  "log": "20261214/20261214-104411-wallhover-log.json",
+  "timing": {
+   "decisions": 425,
+   "per_s": 14.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 190
+  }
  },
  {
   "id": "20261214-104818-wallhover",
@@ -5361,7 +5683,13 @@
     "20261214/20261214-104818-wallhover-ref09.jpg"
    ]
   ],
-  "log": "20261214/20261214-104818-wallhover-log.json"
+  "log": "20261214/20261214-104818-wallhover-log.json",
+  "timing": {
+   "decisions": 128,
+   "per_s": 17.1,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-104859-wallhover",
@@ -5412,7 +5740,13 @@
     "20261214/20261214-104859-wallhover-ref07.jpg"
    ]
   ],
-  "log": "20261214/20261214-104859-wallhover-log.json"
+  "log": "20261214/20261214-104859-wallhover-log.json",
+  "timing": {
+   "decisions": 188,
+   "per_s": 16.3,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-124759-wallhover",
@@ -5567,7 +5901,13 @@
    ]
   ],
   "log": "20261214/20261214-124759-wallhover-log.json",
-  "flow_video": "20261214/20261214-124759-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-124759-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 114,
+   "per_s": 12.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 250
+  }
  },
  {
   "id": "20261214-124646-wallhover",
@@ -5954,7 +6294,13 @@
    ]
   ],
   "log": "20261214/20261214-124646-wallhover-log.json",
-  "flow_video": "20261214/20261214-124646-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-124646-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 952,
+   "per_s": 19.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-125454-wallhover",
@@ -6065,7 +6411,13 @@
    ]
   ],
   "log": "20261214/20261214-125454-wallhover-log.json",
-  "flow_video": "20261214/20261214-125454-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-125454-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 182,
+   "per_s": 17.1,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-125223-wallhover",
@@ -6344,7 +6696,13 @@
    ]
   ],
   "log": "20261214/20261214-125223-wallhover-log.json",
-  "flow_video": "20261214/20261214-125223-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-125223-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 2881,
+   "per_s": 23.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-125704-wallhover",
@@ -6519,7 +6877,13 @@
    ]
   ],
   "log": "20261214/20261214-125704-wallhover-log.json",
-  "flow_video": "20261214/20261214-125704-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-125704-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 348,
+   "per_s": 16.4,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-130440-wallhover",
@@ -6738,7 +7102,13 @@
    ]
   ],
   "log": "20261214/20261214-130440-wallhover-log.json",
-  "flow_video": "20261214/20261214-130440-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-130440-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 249,
+   "per_s": 13.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 180
+  }
  },
  {
   "id": "20261214-130714-wallhover",
@@ -6905,7 +7275,13 @@
    ]
   ],
   "log": "20261214/20261214-130714-wallhover-log.json",
-  "flow_video": "20261214/20261214-130714-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-130714-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 77,
+   "per_s": 8.3,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 270
+  }
  },
  {
   "id": "20261214-131310-wallhover",
@@ -6996,7 +7372,13 @@
    ]
   ],
   "log": "20261214/20261214-131310-wallhover-log.json",
-  "flow_video": "20261214/20261214-131310-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-131310-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 50,
+   "per_s": 9.9,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 200
+  }
  },
  {
   "id": "20261214-131325-wallhover",
@@ -7035,7 +7417,13 @@
    ]
   ],
   "log": "20261214/20261214-131325-wallhover-log.json",
-  "flow_video": "20261214/20261214-131325-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-131325-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 12,
+   "per_s": 10.3,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 210
+  }
  },
  {
   "id": "20261214-132356-wallhover",
@@ -7150,7 +7538,13 @@
    ]
   ],
   "log": "20261214/20261214-132356-wallhover-log.json",
-  "flow_video": "20261214/20261214-132356-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-132356-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 197,
+   "per_s": 14.2,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 150
+  }
  },
  {
   "id": "20261214-132451-wallhover",
@@ -7233,7 +7627,13 @@
    ]
   ],
   "log": "20261214/20261214-132451-wallhover-log.json",
-  "flow_video": "20261214/20261214-132451-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-132451-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 65,
+   "per_s": 12.7,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 170
+  }
  },
  {
   "id": "20261214-133103-wallhover",
@@ -7444,7 +7844,13 @@
    ]
   ],
   "log": "20261214/20261214-133103-wallhover-log.json",
-  "flow_video": "20261214/20261214-133103-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-133103-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 319,
+   "per_s": 14.1,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 170
+  }
  },
  {
   "id": "20261214-133138-wallhover",
@@ -7675,7 +8081,13 @@
    ]
   ],
   "log": "20261214/20261214-133138-wallhover-log.json",
-  "flow_video": "20261214/20261214-133138-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-133138-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 85,
+   "per_s": 8.8,
+   "gap_med_ms": 115,
+   "gap_p90_ms": 210
+  }
  },
  {
   "id": "20261214-133721-wallhover",
@@ -7846,7 +8258,13 @@
    ]
   ],
   "log": "20261214/20261214-133721-wallhover-log.json",
-  "flow_video": "20261214/20261214-133721-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-133721-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 612,
+   "per_s": 21.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-134240-wallhover",
@@ -7909,7 +8327,13 @@
    ]
   ],
   "log": "20261214/20261214-134240-wallhover-log.json",
-  "flow_video": "20261214/20261214-134240-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-134240-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 169,
+   "per_s": 15.0,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-134346-wallhover",
@@ -8104,7 +8528,13 @@
    ]
   ],
   "log": "20261214/20261214-134346-wallhover-log.json",
-  "flow_video": "20261214/20261214-134346-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-134346-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 383,
+   "per_s": 14.5,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 130
+  }
  },
  {
   "id": "20261214-134746-wallhover",
@@ -8127,7 +8557,13 @@
    ]
   ],
   "log": "20261214/20261214-134746-wallhover-log.json",
-  "flow_video": "20261214/20261214-134746-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-134746-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 12,
+   "per_s": 22.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-135114-wallhover",
@@ -8210,7 +8646,13 @@
    ]
   ],
   "log": "20261214/20261214-135114-wallhover-log.json",
-  "flow_video": "20261214/20261214-135114-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135114-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 200,
+   "per_s": 11.6,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 130
+  }
  },
  {
   "id": "20261214-135158-wallhover",
@@ -8232,7 +8674,13 @@
    ]
   ],
   "log": "20261214/20261214-135158-wallhover-log.json",
-  "flow_video": "20261214/20261214-135158-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135158-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 377,
+   "per_s": 23.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-135158-wallhover",
@@ -8255,7 +8703,13 @@
    ]
   ],
   "log": "20261214/20261214-135158-wallhover-log.json",
-  "flow_video": "20261214/20261214-135158-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135158-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 377,
+   "per_s": 23.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-135225-wallhover",
@@ -8326,7 +8780,13 @@
    ]
   ],
   "log": "20261214/20261214-135225-wallhover-log.json",
-  "flow_video": "20261214/20261214-135225-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135225-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 345,
+   "per_s": 17.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-135207-wallhover",
@@ -8348,7 +8808,13 @@
     "20261214/20261214-135207-wallhover-ref00.jpg"
    ]
   ],
-  "log": "20261214/20261214-135207-wallhover-log.json"
+  "log": "20261214/20261214-135207-wallhover-log.json",
+  "timing": {
+   "decisions": 574,
+   "per_s": 22.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-135335-wallhover",
@@ -8375,7 +8841,13 @@
    ]
   ],
   "log": "20261214/20261214-135335-wallhover-log.json",
-  "flow_video": "20261214/20261214-135335-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135335-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 22,
+   "per_s": 18.6,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-135426-wallhover",
@@ -8414,7 +8886,13 @@
    ]
   ],
   "log": "20261214/20261214-135426-wallhover-log.json",
-  "flow_video": "20261214/20261214-135426-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135426-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 23,
+   "per_s": 17.8,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-135514-wallhover",
@@ -8545,7 +9023,13 @@
    ]
   ],
   "log": "20261214/20261214-135514-wallhover-log.json",
-  "flow_video": "20261214/20261214-135514-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135514-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 121,
+   "per_s": 8.2,
+   "gap_med_ms": 100,
+   "gap_p90_ms": 210
+  }
  },
  {
   "id": "20261214-135659-wallhover",
@@ -8572,7 +9056,13 @@
    ]
   ],
   "log": "20261214/20261214-135659-wallhover-log.json",
-  "flow_video": "20261214/20261214-135659-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135659-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 26,
+   "per_s": 21.0,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-135954-wallhover",
@@ -8595,7 +9085,13 @@
    ]
   ],
   "log": "20261214/20261214-135954-wallhover-log.json",
-  "flow_video": "20261214/20261214-135954-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-135954-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 88,
+   "per_s": 19.6,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-140115-wallhover",
@@ -8618,7 +9114,13 @@
    ]
   ],
   "log": "20261214/20261214-140115-wallhover-log.json",
-  "flow_video": "20261214/20261214-140115-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-140115-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 57,
+   "per_s": 19.7,
+   "gap_med_ms": 55,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-140131-wallhover",
@@ -8645,7 +9147,13 @@
    ]
   ],
   "log": "20261214/20261214-140131-wallhover-log.json",
-  "flow_video": "20261214/20261214-140131-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-140131-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 24,
+   "per_s": 29.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 40
+  }
  },
  {
   "id": "20261214-140842-lift",
@@ -8672,7 +9180,13 @@
    ]
   ],
   "log": "20261214/20261214-140842-lift-log.json",
-  "flow_video": "20261214/20261214-140842-lift-refnow.mp4"
+  "flow_video": "20261214/20261214-140842-lift-refnow.mp4",
+  "timing": {
+   "decisions": 85,
+   "per_s": 13.4,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 130
+  }
  },
  {
   "id": "20261214-140914-chancheck",
@@ -8703,7 +9217,13 @@
    ]
   ],
   "log": "20261214/20261214-140914-chancheck-log.json",
-  "flow_video": "20261214/20261214-140914-chancheck-refnow.mp4"
+  "flow_video": "20261214/20261214-140914-chancheck-refnow.mp4",
+  "timing": {
+   "decisions": 86,
+   "per_s": 14.2,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 120
+  }
  },
  {
   "id": "20261214-142419-hop",
@@ -8726,7 +9246,13 @@
    ]
   ],
   "log": "20261214/20261214-142419-hop-log.json",
-  "flow_video": "20261214/20261214-142419-hop-refnow.mp4"
+  "flow_video": "20261214/20261214-142419-hop-refnow.mp4",
+  "timing": {
+   "decisions": 65,
+   "per_s": 13.5,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-142647-hop",
@@ -8749,7 +9275,13 @@
    ]
   ],
   "log": "20261214/20261214-142647-hop-log.json",
-  "flow_video": "20261214/20261214-142647-hop-refnow.mp4"
+  "flow_video": "20261214/20261214-142647-hop-refnow.mp4",
+  "timing": {
+   "decisions": 90,
+   "per_s": 18.6,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-143326-manual",
@@ -8771,7 +9303,19 @@
   "airtime": 5.1,
   "csv": "20261214/20261214-143326-manual.csv",
   "reference": "20261214/20261214-143326-manual-reference.jpg",
-  "log": "20261214/20261214-143326-manual-log.json"
+  "log": "20261214/20261214-143326-manual-log.json",
+  "timing": {
+   "decisions": 91,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  },
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-143326-manual-ref00.jpg"
+   ]
+  ]
  },
  {
   "id": "20261214-143326-manual",
@@ -8801,7 +9345,13 @@
    ]
   ],
   "log": "20261214/20261214-143326-manual-log.json",
-  "flow_video": "20261214/20261214-143326-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143326-manual-refnow.mp4",
+  "timing": {
+   "decisions": 91,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-143401-manual",
@@ -8831,7 +9381,13 @@
    ]
   ],
   "log": "20261214/20261214-143401-manual-log.json",
-  "flow_video": "20261214/20261214-143401-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143401-manual-refnow.mp4",
+  "timing": {
+   "decisions": 71,
+   "per_s": 15.7,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-143413-manual",
@@ -8861,7 +9417,13 @@
    ]
   ],
   "log": "20261214/20261214-143413-manual-log.json",
-  "flow_video": "20261214/20261214-143413-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143413-manual-refnow.mp4",
+  "timing": {
+   "decisions": 70,
+   "per_s": 14.4,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-143522-manual",
@@ -8891,7 +9453,13 @@
    ]
   ],
   "log": "20261214/20261214-143522-manual-log.json",
-  "flow_video": "20261214/20261214-143522-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143522-manual-refnow.mp4",
+  "timing": {
+   "decisions": 90,
+   "per_s": 18.3,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-143545-manual",
@@ -8921,7 +9489,13 @@
    ]
   ],
   "log": "20261214/20261214-143545-manual-log.json",
-  "flow_video": "20261214/20261214-143545-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143545-manual-refnow.mp4",
+  "timing": {
+   "decisions": 91,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-143613-manual",
@@ -8951,7 +9525,13 @@
    ]
   ],
   "log": "20261214/20261214-143613-manual-log.json",
-  "flow_video": "20261214/20261214-143613-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143613-manual-refnow.mp4",
+  "timing": {
+   "decisions": 89,
+   "per_s": 18.4,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-143637-manual",
@@ -8981,7 +9561,13 @@
    ]
   ],
   "log": "20261214/20261214-143637-manual-log.json",
-  "flow_video": "20261214/20261214-143637-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143637-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-143707-manual",
@@ -9011,7 +9597,13 @@
    ]
   ],
   "log": "20261214/20261214-143707-manual-log.json",
-  "flow_video": "20261214/20261214-143707-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143707-manual-refnow.mp4",
+  "timing": {
+   "decisions": 109,
+   "per_s": 18.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-143740-manual",
@@ -9041,7 +9633,13 @@
    ]
   ],
   "log": "20261214/20261214-143740-manual-log.json",
-  "flow_video": "20261214/20261214-143740-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143740-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-143845-manual",
@@ -9071,7 +9669,13 @@
    ]
   ],
   "log": "20261214/20261214-143845-manual-log.json",
-  "flow_video": "20261214/20261214-143845-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143845-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-143908-manual",
@@ -9101,7 +9705,13 @@
    ]
   ],
   "log": "20261214/20261214-143908-manual-log.json",
-  "flow_video": "20261214/20261214-143908-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143908-manual-refnow.mp4",
+  "timing": {
+   "decisions": 91,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-143932-manual",
@@ -9131,7 +9741,13 @@
    ]
   ],
   "log": "20261214/20261214-143932-manual-log.json",
-  "flow_video": "20261214/20261214-143932-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-143932-manual-refnow.mp4",
+  "timing": {
+   "decisions": 80,
+   "per_s": 13.7,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-144236-manual",
@@ -9161,7 +9777,13 @@
    ]
   ],
   "log": "20261214/20261214-144236-manual-log.json",
-  "flow_video": "20261214/20261214-144236-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144236-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-144328-manual",
@@ -9191,7 +9813,13 @@
    ]
   ],
   "log": "20261214/20261214-144328-manual-log.json",
-  "flow_video": "20261214/20261214-144328-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144328-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-144424-manual",
@@ -9221,7 +9849,13 @@
    ]
   ],
   "log": "20261214/20261214-144424-manual-log.json",
-  "flow_video": "20261214/20261214-144424-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144424-manual-refnow.mp4",
+  "timing": {
+   "decisions": 87,
+   "per_s": 14.8,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-144448-manual",
@@ -9251,7 +9885,13 @@
    ]
   ],
   "log": "20261214/20261214-144448-manual-log.json",
-  "flow_video": "20261214/20261214-144448-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144448-manual-refnow.mp4",
+  "timing": {
+   "decisions": 108,
+   "per_s": 18.4,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-144557-manual",
@@ -9281,7 +9921,13 @@
    ]
   ],
   "log": "20261214/20261214-144557-manual-log.json",
-  "flow_video": "20261214/20261214-144557-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144557-manual-refnow.mp4",
+  "timing": {
+   "decisions": 101,
+   "per_s": 17.2,
+   "gap_med_ms": 55,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-144640-manual",
@@ -9311,7 +9957,13 @@
    ]
   ],
   "log": "20261214/20261214-144640-manual-log.json",
-  "flow_video": "20261214/20261214-144640-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144640-manual-refnow.mp4",
+  "timing": {
+   "decisions": 75,
+   "per_s": 15.4,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-144701-manual",
@@ -9341,7 +9993,13 @@
    ]
   ],
   "log": "20261214/20261214-144701-manual-log.json",
-  "flow_video": "20261214/20261214-144701-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144701-manual-refnow.mp4",
+  "timing": {
+   "decisions": 91,
+   "per_s": 18.5,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-144717-manual",
@@ -9371,7 +10029,13 @@
    ]
   ],
   "log": "20261214/20261214-144717-manual-log.json",
-  "flow_video": "20261214/20261214-144717-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144717-manual-refnow.mp4",
+  "timing": {
+   "decisions": 92,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-144732-manual",
@@ -9401,7 +10065,13 @@
    ]
   ],
   "log": "20261214/20261214-144732-manual-log.json",
-  "flow_video": "20261214/20261214-144732-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144732-manual-refnow.mp4",
+  "timing": {
+   "decisions": 91,
+   "per_s": 18.7,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-144744-manual",
@@ -9431,7 +10101,13 @@
    ]
   ],
   "log": "20261214/20261214-144744-manual-log.json",
-  "flow_video": "20261214/20261214-144744-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144744-manual-refnow.mp4",
+  "timing": {
+   "decisions": 139,
+   "per_s": 17.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-144826-manual",
@@ -9461,7 +10137,13 @@
    ]
   ],
   "log": "20261214/20261214-144826-manual-log.json",
-  "flow_video": "20261214/20261214-144826-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-144826-manual-refnow.mp4",
+  "timing": {
+   "decisions": 146,
+   "per_s": 18.5,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-145242-manual",
@@ -9491,7 +10173,13 @@
    ]
   ],
   "log": "20261214/20261214-145242-manual-log.json",
-  "flow_video": "20261214/20261214-145242-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145242-manual-refnow.mp4",
+  "timing": {
+   "decisions": 146,
+   "per_s": 18.6,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-145329-manual",
@@ -9521,7 +10209,13 @@
    ]
   ],
   "log": "20261214/20261214-145329-manual-log.json",
-  "flow_video": "20261214/20261214-145329-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145329-manual-refnow.mp4",
+  "timing": {
+   "decisions": 147,
+   "per_s": 18.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-145455-manual",
@@ -9551,7 +10245,13 @@
    ]
   ],
   "log": "20261214/20261214-145455-manual-log.json",
-  "flow_video": "20261214/20261214-145455-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145455-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-145635-manual",
@@ -9581,7 +10281,13 @@
    ]
   ],
   "log": "20261214/20261214-145635-manual-log.json",
-  "flow_video": "20261214/20261214-145635-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145635-manual-refnow.mp4",
+  "timing": {
+   "decisions": 116,
+   "per_s": 19.8,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-145701-manual",
@@ -9611,7 +10317,13 @@
    ]
   ],
   "log": "20261214/20261214-145701-manual-log.json",
-  "flow_video": "20261214/20261214-145701-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145701-manual-refnow.mp4",
+  "timing": {
+   "decisions": 106,
+   "per_s": 18.1,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-145729-manual",
@@ -9641,7 +10353,13 @@
    ]
   ],
   "log": "20261214/20261214-145729-manual-log.json",
-  "flow_video": "20261214/20261214-145729-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145729-manual-refnow.mp4",
+  "timing": {
+   "decisions": 155,
+   "per_s": 26.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-145755-manual",
@@ -9671,7 +10389,13 @@
    ]
   ],
   "log": "20261214/20261214-145755-manual-log.json",
-  "flow_video": "20261214/20261214-145755-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145755-manual-refnow.mp4",
+  "timing": {
+   "decisions": 115,
+   "per_s": 19.8,
+   "gap_med_ms": 65,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-145812-manual",
@@ -9701,7 +10425,13 @@
    ]
   ],
   "log": "20261214/20261214-145812-manual-log.json",
-  "flow_video": "20261214/20261214-145812-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-145812-manual-refnow.mp4",
+  "timing": {
+   "decisions": 163,
+   "per_s": 27.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-150410-manual",
@@ -9731,7 +10461,13 @@
    ]
   ],
   "log": "20261214/20261214-150410-manual-log.json",
-  "flow_video": "20261214/20261214-150410-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-150410-manual-refnow.mp4",
+  "timing": {
+   "decisions": 148,
+   "per_s": 25.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-150456-manual",
@@ -9761,7 +10497,13 @@
    ]
   ],
   "log": "20261214/20261214-150456-manual-log.json",
-  "flow_video": "20261214/20261214-150456-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-150456-manual-refnow.mp4",
+  "timing": {
+   "decisions": 102,
+   "per_s": 17.3,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-150539-manual",
@@ -9791,7 +10533,13 @@
    ]
   ],
   "log": "20261214/20261214-150539-manual-log.json",
-  "flow_video": "20261214/20261214-150539-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-150539-manual-refnow.mp4",
+  "timing": {
+   "decisions": 83,
+   "per_s": 14.2,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 140
+  }
  },
  {
   "id": "20261214-150557-manual",
@@ -9821,7 +10569,13 @@
    ]
   ],
   "log": "20261214/20261214-150557-manual-log.json",
-  "flow_video": "20261214/20261214-150557-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-150557-manual-refnow.mp4",
+  "timing": {
+   "decisions": 132,
+   "per_s": 19.3,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-151254-manual",
@@ -9851,7 +10605,13 @@
    ]
   ],
   "log": "20261214/20261214-151254-manual-log.json",
-  "flow_video": "20261214/20261214-151254-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151254-manual-refnow.mp4",
+  "timing": {
+   "decisions": 123,
+   "per_s": 21.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-151352-manual",
@@ -9881,7 +10641,13 @@
    ]
   ],
   "log": "20261214/20261214-151352-manual-log.json",
-  "flow_video": "20261214/20261214-151352-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151352-manual-refnow.mp4",
+  "timing": {
+   "decisions": 163,
+   "per_s": 27.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-151423-manual",
@@ -9911,7 +10677,13 @@
    ]
   ],
   "log": "20261214/20261214-151423-manual-log.json",
-  "flow_video": "20261214/20261214-151423-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151423-manual-refnow.mp4",
+  "timing": {
+   "decisions": 104,
+   "per_s": 17.8,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-151450-manual",
@@ -9941,7 +10713,13 @@
    ]
   ],
   "log": "20261214/20261214-151450-manual-log.json",
-  "flow_video": "20261214/20261214-151450-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151450-manual-refnow.mp4",
+  "timing": {
+   "decisions": 144,
+   "per_s": 24.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-151512-manual",
@@ -9971,7 +10749,13 @@
    ]
   ],
   "log": "20261214/20261214-151512-manual-log.json",
-  "flow_video": "20261214/20261214-151512-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151512-manual-refnow.mp4",
+  "timing": {
+   "decisions": 97,
+   "per_s": 16.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 140
+  }
  },
  {
   "id": "20261214-151555-manual",
@@ -10001,7 +10785,13 @@
    ]
   ],
   "log": "20261214/20261214-151555-manual-log.json",
-  "flow_video": "20261214/20261214-151555-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151555-manual-refnow.mp4",
+  "timing": {
+   "decisions": 135,
+   "per_s": 23.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-151633-manual",
@@ -10031,7 +10821,13 @@
    ]
   ],
   "log": "20261214/20261214-151633-manual-log.json",
-  "flow_video": "20261214/20261214-151633-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151633-manual-refnow.mp4",
+  "timing": {
+   "decisions": 161,
+   "per_s": 27.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-151708-manual",
@@ -10061,7 +10857,13 @@
    ]
   ],
   "log": "20261214/20261214-151708-manual-log.json",
-  "flow_video": "20261214/20261214-151708-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151708-manual-refnow.mp4",
+  "timing": {
+   "decisions": 126,
+   "per_s": 21.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-151739-manual",
@@ -10091,7 +10893,13 @@
    ]
   ],
   "log": "20261214/20261214-151739-manual-log.json",
-  "flow_video": "20261214/20261214-151739-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151739-manual-refnow.mp4",
+  "timing": {
+   "decisions": 97,
+   "per_s": 16.6,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-151808-manual",
@@ -10121,7 +10929,13 @@
    ]
   ],
   "log": "20261214/20261214-151808-manual-log.json",
-  "flow_video": "20261214/20261214-151808-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151808-manual-refnow.mp4",
+  "timing": {
+   "decisions": 134,
+   "per_s": 22.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-151837-manual",
@@ -10151,7 +10965,13 @@
    ]
   ],
   "log": "20261214/20261214-151837-manual-log.json",
-  "flow_video": "20261214/20261214-151837-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151837-manual-refnow.mp4",
+  "timing": {
+   "decisions": 115,
+   "per_s": 19.6,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-151921-manual",
@@ -10181,7 +11001,13 @@
    ]
   ],
   "log": "20261214/20261214-151921-manual-log.json",
-  "flow_video": "20261214/20261214-151921-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-151921-manual-refnow.mp4",
+  "timing": {
+   "decisions": 109,
+   "per_s": 18.6,
+   "gap_med_ms": 75,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-152002-manual",
@@ -10211,7 +11037,13 @@
    ]
   ],
   "log": "20261214/20261214-152002-manual-log.json",
-  "flow_video": "20261214/20261214-152002-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152002-manual-refnow.mp4",
+  "timing": {
+   "decisions": 104,
+   "per_s": 17.9,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-152123-manual",
@@ -10241,7 +11073,13 @@
    ]
   ],
   "log": "20261214/20261214-152123-manual-log.json",
-  "flow_video": "20261214/20261214-152123-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152123-manual-refnow.mp4",
+  "timing": {
+   "decisions": 68,
+   "per_s": 11.6,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 200
+  }
  },
  {
   "id": "20261214-152204-manual",
@@ -10271,7 +11109,13 @@
    ]
   ],
   "log": "20261214/20261214-152204-manual-log.json",
-  "flow_video": "20261214/20261214-152204-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152204-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.6,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-152235-manual",
@@ -10301,7 +11145,13 @@
    ]
   ],
   "log": "20261214/20261214-152235-manual-log.json",
-  "flow_video": "20261214/20261214-152235-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152235-manual-refnow.mp4",
+  "timing": {
+   "decisions": 149,
+   "per_s": 25.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-152316-manual",
@@ -10331,7 +11181,13 @@
    ]
   ],
   "log": "20261214/20261214-152316-manual-log.json",
-  "flow_video": "20261214/20261214-152316-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152316-manual-refnow.mp4",
+  "timing": {
+   "decisions": 105,
+   "per_s": 17.9,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-152457-manual",
@@ -10361,7 +11217,13 @@
    ]
   ],
   "log": "20261214/20261214-152457-manual-log.json",
-  "flow_video": "20261214/20261214-152457-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152457-manual-refnow.mp4",
+  "timing": {
+   "decisions": 164,
+   "per_s": 28.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-152717-manual",
@@ -10391,7 +11253,13 @@
    ]
   ],
   "log": "20261214/20261214-152717-manual-log.json",
-  "flow_video": "20261214/20261214-152717-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152717-manual-refnow.mp4",
+  "timing": {
+   "decisions": 107,
+   "per_s": 18.3,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-152728-manual",
@@ -10421,7 +11289,13 @@
    ]
   ],
   "log": "20261214/20261214-152728-manual-log.json",
-  "flow_video": "20261214/20261214-152728-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-152728-manual-refnow.mp4",
+  "timing": {
+   "decisions": 110,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-153042-wallhover",
@@ -10540,7 +11414,13 @@
    ]
   ],
   "log": "20261214/20261214-153042-wallhover-log.json",
-  "flow_video": "20261214/20261214-153042-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-153042-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 74,
+   "per_s": 12.8,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 170
+  }
  },
  {
   "id": "20261214-153420-wallhover",
@@ -10899,7 +11779,13 @@
    ]
   ],
   "log": "20261214/20261214-153420-wallhover-log.json",
-  "flow_video": "20261214/20261214-153420-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-153420-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 576,
+   "per_s": 15.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 180
+  }
  },
  {
   "id": "20261214-153525-manual",
@@ -10929,7 +11815,13 @@
    ]
   ],
   "log": "20261214/20261214-153525-manual-log.json",
-  "flow_video": "20261214/20261214-153525-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-153525-manual-refnow.mp4",
+  "timing": {
+   "decisions": 102,
+   "per_s": 17.5,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-153719-manual",
@@ -10959,7 +11851,13 @@
    ]
   ],
   "log": "20261214/20261214-153719-manual-log.json",
-  "flow_video": "20261214/20261214-153719-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-153719-manual-refnow.mp4",
+  "timing": {
+   "decisions": 123,
+   "per_s": 21.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-153750-manual",
@@ -10989,7 +11887,13 @@
    ]
   ],
   "log": "20261214/20261214-153750-manual-log.json",
-  "flow_video": "20261214/20261214-153750-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-153750-manual-refnow.mp4",
+  "timing": {
+   "decisions": 97,
+   "per_s": 20.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-153803-manual",
@@ -11019,7 +11923,13 @@
    ]
   ],
   "log": "20261214/20261214-153803-manual-log.json",
-  "flow_video": "20261214/20261214-153803-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-153803-manual-refnow.mp4",
+  "timing": {
+   "decisions": 90,
+   "per_s": 18.5,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-153814-manual",
@@ -11049,7 +11959,13 @@
    ]
   ],
   "log": "20261214/20261214-153814-manual-log.json",
-  "flow_video": "20261214/20261214-153814-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-153814-manual-refnow.mp4",
+  "timing": {
+   "decisions": 119,
+   "per_s": 24.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-154025-manual",
@@ -11079,7 +11995,13 @@
    ]
   ],
   "log": "20261214/20261214-154025-manual-log.json",
-  "flow_video": "20261214/20261214-154025-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154025-manual-refnow.mp4",
+  "timing": {
+   "decisions": 124,
+   "per_s": 25.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-154258-manual",
@@ -11109,7 +12031,13 @@
    ]
   ],
   "log": "20261214/20261214-154258-manual-log.json",
-  "flow_video": "20261214/20261214-154258-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154258-manual-refnow.mp4",
+  "timing": {
+   "decisions": 81,
+   "per_s": 24.3,
+   "gap_med_ms": 35,
+   "gap_p90_ms": 80
+  }
  },
  {
   "id": "20261214-154440-manual",
@@ -11140,7 +12068,13 @@
    ]
   ],
   "log": "20261214/20261214-154440-manual-log.json",
-  "flow_video": "20261214/20261214-154440-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154440-manual-refnow.mp4",
+  "timing": {
+   "decisions": 85,
+   "per_s": 19.2,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-154636-manual",
@@ -11172,7 +12106,13 @@
    ]
   ],
   "log": "20261214/20261214-154636-manual-log.json",
-  "flow_video": "20261214/20261214-154636-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154636-manual-refnow.mp4",
+  "timing": {
+   "decisions": 130,
+   "per_s": 22.1,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-154842-manual",
@@ -11204,7 +12144,13 @@
    ]
   ],
   "log": "20261214/20261214-154842-manual-log.json",
-  "flow_video": "20261214/20261214-154842-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154842-manual-refnow.mp4",
+  "timing": {
+   "decisions": 60,
+   "per_s": 15.4,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-154907-manual",
@@ -11236,7 +12182,13 @@
    ]
   ],
   "log": "20261214/20261214-154907-manual-log.json",
-  "flow_video": "20261214/20261214-154907-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154907-manual-refnow.mp4",
+  "timing": {
+   "decisions": 73,
+   "per_s": 18.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 70
+  }
  },
  {
   "id": "20261214-154926-manual",
@@ -11268,7 +12220,13 @@
    ]
   ],
   "log": "20261214/20261214-154926-manual-log.json",
-  "flow_video": "20261214/20261214-154926-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154926-manual-refnow.mp4",
+  "timing": {
+   "decisions": 73,
+   "per_s": 18.7,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-154957-manual",
@@ -11300,7 +12258,13 @@
    ]
   ],
   "log": "20261214/20261214-154957-manual-log.json",
-  "flow_video": "20261214/20261214-154957-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-154957-manual-refnow.mp4",
+  "timing": {
+   "decisions": 65,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-155015-manual",
@@ -11332,7 +12296,13 @@
    ]
   ],
   "log": "20261214/20261214-155015-manual-log.json",
-  "flow_video": "20261214/20261214-155015-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155015-manual-refnow.mp4",
+  "timing": {
+   "decisions": 73,
+   "per_s": 18.8,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-155305-manual",
@@ -11364,7 +12334,13 @@
    ]
   ],
   "log": "20261214/20261214-155305-manual-log.json",
-  "flow_video": "20261214/20261214-155305-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155305-manual-refnow.mp4",
+  "timing": {
+   "decisions": 73,
+   "per_s": 18.7,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-155340-manual",
@@ -11396,7 +12372,13 @@
    ]
   ],
   "log": "20261214/20261214-155340-manual-log.json",
-  "flow_video": "20261214/20261214-155340-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155340-manual-refnow.mp4",
+  "timing": {
+   "decisions": 35,
+   "per_s": 10.9,
+   "gap_med_ms": 80,
+   "gap_p90_ms": 200
+  }
  },
  {
   "id": "20261214-155352-manual",
@@ -11428,7 +12410,13 @@
    ]
   ],
   "log": "20261214/20261214-155352-manual-log.json",
-  "flow_video": "20261214/20261214-155352-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155352-manual-refnow.mp4",
+  "timing": {
+   "decisions": 73,
+   "per_s": 20.9,
+   "gap_med_ms": 20,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-155454-manual",
@@ -11460,7 +12448,13 @@
    ]
   ],
   "log": "20261214/20261214-155454-manual-log.json",
-  "flow_video": "20261214/20261214-155454-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155454-manual-refnow.mp4",
+  "timing": {
+   "decisions": 67,
+   "per_s": 19.0,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 60
+  }
  },
  {
   "id": "20261214-155711-manual",
@@ -11492,7 +12486,13 @@
    ]
   ],
   "log": "20261214/20261214-155711-manual-log.json",
-  "flow_video": "20261214/20261214-155711-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155711-manual-refnow.mp4",
+  "timing": {
+   "decisions": 66,
+   "per_s": 15.3,
+   "gap_med_ms": 90,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-155747-manual",
@@ -11524,7 +12524,13 @@
    ]
   ],
   "log": "20261214/20261214-155747-manual-log.json",
-  "flow_video": "20261214/20261214-155747-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155747-manual-refnow.mp4",
+  "timing": {
+   "decisions": 70,
+   "per_s": 17.2,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-155800-manual",
@@ -11556,7 +12562,13 @@
    ]
   ],
   "log": "20261214/20261214-155800-manual-log.json",
-  "flow_video": "20261214/20261214-155800-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155800-manual-refnow.mp4",
+  "timing": {
+   "decisions": 121,
+   "per_s": 28.3,
+   "gap_med_ms": 30,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-155909-manual",
@@ -11588,7 +12600,13 @@
    ]
   ],
   "log": "20261214/20261214-155909-manual-log.json",
-  "flow_video": "20261214/20261214-155909-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155909-manual-refnow.mp4",
+  "timing": {
+   "decisions": 81,
+   "per_s": 16.5,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-155924-manual",
@@ -11620,7 +12638,13 @@
    ]
   ],
   "log": "20261214/20261214-155924-manual-log.json",
-  "flow_video": "20261214/20261214-155924-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155924-manual-refnow.mp4",
+  "timing": {
+   "decisions": 141,
+   "per_s": 24.0,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-155951-manual",
@@ -11652,7 +12676,13 @@
    ]
   ],
   "log": "20261214/20261214-155951-manual-log.json",
-  "flow_video": "20261214/20261214-155951-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-155951-manual-refnow.mp4",
+  "timing": {
+   "decisions": 78,
+   "per_s": 17.7,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 100
+  }
  },
  {
   "id": "20261214-160022-manual",
@@ -11684,7 +12714,13 @@
    ]
   ],
   "log": "20261214/20261214-160022-manual-log.json",
-  "flow_video": "20261214/20261214-160022-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-160022-manual-refnow.mp4",
+  "timing": {
+   "decisions": 77,
+   "per_s": 17.3,
+   "gap_med_ms": 70,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-160327-wallhover",
@@ -11707,7 +12743,93 @@
    ]
   ],
   "log": "20261214/20261214-160327-wallhover-log.json",
-  "flow_video": "20261214/20261214-160327-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-160327-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 74,
+   "per_s": 16.1,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 100,
+   "proc_med_ms": 919,
+   "proc_p95_ms": 978,
+   "age_med_ms": 1079,
+   "age_p95_ms": 1753
+  },
+  "dec_frames": [
+   "00001_t0000.00.jpg",
+   "00002_t0000.03.jpg",
+   "00003_t0000.07.jpg",
+   "00004_t0000.11.jpg",
+   "00005_t0000.14.jpg",
+   "00006_t0000.18.jpg",
+   "00007_t0000.21.jpg",
+   "00008_t0000.25.jpg",
+   "00009_t0000.30.jpg",
+   "00010_t0000.32.jpg",
+   "00011_t0000.36.jpg",
+   "00012_t0000.39.jpg",
+   "00013_t0000.42.jpg",
+   "00014_t0000.47.jpg",
+   "00015_t0000.50.jpg",
+   "00016_t0000.53.jpg",
+   "00017_t0000.58.jpg",
+   "00018_t0000.70.jpg",
+   "00019_t0000.87.jpg",
+   "00020_t0001.11.jpg",
+   "00021_t0001.29.jpg",
+   "00022_t0001.36.jpg",
+   "00023_t0001.40.jpg",
+   "00024_t0001.46.jpg",
+   "00025_t0001.47.jpg",
+   "00026_t0001.50.jpg",
+   "00027_t0001.55.jpg",
+   "00028_t0001.58.jpg",
+   "00029_t0001.61.jpg",
+   "00030_t0001.66.jpg",
+   "00031_t0001.69.jpg",
+   "00032_t0001.72.jpg",
+   "00033_t0001.76.jpg",
+   "00034_t0001.86.jpg",
+   "00035_t0001.87.jpg",
+   "00036_t0001.90.jpg",
+   "00037_t0001.94.jpg",
+   "00038_t0002.00.jpg",
+   "00039_t0002.01.jpg",
+   "00040_t0002.04.jpg",
+   "00041_t0002.08.jpg",
+   "00042_t0002.12.jpg",
+   "00043_t0002.15.jpg",
+   "00044_t0002.19.jpg",
+   "00045_t0002.22.jpg",
+   "00046_t0002.27.jpg",
+   "00047_t0002.32.jpg",
+   "00048_t0002.35.jpg",
+   "00049_t0002.45.jpg",
+   "00050_t0002.55.jpg",
+   "00051_t0002.65.jpg",
+   "00052_t0002.74.jpg",
+   "00053_t0002.84.jpg",
+   "00054_t0002.92.jpg",
+   "00055_t0003.05.jpg",
+   "00056_t0003.09.jpg",
+   "00057_t0003.21.jpg",
+   "00058_t0003.32.jpg",
+   "00059_t0003.41.jpg",
+   "00060_t0003.49.jpg",
+   "00061_t0003.58.jpg",
+   "00062_t0003.68.jpg",
+   "00063_t0003.78.jpg",
+   "00064_t0003.88.jpg",
+   "00065_t0003.97.jpg",
+   "00066_t0004.17.jpg",
+   "00067_t0004.22.jpg",
+   "00068_t0004.28.jpg",
+   "00069_t0004.33.jpg",
+   "00070_t0004.38.jpg",
+   "00071_t0004.44.jpg",
+   "00072_t0004.50.jpg",
+   "00073_t0004.54.jpg",
+   "00074_t0004.60.jpg"
+  ]
  },
  {
   "id": "20261214-160500-wallhover",
@@ -11738,7 +12860,67 @@
    ]
   ],
   "log": "20261214/20261214-160500-wallhover-log.json",
-  "flow_video": "20261214/20261214-160500-wallhover-refnow.mp4"
+  "flow_video": "20261214/20261214-160500-wallhover-refnow.mp4",
+  "timing": {
+   "decisions": 48,
+   "per_s": 17.9,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 90,
+   "proc_med_ms": 9,
+   "proc_p95_ms": 663,
+   "age_med_ms": 156,
+   "age_p95_ms": 1123
+  },
+  "dec_frames": [
+   "00001_t0000.00.jpg",
+   "00002_t0000.02.jpg",
+   "00003_t0000.06.jpg",
+   "00004_t0000.12.jpg",
+   "00005_t0000.23.jpg",
+   "00006_t0000.25.jpg",
+   "00007_t0000.29.jpg",
+   "00008_t0000.33.jpg",
+   "00009_t0000.38.jpg",
+   "00010_t0000.44.jpg",
+   "00011_t0000.49.jpg",
+   "00012_t0000.55.jpg",
+   "00013_t0000.60.jpg",
+   "00014_t0000.66.jpg",
+   "00015_t0000.71.jpg",
+   "00016_t0000.76.jpg",
+   "00017_t0000.82.jpg",
+   "00018_t0000.91.jpg",
+   "00019_t0000.98.jpg",
+   "00020_t0001.05.jpg",
+   "00021_t0001.11.jpg",
+   "00022_t0001.17.jpg",
+   "00023_t0001.19.jpg",
+   "00024_t0001.26.jpg",
+   "00025_t0001.30.jpg",
+   "00026_t0001.35.jpg",
+   "00027_t0001.42.jpg",
+   "00028_t0001.47.jpg",
+   "00029_t0001.51.jpg",
+   "00030_t0001.56.jpg",
+   "00031_t0001.62.jpg",
+   "00032_t0001.67.jpg",
+   "00033_t0001.71.jpg",
+   "00034_t0001.75.jpg",
+   "00035_t0001.84.jpg",
+   "00036_t0001.92.jpg",
+   "00037_t0002.02.jpg",
+   "00038_t0002.11.jpg",
+   "00039_t0002.19.jpg",
+   "00040_t0002.21.jpg",
+   "00041_t0002.25.jpg",
+   "00042_t0002.31.jpg",
+   "00043_t0002.38.jpg",
+   "00044_t0002.48.jpg",
+   "00045_t0002.55.jpg",
+   "00046_t0002.57.jpg",
+   "00047_t0002.61.jpg",
+   "00048_t0002.68.jpg"
+  ]
  },
  {
   "id": "20261214-160823-manual",
@@ -11770,7 +12952,13 @@
    ]
   ],
   "log": "20261214/20261214-160823-manual-log.json",
-  "flow_video": "20261214/20261214-160823-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-160823-manual-refnow.mp4",
+  "timing": {
+   "decisions": 86,
+   "per_s": 19.9,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-160837-manual",
@@ -11802,7 +12990,13 @@
    ]
   ],
   "log": "20261214/20261214-160837-manual-log.json",
-  "flow_video": "20261214/20261214-160837-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-160837-manual-refnow.mp4",
+  "timing": {
+   "decisions": 122,
+   "per_s": 27.8,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 50
+  }
  },
  {
   "id": "20261214-160851-manual",
@@ -11834,7 +13028,13 @@
    ]
   ],
   "log": "20261214/20261214-160851-manual-log.json",
-  "flow_video": "20261214/20261214-160851-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-160851-manual-refnow.mp4",
+  "timing": {
+   "decisions": 95,
+   "per_s": 21.5,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-160905-manual",
@@ -11866,7 +13066,13 @@
    ]
   ],
   "log": "20261214/20261214-160905-manual-log.json",
-  "flow_video": "20261214/20261214-160905-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-160905-manual-refnow.mp4",
+  "timing": {
+   "decisions": 96,
+   "per_s": 21.9,
+   "gap_med_ms": 40,
+   "gap_p90_ms": 90
+  }
  },
  {
   "id": "20261214-161111-manual",
@@ -11898,6 +13104,101 @@
    ]
   ],
   "log": "20261214/20261214-161111-manual-log.json",
-  "flow_video": "20261214/20261214-161111-manual-refnow.mp4"
+  "flow_video": "20261214/20261214-161111-manual-refnow.mp4",
+  "timing": {
+   "decisions": 87,
+   "per_s": 19.7,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 90
+  }
+ },
+ {
+  "id": "20261214-180637-wallhover",
+  "when": "2026-12-14 18:06:36",
+  "program": "e4e84d18",
+  "commit": "e4e84d18",
+  "label": "e4e84d18 | 14/12 18:04 | ירון | Fix false liftoff/hover confirmation and capture-time replay watchdogs.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "no usable absolute measurement for 1.0s (camera_age=0.04s)",
+  "held": "0.0s/120s",
+  "airtime": 9.7,
+  "video": "20261214/20261214-180637-wallhover.mp4",
+  "csv": "20261214/20261214-180637-wallhover.csv",
+  "reference": "20261214/20261214-180637-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-180637-wallhover-ref00.jpg"
+   ]
+  ],
+  "dec_frames": [
+   "00001_t0000.00.jpg",
+   "00002_t0000.20.jpg",
+   "00003_t0000.29.jpg",
+   "00004_t0000.40.jpg",
+   "00005_t0000.50.jpg",
+   "00006_t0000.58.jpg",
+   "00007_t0000.60.jpg",
+   "00008_t0000.69.jpg",
+   "00009_t0000.79.jpg",
+   "00010_t0000.89.jpg",
+   "00011_t0001.00.jpg",
+   "00012_t0001.08.jpg",
+   "00013_t0001.10.jpg",
+   "00014_t0001.18.jpg",
+   "00015_t0001.26.jpg",
+   "00016_t0001.28.jpg",
+   "00017_t0001.37.jpg",
+   "00018_t0001.48.jpg",
+   "00019_t0001.56.jpg",
+   "00020_t0001.58.jpg",
+   "00021_t0001.66.jpg",
+   "00022_t0001.76.jpg",
+   "00023_t0001.87.jpg",
+   "00024_t0001.95.jpg",
+   "00025_t0002.00.jpg",
+   "00026_t0002.06.jpg",
+   "00027_t0002.14.jpg",
+   "00028_t0002.25.jpg",
+   "00029_t0002.35.jpg",
+   "00030_t0002.43.jpg",
+   "00031_t0002.45.jpg",
+   "00032_t0002.53.jpg",
+   "00033_t0002.55.jpg",
+   "00034_t0002.63.jpg",
+   "00035_t0002.74.jpg",
+   "00036_t0002.82.jpg",
+   "00037_t0002.84.jpg",
+   "00038_t0002.92.jpg",
+   "00039_t0003.04.jpg",
+   "00040_t0003.06.jpg",
+   "00041_t0003.12.jpg",
+   "00042_t0003.23.jpg",
+   "00043_t0003.41.jpg",
+   "00044_t0003.51.jpg",
+   "00045_t0003.61.jpg",
+   "00046_t0003.70.jpg",
+   "00047_t0003.80.jpg",
+   "00048_t0003.90.jpg",
+   "00049_t0004.00.jpg",
+   "00050_t0004.08.jpg",
+   "00051_t0004.10.jpg",
+   "00052_t0004.18.jpg",
+   "00053_t0004.29.jpg",
+   "00054_t0004.39.jpg"
+  ],
+  "timing": {
+   "decisions": 212,
+   "per_s": 48.1,
+   "gap_med_ms": 20,
+   "gap_p90_ms": 20,
+   "proc_med_ms": 8,
+   "proc_p95_ms": 107,
+   "age_med_ms": 77,
+   "age_p95_ms": 203
+  },
+  "log": "20261214/20261214-180637-wallhover-log.json",
+  "flow_video": "20261214/20261214-180637-wallhover-refnow.mp4"
  }
 ]
