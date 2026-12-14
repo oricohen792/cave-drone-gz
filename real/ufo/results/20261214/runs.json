@@ -6906,5 +6906,96 @@
   ],
   "log": "20261214/20261214-130714-wallhover-log.json",
   "flow_video": "20261214/20261214-130714-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-131310-wallhover",
+  "when": "2026-12-14 13:13:09",
+  "program": "dee5df89",
+  "commit": "dee5df89",
+  "label": "dee5df89 | 14/12 13:06 | ירון | Actually remove takeoff pitch=0 and apply close_extra on the ground.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "0.2s/120s",
+  "airtime": 12.9,
+  "video": "20261214/20261214-131310-wallhover.mp4",
+  "csv": "20261214/20261214-131310-wallhover.csv",
+  "reference": "20261214/20261214-131310-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-131310-wallhover-ref00.jpg"
+   ],
+   [
+    0.79,
+    "20261214/20261214-131310-wallhover-ref01.jpg"
+   ],
+   [
+    0.98,
+    "20261214/20261214-131310-wallhover-ref02.jpg"
+   ],
+   [
+    1.25,
+    "20261214/20261214-131310-wallhover-ref03.jpg"
+   ],
+   [
+    1.45,
+    "20261214/20261214-131310-wallhover-ref04.jpg"
+   ],
+   [
+    1.52,
+    "20261214/20261214-131310-wallhover-ref05.jpg"
+   ],
+   [
+    1.57,
+    "20261214/20261214-131310-wallhover-ref06.jpg"
+   ],
+   [
+    1.7,
+    "20261214/20261214-131310-wallhover-ref07.jpg"
+   ],
+   [
+    1.8,
+    "20261214/20261214-131310-wallhover-ref08.jpg"
+   ],
+   [
+    2.01,
+    "20261214/20261214-131310-wallhover-ref09.jpg"
+   ],
+   [
+    2.21,
+    "20261214/20261214-131310-wallhover-ref10.jpg"
+   ],
+   [
+    2.42,
+    "20261214/20261214-131310-wallhover-ref11.jpg"
+   ],
+   [
+    2.61,
+    "20261214/20261214-131310-wallhover-ref12.jpg"
+   ],
+   [
+    2.81,
+    "20261214/20261214-131310-wallhover-ref13.jpg"
+   ],
+   [
+    3.0,
+    "20261214/20261214-131310-wallhover-ref14.jpg"
+   ],
+   [
+    3.26,
+    "20261214/20261214-131310-wallhover-ref15.jpg"
+   ],
+   [
+    3.52,
+    "20261214/20261214-131310-wallhover-ref16.jpg"
+   ],
+   [
+    5.07,
+    "20261214/20261214-131310-wallhover-ref17.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-131310-wallhover-log.json",
+  "flow_video": "20261214/20261214-131310-wallhover-refnow.mp4"
  }
 ]
