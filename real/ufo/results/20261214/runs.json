@@ -8128,5 +8128,88 @@
   ],
   "log": "20261214/20261214-134746-wallhover-log.json",
   "flow_video": "20261214/20261214-134746-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-135114-wallhover",
+  "when": "2026-12-14 13:51:13",
+  "program": "62f08b48",
+  "commit": "62f08b48",
+  "label": "62f08b48 | 14/12 13:50 | ירון | On first y-move, cut motors immediately like SPACE.",
+  "secs": 120.0,
+  "trim": 30,
+  "result": "stop",
+  "held": "0.0s/120s",
+  "airtime": 21.5,
+  "video": "20261214/20261214-135114-wallhover.mp4",
+  "csv": "20261214/20261214-135114-wallhover.csv",
+  "reference": "20261214/20261214-135114-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-135114-wallhover-ref00.jpg"
+   ],
+   [
+    0.72,
+    "20261214/20261214-135114-wallhover-ref01.jpg"
+   ],
+   [
+    0.93,
+    "20261214/20261214-135114-wallhover-ref02.jpg"
+   ],
+   [
+    1.12,
+    "20261214/20261214-135114-wallhover-ref03.jpg"
+   ],
+   [
+    1.27,
+    "20261214/20261214-135114-wallhover-ref04.jpg"
+   ],
+   [
+    1.62,
+    "20261214/20261214-135114-wallhover-ref05.jpg"
+   ],
+   [
+    1.8,
+    "20261214/20261214-135114-wallhover-ref06.jpg"
+   ],
+   [
+    2.07,
+    "20261214/20261214-135114-wallhover-ref07.jpg"
+   ],
+   [
+    2.25,
+    "20261214/20261214-135114-wallhover-ref08.jpg"
+   ],
+   [
+    2.47,
+    "20261214/20261214-135114-wallhover-ref09.jpg"
+   ],
+   [
+    15.42,
+    "20261214/20261214-135114-wallhover-ref10.jpg"
+   ],
+   [
+    15.76,
+    "20261214/20261214-135114-wallhover-ref11.jpg"
+   ],
+   [
+    16.1,
+    "20261214/20261214-135114-wallhover-ref12.jpg"
+   ],
+   [
+    16.45,
+    "20261214/20261214-135114-wallhover-ref13.jpg"
+   ],
+   [
+    16.83,
+    "20261214/20261214-135114-wallhover-ref14.jpg"
+   ],
+   [
+    17.2,
+    "20261214/20261214-135114-wallhover-ref15.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-135114-wallhover-log.json",
+  "flow_video": "20261214/20261214-135114-wallhover-refnow.mp4"
  }
 ]
