@@ -1,12 +1,15 @@
 """Wall hover (phase 3): lock a front-camera wall reference at takeoff start, hold with clamped PD + trim.
 
 Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| is nearly zero, then
-lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
-the current frame becomes the new reference (hard re-anchor) and control continues.
+lock a fresh altitude reference and enable full x/y/s hold.
 
-Takeoff: ARM, hold thr CLIMB_THR (+60) until picture-y moves; PD pitch/roll active (no forced
-pitch 0). On y-move: brief cut to STOP_CLIMB_THR (-20) for STOP_CLIMB_AFTER_S to kill the rise,
-then restore FLOAT_THR (~+10) so +pitch can still push toward the wall (tilt needs gas).
+Match failures stay invalid (no synthetic x=0,y=0,s=1). Vision runs on a worker thread; the
+control loop uses a monotonic clock and the latest measurement with an explicit age.
+Image scale is monocular and may track distant scenery — see conf_s / documentation in
+wall_hover_vision.py. Persistent tracking loss triggers a safe land (not a false hover).
+
+Takeoff: ARM, hold thr CLIMB_THR (+60) until |picture-y| moves; PD pitch/roll active.
+On y-move: brief cut to STOP_CLIMB_THR (-20) for STOP_CLIMB_AFTER_S, then FLOAT_THR (+10).
 Stay on FLOAT_THR until altitude lock; then thr = hover_thr + PD. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
@@ -14,13 +17,15 @@ Signs (front camera, same as vision_hold / rise10):
   picture right (x > 0)  -> drone drifted left  -> roll right  (+)
   picture down  (y > 0)  -> drone climbed       -> throttle down (-)
   picture grows (s > 1)  -> drone came closer   -> pitch back    (-)
+  (scale→distance is approximate; low conf_s means do not trust physical range)
 
   python wall_hover.py --selftest
-  python wall_hover.py --dry 20                 # motors off; live corrections from the camera
+  python wall_hover.py --dry 20
   python wall_hover.py --fly 120 --pitch-trim 0
-  python ufo_session.py wall_hover.py --fly 120 --pitch-trim 0
+  python wall_hover.py --fly 120 --load-trim
+  python wall_hover_replay.py --compare
 
-Trim (learned lean against constant drift) is loaded/saved in trim.json.
+Trim defaults to zeros for diagnostic flights. Pass --load-trim to restore trim.json.
 SPACE = motors off at once; any other key = land.
 """
 from __future__ import annotations
@@ -35,9 +40,15 @@ import time
 import cv2
 import numpy as np
 
+from wall_hover_vision import TrackingState, VisionWorker, ReferenceTracker
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRIM_PATH = os.path.join(HERE, "trim.json")
 DEFAULT_MATCHER = os.path.join(HERE, "wall_flow_v3.py")
+
+# Tracking failure → safe land (flight 153420 had ~1.1s consecutive match loss).
+TRACK_LOST_LAND_S = 1.0
+MEASUREMENT_STALE_MS = 250.0
 
 
 class WallHoverControl:
@@ -98,8 +109,12 @@ class WallHoverControl:
         self.vel[:] = 0
         self.roll_push = 0.0
 
-    def step(self, x, y, s, dt):
-        """-> (roll, pitch, thr) stick offsets from 128, and a measurement dict."""
+    def step(self, x, y, s, dt, learn_trim=True, scale_weight=1.0):
+        """-> (roll, pitch, thr) stick offsets from 128, and a measurement dict.
+
+        learn_trim: False on invalid/unconfirmed measurements (do not write trim).
+        scale_weight: 0..1 monocular scale confidence — reduces pitch from s when low.
+        """
         cur = np.array([float(x), float(y), float(s)], dtype=float)
         if self.prev is not None and dt > 0.02:
             raw_v = (cur - self.prev) / dt
@@ -109,13 +124,14 @@ class WallHoverControl:
 
         ex = self._dz(x, self.dead_px)
         ey = self._dz(y, self.dead_px)
-        es = self._dz(s - 1.0, self.dead_s)
+        es = self._dz(s - 1.0, self.dead_s) * float(np.clip(scale_weight, 0.0, 1.0))
         vx, vy, vs = self.vel
 
         if dt > 0:
-            # Integrate residual image velocity into trim (same idea as vision_hold front camera).
-            self.trim += self.ki * np.array([vx, -20.0 * vs, -vy]) * dt
-            self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
+            if learn_trim:
+                # Integrate residual image velocity into trim (same idea as vision_hold).
+                self.trim += self.ki * np.array([vx, -20.0 * vs, -vy]) * dt
+                self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
 
             # Lateral slide still getting worse -> ramp extra restoring roll until vx flips.
             losing = abs(ex) > self.dead_px and ex * vx > 0.0
@@ -178,6 +194,11 @@ def save_trim(trim, path=TRIM_PATH, source="wall_hover"):
     }
     json.dump(payload, open(path, "w"), indent=2)
     note(f"saved trim {payload['trim']} -> {path}")
+
+
+def default_flight_trim(load=False):
+    """Diagnostic flights start at zero trim unless --load-trim / load=True."""
+    return load_trim() if load else (0.0, 0.0, 0.0)
 
 
 def _results_day_dir(out_dir):
@@ -403,12 +424,23 @@ def arm_motors(drone, msvcrt):
     return True
 
 
-def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
+def run_loop(
+    drone,
+    video,
+    secs,
+    ctrl,
+    matcher_path,
+    msvcrt,
+    settle=3.0,
+    fly=True,
+    persist_trim=False,
+):
     """Lock wall ref at first frame; ignore y until stop-climb and |vy| calm; re-lock; hold.
 
     `settle` is kept as CLI compatibility but ignored.
     Fly: ARM, hold CLIMB_THR until picture y moves; cut STOP_CLIMB_THR for
     STOP_CLIMB_AFTER_S, then FLOAT_THR until alt lock; lock y when |vy_ema| calm.
+    persist_trim: if False (default diagnostic), do not write trim.json.
     """
     del settle  # altitude lock is vy-calm based; argument retained for callers
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
@@ -418,7 +450,18 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         (
             "t phase ok x y s n rekeys "
             "vx vy vs ignore_y armed hover_thr close_extra "
-            "roll pitch thr trim_r trim_p trim_t roll_push"
+            "roll pitch thr trim_r trim_p trim_t roll_push "
+            "frame_id frame_capture_time frame_processing_start frame_processing_end "
+            "processing_duration_ms measurement_age_ms control_loop_dt_ms "
+            "tracking_state measurement_valid reference_id reference_age_ms "
+            "match_method inlier_count spatial_coverage reprojection_error "
+            "scale_confidence conf_x conf_y conf_track "
+            "consecutive_tracking_failures time_since_last_valid_match "
+            "requested_roll requested_pitch requested_throttle "
+            "last_transmitted_roll last_transmitted_pitch last_transmitted_throttle "
+            "command_transmission_timestamp "
+            "reason_for_reference_change reason_for_state_transition "
+            "absolute_to_origin"
         ).split()
     )
     vw = cv2.VideoWriter(
@@ -439,30 +482,37 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     else:
         armed = False  # dry run: never thr-ramp
 
+    # Keep PluginRise only for climb t0 |y| cue against frozen lift_ref.
     anchor, rise = make_anchor(matcher_path)
+    tracker = ReferenceTracker(matcher_path)
+    vision = VisionWorker(tracker)
+    vision.start()
+
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
-        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
-        f"thr {CLIMB_THR:+d} until |y|>={Y_CLIMB_PX:.0f}px (PD pitch on), "
+        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} persist_trim={int(persist_trim)} | "
+        f"ref at t=0; thr {CLIMB_THR:+d} until |y|>={Y_CLIMB_PX:.0f}px (PD pitch on), "
         f"cut thr {STOP_CLIMB_THR:+d} for {STOP_CLIMB_AFTER_S:.1f}s, then FLOAT_THR {FLOAT_THR:+d}; "
-        f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
-        f"close escalate if s>={CLOSE_START:.2f} until scale relief"
+        f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames "
+        f"(requires valid tracking); close escalate if s>={CLOSE_START:.2f}; "
+        f"land if tracking LOST >={TRACK_LOST_LAND_S:.1f}s"
         f"{'; DEBUG roll=0' if DEBUG_ROLL_ZERO else ''}"
     )
-    t0 = time.time()
+    t0_wall = time.time()
+    t0_mono = time.monotonic()
 
-    last, last_t, reason = None, time.time(), None
+    last, last_t_mono, reason = None, time.monotonic(), None
     alt_locked = False  # False until stop-climb and calm |vy| re-lock (full x/y/s)
     alt_lock_t = None
-    end = t0 + (CLIMB_GIVE_UP if armed else 0) + ALT_LOCK_GIVE_UP_S + secs
+    confirmed_hover = False
+    end_mono = t0_mono + (CLIMB_GIVE_UP if armed else 0) + ALT_LOCK_GIVE_UP_S + secs
     ctrl.reset_motion()
 
     ramp = 0
     hover_thr = None  # set after climb cut → FLOAT_THR; None until then
-    hard_rekeys = 0  # match-fail hard re-anchors (separate from Anchor soft rekeys)
     lifted = not armed  # dry / already-up: skip climb wait
-    lift_t = t0 if not armed else None
-    lift_ref = None  # frozen t0 gray for liftoff cue (survives hard re-anchors)
+    lift_t = t0_wall if not armed else None
+    lift_ref = None  # frozen t0 gray for liftoff cue
     close_since = None  # when s first exceeded CLOSE_START (for pitch-back ramp)
     close_extra = 0
     close_peak_s = 1.0
@@ -474,8 +524,13 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     vy_streak = 0
     climb_t = None  # when picture-y climb first seen
     stopping = False
+    lost_since = None
+    tx_roll = tx_pitch = tx_thr = 0
+    tx_time = ""
+    origin_locked = False
 
-    while time.time() < end and reason is None:
+    try:
+      while time.monotonic() < end_mono and reason is None:
         if msvcrt is not None and msvcrt.kbhit():
             if msvcrt.getch() == b" ":
                 if fly:
@@ -489,57 +544,143 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
 
         fr = video.frame
         if fr is None or fr is last:
-            time.sleep(0.005)
+            time.sleep(0.001)
             continue
-        now = time.time()
-        dt = now - last_t
-        last, last_t = fr, now
-        t_rel = now - t0
+        capture_mono = time.monotonic()
+        dt = capture_mono - last_t_mono
+        last, last_t_mono = fr, capture_mono
+        t_rel = capture_mono - t0_mono
+        now = time.time()  # wall clock for legacy climb timing notes
         vw.write(cv2.resize(fr, (320, 240)))
 
         frame_i += 1
         save_flow_frame(fr, frames_dir, frame_i, t_rel)
+        vision.submit(fr, capture_mono)
 
         roll = thr = 0
         pitch = int(ctrl.pitch_bias)
         m = dict(ok=False, x=0.0, y=0.0, s=1.0, n=0)
-        info = dict(vx=0.0, vy=0.0, vs=0.0, trim_r=ctrl.trim[0], trim_p=ctrl.trim[1], trim_t=ctrl.trim[2])
+        info = dict(
+            vx=0.0,
+            vy=0.0,
+            vs=0.0,
+            trim_r=ctrl.trim[0],
+            trim_p=ctrl.trim[1],
+            trim_t=ctrl.trim[2],
+            roll_push=0.0,
+        )
         ignore_y = not alt_locked
+        meas_meta = dict(
+            frame_id=frame_i,
+            frame_capture_time=f"{capture_mono:.4f}",
+            frame_processing_start="",
+            frame_processing_end="",
+            processing_duration_ms="",
+            measurement_age_ms="",
+            tracking_state=TrackingState.LOST.value,
+            measurement_valid=0,
+            reference_id="",
+            reference_age_ms="",
+            match_method="",
+            inlier_count=0,
+            spatial_coverage="",
+            reprojection_error="",
+            scale_confidence="",
+            conf_x="",
+            conf_y="",
+            conf_track="",
+            consecutive_tracking_failures=0,
+            time_since_last_valid_match="",
+            reason_for_reference_change="",
+            reason_for_state_transition="",
+            absolute_to_origin=0,
+        )
 
-        # First usable frame: lock reference at t≈0.
-        if rise.ref is None:
-            n0 = anchor.lock(fr)
-            if n0 < getattr(rise, "lock_min", 15):
-                rise.ref = None
+        # First usable frame: lock origin reference at t≈0 (no synthetic later).
+        if not origin_locked:
+            n0 = vision.lock_origin(fr, capture_mono)
+            if n0 < 15:
                 note(f"wall_hover: t0 ref weak ({n0} points); keep trying")
             else:
-                lift_ref = rise.ref.copy() if hasattr(rise.ref, "copy") else rise.ref
+                origin_locked = True
+                lift_ref = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).copy()
+                # Keep rise.ref for climb t0 measure path
+                rise.ref = lift_ref
                 save_reference_frame(fr, out)
                 note(
                     f"wall_hover: t0 reference on {n0} points "
-                    f"(ignore y until stop-climb and |vy|<={VY_LOCK_THRESH_PX_S:.0f})"
+                    f"(ignore y until stop-climb and |vy|<={VY_LOCK_THRESH_PX_S:.0f}; "
+                    f"invalid matches stay invalid)"
                 )
-            # Fall through: may still ramp thr this tick when armed.
 
-        phase = "hold" if alt_locked else ("takeoff" if rise.ref is not None else "wait_ref")
+        phase = "hold" if alt_locked else ("takeoff" if origin_locked else "wait_ref")
 
-        if rise.ref is not None:
-            m = anchor.update(fr)
-            if not m["ok"]:
-                # Match failed in takeoff or hold: current frame becomes the new home; keep flying.
-                n_re = anchor.lock(fr)
-                hard_rekeys += 1
-                ctrl.reset_motion()
-                note(
-                    f"wall_hover: match fail during {phase} at t={t_rel:.2f}s -> new ref "
-                    f"({n_re} points, hard_rekeys={hard_rekeys})"
-                )
-                m = dict(ok=True, x=0.0, y=0.0, s=1.0, n=n_re)
+        snap = vision.latest()
+        valid_obs = False
+        if snap is not None:
+            mm = snap.measurement
+            age_ms = mm.age_ms(capture_mono)
+            meas_meta.update(
+                frame_id=mm.frame_id or frame_i,
+                frame_capture_time=f"{mm.capture_t:.4f}",
+                frame_processing_start=f"{mm.process_start:.4f}",
+                frame_processing_end=f"{mm.process_end:.4f}",
+                processing_duration_ms=f"{mm.processing_duration_ms:.1f}",
+                measurement_age_ms=f"{age_ms:.1f}",
+                tracking_state=snap.state.value,
+                measurement_valid=int(mm.valid and age_ms <= MEASUREMENT_STALE_MS),
+                reference_id=mm.reference_id,
+                reference_age_ms=f"{mm.reference_age_ms:.1f}",
+                match_method=mm.match_method,
+                inlier_count=mm.inlier_count,
+                spatial_coverage=f"{mm.spatial_coverage:.4f}",
+                reprojection_error=(
+                    f"{mm.reprojection_error:.3f}"
+                    if mm.reprojection_error == mm.reprojection_error
+                    else ""
+                ),
+                scale_confidence=f"{mm.conf_s:.3f}",
+                conf_x=f"{mm.conf_x:.3f}",
+                conf_y=f"{mm.conf_y:.3f}",
+                conf_track=f"{mm.conf_track:.3f}",
+                consecutive_tracking_failures=snap.consecutive_failures,
+                time_since_last_valid_match=f"{1000.0 * snap.time_since_last_valid:.1f}",
+                reason_for_reference_change=snap.ref_change_reason,
+                reason_for_state_transition=snap.state_reason,
+                absolute_to_origin=int(mm.absolute_to_origin),
+            )
+            m = dict(
+                ok=bool(mm.valid and age_ms <= MEASUREMENT_STALE_MS),
+                x=float(mm.x),
+                y=float(mm.y),
+                s=float(mm.s),
+                n=int(mm.n),
+            )
+            valid_obs = m["ok"]
+            if snap.state == TrackingState.LOST:
+                if lost_since is None:
+                    lost_since = capture_mono
+                elif capture_mono - lost_since >= TRACK_LOST_LAND_S and armed:
+                    reason = (
+                        f"tracking LOST for {TRACK_LOST_LAND_S:.1f}s "
+                        f"(consecutive_fails={snap.consecutive_failures})"
+                    )
             else:
-                x_cmd, y_cmd, s_cmd = m["x"], (0.0 if ignore_y else m["y"]), m["s"]
-                (roll, pitch, thr), info = ctrl.step(x_cmd, y_cmd, s_cmd, dt)
+                lost_since = None
+
+            if valid_obs:
+                x_cmd = m["x"]
+                y_cmd = 0.0 if ignore_y else m["y"]
+                s_cmd = m["s"]
+                (roll, pitch, thr), info = ctrl.step(
+                    x_cmd,
+                    y_cmd,
+                    s_cmd,
+                    dt,
+                    learn_trim=bool(alt_locked and confirmed_hover and persist_trim),
+                    scale_weight=float(mm.conf_s),
+                )
                 if ignore_y:
-                    # Pitch harder for wall distance; roll capped gently (not 2×/±70).
                     bias = int(ctrl.pitch_bias)
                     pitch_corr = pitch - bias
                     roll = int(
@@ -549,15 +690,26 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         )
                     )
                     pitch = int(max(-90, min(90, bias + pitch_corr * TAKEOFF_PITCH_GAIN)))
-                if alt_locked:
+                if alt_locked and mm.absolute_to_origin and mm.conf_track >= 0.45:
                     reason = fence(
                         dict(ok=True, x=m["x"], y=m["y"], s=m["s"], n=m["n"]),
-                        anchor.min_ok,
+                        8,
                     )
+            else:
+                # Invalid: hold attitude bias only — do not pretend error is zero.
+                ctrl.reset_motion()
+                roll = 0
+                pitch = int(ctrl.pitch_bias)
+                thr = 0
 
         # Frame-to-frame vertical rate — calm lock after stop-climb (not the climb trigger).
         p_ff = frame_to_frame_shift(rise, prev_gray, fr) if dt > 0.02 else None
-        if p_ff is not None and p_ff[3] >= getattr(rise, "min_ok", 8) and dt > 0.02:
+        if (
+            valid_obs
+            and p_ff is not None
+            and p_ff[3] >= getattr(rise, "min_ok", 8)
+            and dt > 0.02
+        ):
             vy_ff = p_ff[1] / dt
             vy_ema = 0.6 * vy_ema + 0.4 * vy_ff if climb_t is not None else vy_ff
             if lifted and abs(vy_ema) <= VY_LOCK_THRESH_PX_S:
@@ -565,17 +717,19 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             else:
                 vy_streak = 0
         else:
-            if p_ff is not None and p_ff[3] >= 4 and dt > 0.02:
+            # Do not accumulate "calm" streak on invalid / missing tracking.
+            if not valid_obs:
+                vy_streak = 0
+            elif p_ff is not None and p_ff[3] >= 4 and dt > 0.02:
                 rough = p_ff[1] / dt
                 if abs(rough) > 2 * VY_LOCK_THRESH_PX_S:
                     vy_streak = 0
                     vy_ema = 0.6 * vy_ema + 0.4 * rough
-        prev_gray = rise._gray(fr)
+        prev_gray = rise._gray(fr) if hasattr(rise, "_gray") else cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
 
-        # Climb / liftoff: |picture-y| from frozen t0 OR live match (rekeys used to hide y).
-        # Sign is usually + (pic down = climbed) but some takeoffs flip to −; use abs.
+        # Climb / liftoff: |picture-y| from frozen t0 OR live valid match.
         y_t0 = None
-        y_live = float(m["y"]) if m.get("ok") else None
+        y_live = float(m["y"]) if valid_obs else None
         if armed and not lifted and lift_ref is not None and dt > 0.02:
             old_ref = rise.ref
             rise.ref = lift_ref
@@ -589,7 +743,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         y_cue = max(y_cands, key=abs) if y_cands else None
         if armed and not lifted and y_cue is not None:
             if climb_t is None and abs(y_cue) >= Y_CLIMB_PX:
-                climb_t = now
+                climb_t = capture_mono
                 # Drop gas immediately — coast at +40 was thrusting into the wall.
                 ramp = STOP_CLIMB_THR
                 src = (
@@ -605,10 +759,10 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             if (
                 abs(y_cue) >= LIFT_PX
                 and climb_t is not None
-                and now >= climb_t + STOP_CLIMB_AFTER_S
+                and capture_mono >= climb_t + STOP_CLIMB_AFTER_S
             ):
                 lifted = True
-                lift_t = now
+                lift_t = capture_mono
                 stopping = True
                 hover_thr = FLOAT_THR
                 note(
@@ -616,30 +770,35 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     f"hover_thr={hover_thr:+d})"
                 )
 
-        # Enable y only after climb is stopped and vertical rate is nearly zero (not on a timer).
+        # Enable y only after climb stopped, valid tracking, and calm |vy| — not after a zeroed rekey.
         if (
-            rise.ref is not None
+            origin_locked
             and not alt_locked
             and lifted
             and stopping
+            and valid_obs
             and vy_streak >= VY_LOCK_STREAK
             and abs(vy_ema) <= VY_LOCK_THRESH_PX_S
+            and snap is not None
+            and snap.state == TrackingState.TRACKING
         ):
-            n1 = anchor.lock(fr)
+            n1 = int(m.get("n") or 0)
             ctrl.reset_motion()
-            if n1 < getattr(rise, "lock_min", 15):
-                note(f"wall_hover: calm but altitude re-lock weak ({n1} points); keep waiting")
+            if n1 < 15:
+                note(f"wall_hover: calm but tracking thin ({n1} points); keep waiting")
                 vy_streak = 0
             else:
                 alt_locked = True
-                alt_lock_t = now
-                end = alt_lock_t + secs
+                alt_lock_t = capture_mono
+                confirmed_hover = False  # becomes True only after sustained valid TRACKING
+                end_mono = capture_mono + secs
                 if armed and hover_thr is None:
                     hover_thr = FLOAT_THR
                 save_reference_frame(fr, out)
                 note(
-                    f"wall_hover: altitude reference at t={t_rel:.2f}s on {n1} points "
-                    f"(y enabled, vy_ema={vy_ema:+.1f} px/s, streak={vy_streak}"
+                    f"wall_hover: altitude hold enabled at t={t_rel:.2f}s on {n1} points "
+                    f"(y enabled, vy_ema={vy_ema:+.1f} px/s, streak={vy_streak}, "
+                    f"state={snap.state.value}"
                     f"{f', hover_thr={hover_thr:+d}' if armed else ''})"
                 )
                 phase = "hold"
@@ -648,24 +807,33 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             lifted
             and not alt_locked
             and lift_t is not None
-            and now - lift_t >= ALT_LOCK_GIVE_UP_S
+            and capture_mono - lift_t >= ALT_LOCK_GIVE_UP_S
         ):
             reason = (
                 f"no calm altitude lock in {ALT_LOCK_GIVE_UP_S:.0f}s after liftoff "
-                f"(stopping={int(stopping)} vy_ema={vy_ema:+.1f} px/s streak={vy_streak})"
+                f"(stopping={int(stopping)} vy_ema={vy_ema:+.1f} px/s streak={vy_streak} "
+                f"valid={int(valid_obs)})"
             )
 
-        # Closing on the wall: escalate pitch-back until scale backs off (before thr so we
-        # can freeze the climb ramp while still closing hard).
+        if alt_locked and valid_obs and snap is not None and snap.state == TrackingState.TRACKING:
+            # Sustained valid tracking — not "still image after synthetic rekey"
+            if abs(info.get("vx", 0)) < 30 and abs(info.get("vy", 0)) < 30:
+                confirmed_hover = True
+
+        # Closing on the wall: escalate pitch-back only on valid scale with some confidence.
         s_now = float(m.get("s", 1.0))
         vs_now = float(info.get("vs", 0.0))
-        if m.get("ok") and s_now >= CLOSE_START:
+        try:
+            scale_conf = float(meas_meta["scale_confidence"]) if meas_meta["scale_confidence"] != "" else 0.0
+        except (TypeError, ValueError, KeyError):
+            scale_conf = 0.0
+        if m.get("ok") and s_now >= CLOSE_START and scale_conf >= 0.25:
             if close_since is None:
-                close_since = now
+                close_since = capture_mono
                 close_peak_s = s_now
                 close_extra = 0
                 close_relieved = False
-                close_last_step_t = now
+                close_last_step_t = capture_mono
                 thr_hold_wall_noted = False
                 note(
                     f"wall_hover: closing s={s_now:.3f} at t={t_rel:.2f}s "
@@ -692,7 +860,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         f"(s={s_now:.3f} peak={close_peak_s:.3f} vs={vs_now:+.3f} "
                         f"extra={close_extra}) -> hold push; thr ramp may resume"
                     )
-                elif close_last_step_t is not None and now - close_last_step_t >= CLOSE_STEP_S:
+                elif close_last_step_t is not None and capture_mono - close_last_step_t >= CLOSE_STEP_S:
                     step = TAKEOFF_CLOSE_STEP if ignore_y else CLOSE_STEP
                     prev_extra = close_extra
                     close_extra = min(CLOSE_MAX_EXTRA, close_extra + step)
@@ -734,7 +902,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 thr = CLIMB_THR
                 phase = "takeoff_wall" if closing_hard else "takeoff"
                 if closing_hard:
-                    end = max(end, now + 2.0)
+                    end_mono = max(end_mono, capture_mono + 2.0)
                     if not thr_hold_wall_noted:
                         note(
                             f"wall_hover: thr hold at {thr:+d} for wall close "
@@ -746,7 +914,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         f"no y-change liftoff in {CLIMB_GIVE_UP:.0f}s "
                         f"(thr held at {CLIMB_THR:+d})"
                     )
-            elif now < climb_t + STOP_CLIMB_AFTER_S:
+            elif capture_mono < climb_t + STOP_CLIMB_AFTER_S:
                 thr = ramp  # STOP_CLIMB_THR — brief cut only
                 phase = "coast_climb"
             else:
@@ -760,7 +928,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 stopping = True
                 thr = hover_thr
                 lifted = True
-                lift_t = now
+                lift_t = capture_mono
                 phase = "stop_climb"
         elif armed and lifted and not alt_locked:
             thr = FLOAT_THR if hover_thr is None else hover_thr
@@ -772,6 +940,10 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         if DEBUG_ROLL_ZERO:
             roll = 0
 
+        req_roll, req_pitch, req_thr = int(roll), int(pitch), int(thr)
+        soft_rekeys = tracker.soft_rekeys
+        hard_resets = tracker.hard_resets
+
         log.writerow(
             [
                 f"{t_rel:.2f}",
@@ -781,7 +953,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 f"{m['y']:.1f}",
                 f"{m['s']:.3f}",
                 m["n"],
-                anchor.rekeys + hard_rekeys,
+                soft_rekeys + hard_resets,
                 f"{info.get('vx', 0):.1f}",
                 f"{info.get('vy', 0):.1f}",
                 f"{info.get('vs', 0):.3f}",
@@ -789,34 +961,77 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 int(armed),
                 ("" if hover_thr is None else hover_thr) if armed else "",
                 close_extra,
-                roll,
-                pitch,
-                thr,
+                req_roll,
+                req_pitch,
+                req_thr,
                 f"{info.get('trim_r', ctrl.trim[0]):.2f}",
                 f"{info.get('trim_p', ctrl.trim[1]):.2f}",
                 f"{info.get('trim_t', ctrl.trim[2]):.2f}",
                 f"{info.get('roll_push', 0):.1f}",
+                meas_meta["frame_id"],
+                meas_meta["frame_capture_time"],
+                meas_meta["frame_processing_start"],
+                meas_meta["frame_processing_end"],
+                meas_meta["processing_duration_ms"],
+                meas_meta["measurement_age_ms"],
+                f"{1000.0 * dt:.1f}",
+                meas_meta["tracking_state"],
+                meas_meta["measurement_valid"],
+                meas_meta["reference_id"],
+                meas_meta["reference_age_ms"],
+                meas_meta["match_method"],
+                meas_meta["inlier_count"],
+                meas_meta["spatial_coverage"],
+                meas_meta["reprojection_error"],
+                meas_meta["scale_confidence"],
+                meas_meta["conf_x"],
+                meas_meta["conf_y"],
+                meas_meta["conf_track"],
+                meas_meta["consecutive_tracking_failures"],
+                meas_meta["time_since_last_valid_match"],
+                req_roll,
+                req_pitch,
+                req_thr,
+                tx_roll,
+                tx_pitch,
+                tx_thr,
+                tx_time,
+                meas_meta["reason_for_reference_change"],
+                meas_meta["reason_for_state_transition"],
+                meas_meta["absolute_to_origin"],
             ]
         )
         if fly:
             with drone.lock:
-                drone.sticks.update(roll=128 + roll, pitch=128 + pitch, thr=128 + thr, yaw=128)
+                drone.sticks.update(
+                    roll=128 + req_roll, pitch=128 + req_pitch, thr=128 + req_thr, yaw=128
+                )
+            # UDP send is best-effort; no transport ACK exists on this link.
+            tx_roll, tx_pitch, tx_thr = req_roll, req_pitch, req_thr
+            tx_time = f"{time.monotonic():.4f}"
         elif int(t_rel * 5) != int((t_rel - dt) * 5):
             print(
-                f"{phase:12} t={t_rel:5.2f} ignore_y={int(ignore_y)} "
+                f"{phase:12} t={t_rel:5.2f} state={meas_meta['tracking_state']} "
                 f"ok={m['ok']} x{m['x']:+6.1f} y{m['y']:+6.1f} "
-                f"-> roll {roll:+3d} pitch {pitch:+3d} thr {thr:+3d} "
-                f"push={info.get('roll_push', 0):.0f}"
+                f"-> roll {req_roll:+3d} pitch {req_pitch:+3d} thr {req_thr:+3d}"
             )
 
+    finally:
+        vision.stop()
+
     vw.release()
-    held = max(0.0, time.time() - alt_lock_t) if alt_lock_t else 0.0
+    held = max(0.0, time.monotonic() - alt_lock_t) if alt_lock_t else 0.0
     end_reason = reason or "time is up"
     note(
         f"wall_hover end: {end_reason} | held {held:.1f}s/{secs:.0f}s | "
-        f"soft_rekeys {anchor.rekeys} hard_rekeys {hard_rekeys} | black box: {out}"
+        f"soft_rekeys {tracker.soft_rekeys} hard_resets {tracker.hard_resets} "
+        f"recovered {tracker.recovered_matches} confirmed_hover={int(confirmed_hover)} | "
+        f"black box: {out}"
     )
-    save_trim(ctrl.trim, source=out)
+    if persist_trim and confirmed_hover and end_reason in ("time is up",):
+        save_trim(ctrl.trim, source=out)
+    else:
+        note("wall_hover: trim.json not updated (diagnostic / unconfirmed hover)")
     note(f"wall_hover: saved {frame_i} frames under {frames_dir}")
     if frame_i > 0 or os.path.exists(os.path.join(out, "reference.jpg")):
         push_flight_artifacts_to_git(out)
@@ -909,13 +1124,14 @@ def main():
 
     pitch_bias = arg("--pitch-trim", 0.0, float)
     settle = arg("--settle", 3.0, float)
+    load_trim_flag = "--load-trim" in argv
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
         matcher = os.path.join(HERE, matcher)
     if not os.path.exists(matcher):
         die(f"matcher not found: {matcher}")
 
-    trim = load_trim()
+    trim = default_flight_trim(load=load_trim_flag)
     ctrl = WallHoverControl(pitch_bias=pitch_bias, trim=trim)
 
     import msvcrt
@@ -936,7 +1152,15 @@ def main():
                 die("cancelled")
             flown = True
         reason, _ = run_loop(
-            drone, video, secs, ctrl, matcher, msvcrt, settle=settle, fly=fly
+            drone,
+            video,
+            secs,
+            ctrl,
+            matcher,
+            msvcrt,
+            settle=settle,
+            fly=fly,
+            persist_trim=load_trim_flag,
         )
         if reason == "stop":
             flown = False

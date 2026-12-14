@@ -333,9 +333,24 @@ def _run_code(program, entry, mod, src, secs, trim):
         elif program == "orb":
             reason, out_dir = rise10.hover_flight(drone, video, secs, trim, keys)
         else:                                    # as in its main(): controller, matcher, run_loop, then its landing
-            ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
+            # Diagnostic default: zero learned trim (wall_hover --load-trim restores trim.json).
+            trim_vec = (
+                mod.default_flight_trim(False)
+                if hasattr(mod, "default_flight_trim")
+                else (0.0, 0.0, 0.0)
+            )
+            ctrl = mod.WallHoverControl(pitch_bias=trim, trim=trim_vec)
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
-            reason, out_dir = mod.run_loop(drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys, fly=True, **kw)
+            try:
+                reason, out_dir = mod.run_loop(
+                    drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
+                    fly=True, persist_trim=False, **kw,
+                )
+            except TypeError:
+                reason, out_dir = mod.run_loop(
+                    drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
+                    fly=True, **kw,
+                )
             if reason != "stop":
                 land_like_code()
     except BaseException as e:                           # also SystemExit from a program's die()
