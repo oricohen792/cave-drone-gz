@@ -31,7 +31,6 @@ RUNS = os.path.join(HERE, "flights", "console_runs.json")
 FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
 OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
 
-        "refa": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
         "orb": "שלנו: נעילה באוויר, ORB (rise10)",
         "dir": "בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr",
         "lift": "כמו ההרמה ביד: המראה, 8 שניות במקום בלי שום תיקון (כל הערוצים באמצע), נחיתה. מודד תזוזה מתמונה לתמונה"}
@@ -157,7 +156,7 @@ def auto_refresh():
                 pass
 
 
-OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "chancheck.py"}
+OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "lift.py"}
 our_sha, our_time = {}, {}
 
 
@@ -182,8 +181,10 @@ def options():
 
 def programs():
     """The program table: one row per version, newest first (ours and Yaron's together)."""
-    # several of our programs can live in one file (same commit): the program name tells them apart
-    rows = [dict(key=k, sha=f"{our_sha.get(k, '?')} · {k}", time=our_time.get(k, ("", 0))[0], epoch=our_time.get(k, ("", 0))[1],
+    # one program = one file = its own commit (Ori: every commit has one program only); a shared commit is flagged
+    shas = [our_sha.get(k) for k in OURS]
+    rows = [dict(key=k, sha=our_sha.get(k, "?") + (" ⚠ אותו קומיט כמו תוכנית אחרת" if shas.count(our_sha.get(k)) > 1 else ""),
+                 time=our_time.get(k, ("", 0))[0], epoch=our_time.get(k, ("", 0))[1],
                  who="שלנו", desc=v.replace("שלנו: ", "")) for k, v in OURS.items()]
     rows += [dict(key=c["sha"], sha=c["sha"], time=c["time"], epoch=int(c.get("epoch") or 0), who="ירון", desc=c["subject"])
              for c in S["commits"]]
@@ -389,8 +390,8 @@ def _run_code(program, entry, mod, src, secs, trim):
             import chancheck
             reason, out_dir = chancheck.fly(drone, video, keys)
         elif program == "lift":
-            import chancheck
-            reason, out_dir = chancheck.fly(drone, video, keys, steps=chancheck.LIFT_PLAN, tag="lift")
+            import lift
+            reason, out_dir = lift.fly(drone, video, keys)
         else:                                    # as in its main(): controller, matcher, run_loop, then its landing
             ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
