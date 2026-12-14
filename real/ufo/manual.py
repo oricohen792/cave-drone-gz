@@ -8,7 +8,7 @@
    Point right of center (x > 0) -> roll right; point below center (y > 0, the drone went past it) -> pitch back:
        roll  = roll  + kx * (x + D * vx)        pitch = pitch - ky * (y + D * vy)      (vx / vy = pixels per second)
    each correction at most +-MAX_CORR; throttle 128+hthr; yaw as on the page. A frame without the point keeps the last
-   correction; point lost for RELOCK_S -> a new lock on the next sharp frame (the goal is a steady hover, not that exact
+   correction; point lost for RELOCK_S -> a new lock on the next sharp frame, from zero speed (the goal is a steady hover, not that exact
    spot); no valid point at all for LOST_S -> landing.
    kx / ky come from the page: a negative value flips that direction if the drone corrects the wrong way.
 5. Landing (no land flag): the same roll / pitch / yaw, throttle to `dthr` over 0.5 s, held `down` seconds, motors off.
@@ -164,8 +164,7 @@ def fly(drone, video, msvcrt, params):
                     note(f"manual: re-locked on a new point at t={t:.2f}s (#{relocks}, sharpness {r['sharp']:.0f})")
                     cv2.imwrite(os.path.join(out, f"reference_{relocks}.jpg"), ref)
                 prev_ok, lost_since = None, None
-                if relocks == 0 or lock is None:
-                    vx, vy = 0.0, 0.0           # a re-lock keeps the speed it had: the drone did not stop
+                vx, vy = 0.0, 0.0               # every (re)lock starts from zero speed: the old speed is stale after the blur (19:01: it pushed the wrong way)
                 if lock is not None and ph == "lock":
                     go("hover", thr=128 + p["hthr"], **base)
             # speed of the point (pixels per second), smoothed
