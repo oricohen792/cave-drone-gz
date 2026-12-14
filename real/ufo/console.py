@@ -37,7 +37,7 @@ REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa":
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
 drone = video = None
-S = dict(running=False, pre=False, arming=False, current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
+S = dict(running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -110,16 +110,27 @@ def switch_wifi(name):
     """Windows refuses a profile it has not seen in its last scan ("not available to connect"), and it barely
     scans while connected. So: disconnect first (that starts a scan), then retry the connect for half a minute."""
     log("מחליף לרשת " + name + "...")
-    sh("netsh wlan disconnect")
-    for attempt in range(8):
-        time.sleep(3 if attempt == 0 else 4)
-        code, out = sh(f'netsh wlan connect name="{name}" ssid="{name}"')
-        for _ in range(6):
-            if wifi_now() == name:
-                S["ssid"] = name; log("מחובר לרשת " + name); return True
-            time.sleep(1)
-    log("לא הצלחתי להתחבר לרשת " + name + ": " + out.strip()[:120])
-    return False
+    S["connecting"] = "מתחבר לרחפן... (זה לוקח עד חצי דקה)"
+    try:
+        sh("netsh wlan disconnect")
+        for attempt in range(8):
+            time.sleep(3 if attempt == 0 else 4)
+            S["connecting"] = f"מתחבר לרחפן... ניסיון {attempt + 1} מתוך 8 (זה לוקח עד חצי דקה)"
+            code, out = sh(f'netsh wlan connect name="{name}" ssid="{name}"')
+            for _ in range(6):
+                if wifi_now() == name:
+                    S["ssid"] = name; log("מחובר לרשת " + name)
+                    S["connecting"] = "מחובר לרשת הרחפן, מחכה לתשובה ולווידאו..."
+                    for _ in range(20):                      # until the drone answers and the video starts
+                        if drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2:
+                            break
+                        time.sleep(0.5)
+                    return True
+                time.sleep(1)
+        log("לא הצלחתי להתחבר לרשת " + name + ": " + out.strip()[:120])
+        return False
+    finally:
+        S["connecting"] = ""
 
 
 def refresh_commits(fetch=True):
@@ -522,6 +533,7 @@ function viewTick(s){
  const sel=s.options.find(o=>c&&o[0]===c.program); if(s.running&&sel) $('prog').value=sel[0];
  $('status').textContent=!pc?'המחשב שמחובר לרחפן לא מחובר כרגע':(s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('בטיסה: '+Math.floor(s.elapsed)+' שניות')):(ok?'הרחפן מוכן (צפייה בלבד)':'אין קשר לרחפן'));
  $('status').style.color=!pc?'#f25757':(s.running?'#f0b429':(ok?'#3ccf5a':'#f25757'));
+ if(pc&&s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
  const lamp=(on,tx)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+tx+(on?' ✓':' ✗')+'</span>';
  $('lamps').innerHTML=lamp(pc,'מחשב הרחפן')+lamp(ok,'רחפן');
  $('net').innerHTML='צפייה בלבד. במחשב של הרחפן: <a href="http://localhost:8765/">פתח את השליטה</a> (או אשר בדפדפן גישה לרשת המקומית)';
@@ -586,9 +598,11 @@ async function tick(){
   $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
+  if(s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
   $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
   const onD=s.ssid===s.drone_ssid;
-  $('w_drone').style.display=onD?'none':''; $('w_drone').disabled=s.running;
+  $('w_drone').style.display=onD&&!s.connecting?'none':''; $('w_drone').disabled=s.running||!!s.connecting;
+  $('w_drone').textContent=s.connecting?'מתחבר...':'התחבר לרחפן';
   const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
   $('lamps').innerHTML=lamp(ok,'רחפן')+lamp(s.internet,'אינטרנט');
   $('net').textContent=onD?(ok?'':'מחכה לתשובה ולווידאו מהרחפן...'):'המחשב לא מחובר לרשת של הרחפן';
