@@ -34,6 +34,7 @@ OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סי�
         "orb": "שלנו: נעילה באוויר, ORB (rise10)",
         "dir": "בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr",
         "lift": "כמו ההרמה ביד: המראה, 8 שניות במקום בלי שום תיקון (כל הערוצים באמצע), נחיתה. מודד תזוזה מתמונה לתמונה",
+        "manual": "ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה",
         "hop": "קפיצה: ARM, גז קבוע +40 שנייה אחת למעלה עם roll -15 ו-pitch -15 נגד הסחיפה, גז 0, כיבוי. בלי ניתוח תמונה"}
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
@@ -157,7 +158,7 @@ def auto_refresh():
                 pass
 
 
-OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "lift.py", "hop": "hop.py"}
+OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "lift.py", "hop": "hop.py", "manual": "manual.py"}
 our_sha, our_time = {}, {}
 
 
@@ -346,7 +347,7 @@ def pack(entry, out_dir):
     log(S["note"])
 
 
-def run_flight(program):
+def run_flight(program, params=None):
     """Film, run, pack. Everything the flight does (time in the air, pitch, lock, landing) is the chosen code's
     own: the options its main() gets when it is run with no arguments."""
     refresh_ours()
@@ -355,7 +356,7 @@ def run_flight(program):
         secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
     elif program == "orb":
         secs, trim = rise10.HOVER_DEFAULT_S, 0                  # rise10 main(): --hover, --pitch-trim 0
-    elif program in ("dir", "lift", "hop"):
+    elif program in ("dir", "lift", "hop", "manual"):
         secs, trim = 0, 0                                       # chancheck: fixed plan
     else:
         mod, src = load_commit(program)
@@ -374,6 +375,11 @@ def run_flight(program):
     S["pre"] = False
     # the infrastructure films, runs and packs: takeoff (flag, ARM gesture or anything else) is the code's own
     S["current"]["started"] = time.time()
+    if program == "manual":                              # the page's values, kept with the run
+        import manual
+        entry["params"] = manual.clean(params or {})
+        entry["label"] += " | " + manual.label(entry["params"])
+        S["current"]["label"] = entry["label"]
     return _run_code(program, entry, mod, src, secs, trim)
 
 
@@ -396,6 +402,9 @@ def _run_code(program, entry, mod, src, secs, trim):
         elif program == "hop":
             import hop
             reason, out_dir = hop.fly(drone, video, keys)
+        elif program == "manual":
+            import manual
+            reason, out_dir = manual.fly(drone, video, keys, entry.get("params") or {})
         else:                                    # as in its main(): controller, matcher, run_loop, then its landing
             ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
@@ -462,6 +471,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .sbar{height:10px;background:#14171c;border-radius:5px;position:relative}.sbar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+ .mrow{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.mrow input{width:80px;direction:ltr}
  table.pt tr.pr{cursor:pointer}table.pt tr.pr:hover{background:#232c3d}table.pt tr.sel{background:#1f3a2a !important}
  table.pt tr.rr td{background:#161b22;font-size:13px}table.pt tr.rr{cursor:pointer}table.pt tr.rr:hover td{background:#232c3d}
  table.pt tr.rh td{background:#161b22;color:#8b93a3;font-size:12px}.selp{font-size:15px;font-weight:700;color:#cfe8d6;flex:1;min-width:200px}
@@ -513,6 +523,17 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
+<div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
+ <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז גז 0 וכיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
+ <div class="mrow">
+  <label>thr (גז)<input id="m_thr" type="number" value="40" min="-127" max="127" step="1"></label>
+  <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" min="-60" max="60" step="1"></label>
+  <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" min="-60" max="60" step="1"></label>
+  <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" min="-60" max="60" step="1"></label>
+  <label>שניות<input id="m_secs" type="number" value="1" min="0.2" max="5" step="0.1"></label>
+  <button id="m_go" onclick="manualRun()" style="background:#2fa84f">הרצה עם הערכים האלה</button>
+ </div>
+</div>
 <div class="card" style="margin-top:10px"><h2>תוכניות</h2>
  <div class="mixnote">שורה לכל גרסה. לחיצה על תוכנית בוחרת אותה להרצה ופותחת את כל ההרצות שלה. לחיצה על הרצה מנגנת אותה.</div>
  <table class="pt"><thead><tr><th>קומיט</th><th>מתי</th><th>של מי</th><th>מה</th><th>הרצות</th><th>הכי טוב</th><th>אחרונה</th></tr></thead><tbody id="progs"></tbody></table>
@@ -525,13 +546,21 @@ const post=(u,b)=>fetch(API+u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; let VIEW=!!window.VIEW;
-function viewOnly(){ ['stop','w_drone'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
+function viewOnly(){ ['stop','w_drone','mancard'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
 if(VIEW){                // the server page opened on the PC that runs the console: same page, full control through it
  document.querySelectorAll('button').forEach(b=>b.style.visibility='hidden');
  const ac=new AbortController(); setTimeout(()=>ac.abort(),1500);
  fetch('http://localhost:8765/ping',{cache:'no-store',signal:ac.signal}).then(r=>r.ok&&r.json())
   .then(j=>{ if(j&&j.console){ API='http://localhost:8765'; VIEW=false; $('cam').src=API+'/stream'; lastProgs=''; } })
   .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
+}
+const MKEYS=['thr','roll','pitch','yaw','secs'];
+MKEYS.forEach(k=>{ const v=localStorage.getItem('m_'+k); if(v!==null) $('m_'+k).value=v;
+ $('m_'+k).addEventListener('change',()=>localStorage.setItem('m_'+k,$('m_'+k).value)); });
+function manualRun(){
+ if(VIEW||isRunning) return;
+ const params={}; MKEYS.forEach(k=>params[k]=+$('m_'+k).value);
+ post('/fly',{program:'manual',params});
 }
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused&&!stepTimer) playPause(); else live(); return; }   // Play, or Stop = back to live
@@ -640,7 +669,8 @@ async function runs(){
 }
 const held=x=>parseFloat(String(x.held||'0'))||0;
 function runRow(x,i){
- return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
+ const pv=x.params?' <span class="num" style="color:#7fb0ff">['+esc('thr '+x.params.thr+' roll '+x.params.roll+' pitch '+x.params.pitch+' yaw '+x.params.yaw+' '+x.params.secs+'s')+']</span>':'';
+ return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
   (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
@@ -758,6 +788,7 @@ async function tick(){
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   if(s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
   $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
+  if($('m_go')) $('m_go').disabled=s.running||!ok;
   const onD=s.ssid===s.drone_ssid;
   $('w_drone').style.display=onD&&!s.connecting?'none':''; $('w_drone').disabled=s.running||!!s.connecting;
   $('w_drone').textContent=s.connecting?'מתחבר...':'התחבר לרחפן';
@@ -981,7 +1012,7 @@ class H(BaseHTTPRequestHandler):
             valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
             if S["running"] or not ready or not valid:
                 self._send(409, b'{"ok":false}'); return
-            threading.Thread(target=run_flight, args=(prog,), daemon=True).start()
+            threading.Thread(target=run_flight, args=(prog, d.get("params")), daemon=True).start()
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
         elif self.path == "/wifi":
