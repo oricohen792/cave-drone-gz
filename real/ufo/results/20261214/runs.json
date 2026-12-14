@@ -661,5 +661,21 @@
   "csv": "20261214/20261214-100428-wallhover.csv",
   "reference": "20261214/20261214-100428-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-100428-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-101247-wallhover",
+  "when": "2026-12-14 10:12:46",
+  "program": "d5f8e23",
+  "commit": "d5f8e23",
+  "label": "d5f8e23 | 14/12 10:11 | ירון | Soften takeoff roll and cap it hard while closing on the wall.",
+  "secs": 120.0,
+  "trim": -60,
+  "result": "no y-change liftoff in 18s ramp-time (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 28.5,
+  "video": "20261214/20261214-101247-wallhover.mp4",
+  "csv": "20261214/20261214-101247-wallhover.csv",
+  "reference": "20261214/20261214-101247-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-101247-wallhover-flow.mp4"
  }
 ]
