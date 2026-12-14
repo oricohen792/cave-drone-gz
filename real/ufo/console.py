@@ -5,6 +5,7 @@ combo, fly it, watch the live video with the choices of this run and the black-b
 and on landing the run is packed into the flight log at the bottom (version, result, video, CSV, reference).
 
 Run options (the combo):
+  cal    takeoff_calibration.py  supervised takeoff-throttle probe (default; no HOLD/stabilization)
   ref    ref_hover.py  one fixed reference picture from liftoff, sideways error on the yaw stick   (ours)
   orb    rise10.py     picture locked in the air 2 s after takeoff, ORB + anchor frames           (ours)
   <sha>  wall_hover.py at that commit of origin/wall-hover-pd-trim (Yaron), newest first
@@ -30,10 +31,14 @@ SHOW_COMMITS = 2
 SSID, HOME_SSID = "WIFI-UFO-b08741", "Ori"
 RUNS = os.path.join(HERE, "flights", "console_runs.json")
 FF = r"C:\Users\User\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-7.1.1-full_build\bin\ffmpeg.exe"
-OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
-
-        "refa": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
-        "orb": "שלנו: נעילה באוויר, ORB (rise10)"}
+# Default / first option is takeoff calibration (not wall-hover stabilization).
+OURS = {
+    "cal": "שלנו: כיול גז המראה (ייעוץ) | ARM + probe, בלי ייצוב/HOLD",
+    "ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
+    "refa": "שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | הקוד עושה ARM וממריא בגז",
+    "orb": "שלנו: נעילה באוויר, ORB (rise10)",
+}
+DEFAULT_PROGRAM = "cal"
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
@@ -133,7 +138,14 @@ def refresh_commits(fetch=True):
     refresh_ours()
 
 
-OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py"}
+OUR_FILES = {
+    "cal": "takeoff_calibration.py",
+    "ref": "ref_hover.py",
+    "refy": "ref_hover.py",
+    "refa": "ref_hover.py",
+    "refya": "ref_hover.py",
+    "orb": "rise10.py",
+}
 our_sha = {}
 
 
@@ -327,7 +339,11 @@ def run_flight(program):
     own: the options its main() gets when it is run with no arguments."""
     refresh_ours()
     mod = src = None
-    if program in REF_FILES:
+    if not program:
+        program = DEFAULT_PROGRAM
+    if program == "cal":
+        secs, trim = 8.0, 0                                     # supervised probe; no stabilization trim
+    elif program in REF_FILES:
         secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
     elif program == "orb":
         secs, trim = rise10.HOVER_DEFAULT_S, 0                  # rise10 main(): --hover, --pitch-trim 0
@@ -355,7 +371,24 @@ def _run_code(program, entry, mod, src, secs, trim):
     out_dir, reason = None, ""
     log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
     try:
-        if program in REF_FILES:
+        if program == "cal":
+            from takeoff_calibration import run_supervised_calibration_flight
+
+            log("takeoff_cal: supervised probe (no wall-hover HOLD/stabilization)")
+            reason, out_dir = run_supervised_calibration_flight(
+                drone,
+                video,
+                keys,
+                matcher_path=os.path.join(HERE, "wall_flow_v3.py"),
+                store_path=os.path.join(HERE, "takeoff_calibration.json"),
+                observe_s=min(3.0, float(secs)),
+                max_total_s=max(8.0, float(secs)),
+                note=log,
+                commit=our_sha.get("cal"),
+            )
+            if reason != "stop":
+                land_like_code()
+        elif program in REF_FILES:
             ref = cv2.imread(os.path.join(HERE, REF_FILES[program]))
             reason, out_dir = ref_hover.fly(drone, video, secs, ref_hover.Control(pitch_trim=trim), ref_hover.RefTracker(ref), keys,
                                             takeoff=REF_TAKEOFF.get(program, "program"))
@@ -492,6 +525,17 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
   <div id="log"></div></div>
 </div>
+<div class="card" style="margin-top:10px"><h2>כיול גז המראה (ייעוץ בלבד)</h2>
+ <div class="mixnote">לא מחיל אוטומטית על הטיסה. לא מריץ ניסיונות חוזרים. תוצאה פיזית לפי אישור מפעיל.</div>
+ <div class="kv" id="calbox"></div>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+  <select id="cal_phys"><option value="GROUNDED">על הקרקע</option><option value="LIFTED">המריא</option><option value="EXCESSIVE">תנועה מופרזת</option><option value="UNKNOWN">לא ידוע</option></select>
+  <input id="cal_trial" placeholder="trial_id" style="min-width:220px">
+  <button class="small" onclick="calLabel()">אשר תוצאה פיזית</button>
+  <button class="small" onclick="calNewSession()">סשן סוללה חדש</button>
+  <button class="small" onclick="calReset()">איפוס כיול</button>
+ </div>
+</div>
 <div class="card" style="margin-top:10px"><h2>יומן טיסות</h2>
  <table><thead><tr><th>מתי</th><th>קומיט</th><th>מה הורץ</th><th>שניות (קוד)</th><th>נטייה (קוד)</th><th>איך נגמר</th><th>החזיק</th><th>קבצים</th></tr></thead><tbody id="runs"></tbody></table>
  </div>
@@ -501,6 +545,18 @@ const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns=
 let API='';
 const post=(u,b)=>fetch(API+u,{method:'POST',body:JSON.stringify(b||{})});
 const key=k=>{ if(!VIEW) post('/key',{k}); };
+async function calLabel(){ const trial_id=$('cal_trial').value.trim(); if(!trial_id) return;
+ await post('/calibration',{action:'label',trial_id,physical:$('cal_phys').value}); }
+async function calReset(){ if(!confirm('לאפס את מאגר הכיול?')) return; await post('/calibration',{action:'reset'}); }
+async function calNewSession(){ await post('/calibration',{action:'new_session',battery:prompt('מזהה סוללה/סשן (אופציונלי)')||''}); }
+function drawCal(c){ if(!$('calbox')) return; if(!c||!c.ok){ $('calbox').innerHTML=kv({'סטטוס':(c&&c.error)||'אין'}); return; }
+ const r=c.recommendation||{};
+ $('calbox').innerHTML=kv({'ייעוץ בלבד':'כן','המלצה (offset)':r.recommended_offset,'סיבה':r.reason,
+  'לא מספיק (מקס)':r.highest_insufficient,'מספיק (מינ)':r.lowest_sufficient,'probe הבא':r.next_probe,
+  'מונוטוניות':r.monotonicity_ok?'תקינה':(r.monotonicity_note||'חשודה'),'ניסויים':c.n_trials,
+  'סשן':(c.session&&c.session.session_id)||'','סוללה':(c.session&&c.session.battery_or_session_id)||''});
+ const last=(c.recent_trials||[])[0]; if(last&&!$('cal_trial').value) $('cal_trial').value=last.trial_id||'';
+}
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; let VIEW=!!window.VIEW;
 function viewOnly(){ ['stop','w_drone'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
@@ -628,7 +684,10 @@ async function tick(){
  try{
   const s=await (await fetch(API+'/state')).json();
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
-    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join(''); if(keep) $('prog').value=keep; flowOptions(s.options); }
+    $('prog').innerHTML=s.options.map(o=>'<option value="'+o[0]+'">'+esc(o[1])+'</option>').join('');
+    if(keep && s.options.some(o=>o[0]===keep)) $('prog').value=keep;
+    else if(s.options.some(o=>o[0]==='cal')) $('prog').value='cal';
+    flowOptions(s.options); }
   $('prog').onchange=()=>{ if(mode==='replay') live(); flowLoad(); };
 
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
@@ -653,6 +712,7 @@ async function tick(){
      'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
   $('note').textContent=[s.fetch_note,s.note].filter(Boolean).join(' | ');
   const l=s.log.join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
+  drawCal(s.takeoff_calibration);
   runs();
  }catch(e){$('status').textContent='השרת לא עונה';}
  setTimeout(tick,300);
@@ -662,13 +722,59 @@ tick();
 </script></body></html>"""
 
 
+def _takeoff_cal():
+    """Lazy-load advisory takeoff calibration store (never auto-applies throttle)."""
+    from takeoff_calibration import TakeoffCalibration
+
+    path = os.path.join(HERE, "takeoff_calibration.json")
+    return TakeoffCalibration(path=path)
+
+
+def calibration_public_state():
+    try:
+        cal = _takeoff_cal()
+        rec = cal.recommendation()
+        recent = []
+        for t in cal.trials[-8:]:
+            recent.append(
+                {
+                    "trial_id": t.trial_id,
+                    "flight_id": t.flight_id,
+                    "throttle_offset": t.throttle_offset,
+                    "trial_outcome": t.trial_outcome,
+                    "physical_outcome": t.physical_outcome,
+                    "vision_quality": t.vision_quality,
+                    "eligibility": t.eligibility,
+                    "exclusion_reason": t.exclusion_reason,
+                    "raises_throttle_evidence": t.raises_throttle_evidence,
+                }
+            )
+        return {
+            "ok": True,
+            "advisory_only": True,
+            "auto_apply": False,
+            "session": {
+                "session_id": cal.session.session_id,
+                "battery_or_session_id": cal.session.battery_or_session_id,
+                "thr_min": cal.session.thr_min,
+                "thr_max": cal.session.thr_max,
+            },
+            "recommendation": rec,
+            "recent_trials": recent,
+            "n_trials": len(cal.trials),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e), "advisory_only": True, "auto_apply": False}
+
+
 def state_dict():
     cur = S["current"]
     return dict(S, options=options(),
                 elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
                 drone_ssid=SSID, home_ssid=HOME_SSID,
                 drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
-                video_age=time.time() - video_t[0] if video_t[0] else 99)
+                video_age=time.time() - video_t[0] if video_t[0] else 99,
+                takeoff_calibration=calibration_public_state())
 
 
 # ---- relay: the same page on the server, view only (only this PC, on the drone's WiFi, can fly) ----
@@ -821,6 +927,8 @@ class H(BaseHTTPRequestHandler):
                     time.sleep(0.04)
             except (BrokenPipeError, ConnectionError, OSError):
                 pass
+        elif self.path == "/calibration":
+            self._send(200, json.dumps(calibration_public_state(), ensure_ascii=False).encode("utf-8"))
         else:
             self.send_error(404)
 
@@ -840,7 +948,7 @@ class H(BaseHTTPRequestHandler):
                 keys.q.append(b"l"); log("נלחץ: עצור (נחיתה וסיום הריצה)")
         elif self.path == "/fly":
             ready = drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2
-            prog = str(d.get("program", ""))
+            prog = str(d.get("program", "") or DEFAULT_PROGRAM)
             valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
             if S["running"] or not ready or not valid:
                 self._send(409, b'{"ok":false}'); return
@@ -850,6 +958,38 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/wifi":
             if not S["running"]:
                 threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
+        elif self.path == "/calibration":
+            # Advisory labeling / session management only — never applies throttle or auto-flies.
+            try:
+                from takeoff_calibration import PhysicalOutcome
+
+                cal = _takeoff_cal()
+                action = str(d.get("action") or "")
+                if action == "reset":
+                    cal.reset(); log("takeoff calibration reset")
+                elif action == "new_session":
+                    cal.new_session(battery_or_session_id=(d.get("battery") or None) or None)
+                    log("takeoff calibration new session")
+                elif action == "label":
+                    tid = str(d.get("trial_id") or "")
+                    phys = PhysicalOutcome(str(d.get("physical") or "UNKNOWN"))
+                    cal.set_operator_outcome(tid, phys)
+                    log(f"takeoff calibration label {tid[:8]}… -> {phys.value}")
+                elif action == "ingest":
+                    csv_rel = str(d.get("csv") or "")
+                    path = os.path.join(HERE, "results", *csv_rel.split("/")) if csv_rel else ""
+                    if not path or not os.path.isfile(path):
+                        self._send(404, b'{"ok":false,"error":"csv not found"}'); return
+                    frames = d.get("frames")
+                    frames_path = os.path.join(HERE, "results", *str(frames).split("/")) if frames else None
+                    phys = PhysicalOutcome(str(d.get("physical") or "UNKNOWN"))
+                    cal.ingest_flight(path, frames_dir=frames_path, operator_physical=phys)
+                    log(f"takeoff calibration ingest {csv_rel}")
+                else:
+                    self._send(400, b'{"ok":false,"error":"unknown action"}'); return
+                self._send(200, json.dumps(calibration_public_state(), ensure_ascii=False).encode("utf-8")); return
+            except Exception as e:
+                self._send(400, json.dumps({"ok": False, "error": str(e)}).encode()); return
         else:
             self.send_error(404); return
         self._send(200, b'{"ok":true}')
