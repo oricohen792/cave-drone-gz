@@ -19,20 +19,60 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-HERE = Path(__file__).resolve().parent
-DEFAULT_STORE = HERE / "takeoff_calibration.json"
+# Module file may live under real/ufo/ or real/ufo/_yaron/<sha>/ when the main console
+# extracts a historical commit. Persistent calibration must NOT follow __file__.
+_MODULE_DIR = Path(__file__).resolve().parent
 SCHEMA_VERSION = 1
+_STORE_LOCK = __import__("threading").RLock()
 
-# Search bounds (offsets relative to mid-stick 128). Do not extrapolate outside.
+
+def resolve_workspace_root(explicit: Optional[str | Path] = None) -> Path:
+    """Stable real/ufo root for CLI, main console, and _yaron/<sha> execution."""
+    if explicit is not None:
+        return Path(explicit).resolve()
+    env = (os.environ.get("UFO_WORKSPACE") or os.environ.get("UFO_UFO_ROOT") or "").strip()
+    if env:
+        return Path(env).resolve()
+    here = _MODULE_DIR
+    # Extracted historical commit: .../real/ufo/_yaron/<sha>
+    if here.parent.name == "_yaron":
+        return here.parent.parent.resolve()
+    # Development / direct: .../real/ufo
+    if (here / "ufo_fly.py").exists() or (here / "console.py").exists():
+        return here.resolve()
+    # Fallback: if HERE was remapped by console to a string/path on the module
+    remapped = globals().get("HERE")
+    if remapped is not None:
+        p = Path(remapped)
+        if (p / "ufo_fly.py").exists() or p.name == "ufo":
+            return p.resolve()
+    return here.resolve()
+
+
+def resolve_calibration_store(workspace: Optional[str | Path] = None) -> Path:
+    """Persistent store outside dynamically extracted commit directories."""
+    env = (os.environ.get("UFO_TAKEOFF_CALIBRATION_STORE") or "").strip()
+    if env:
+        return Path(env).resolve()
+    ws = resolve_workspace_root(workspace)
+    return (ws / "flights" / "takeoff_calibration.json").resolve()
+
+
+# Back-compat aliases (may be remapped by main console to the real ufo folder).
+HERE = resolve_workspace_root()
+DEFAULT_STORE = resolve_calibration_store()
+
+# Ascending staircase (offsets relative to mid-stick 128). Never exceed +60.
 DEFAULT_THR_MIN = 20
-DEFAULT_THR_MAX = 100
+DEFAULT_THR_MAX = 60
+STAIRCASE_OFFSETS = (20, 25, 30, 35, 40, 45, 50, 55, 60)
 
 # Controllability: short windows after motion are unsafe even if power was enough.
 MIN_USEFUL_CONTROL_WINDOW_S = 0.25
 MIN_MOVING_FRAMES = 3
 
-# Reliability: a single observation must not establish a search bound.
-DEFAULT_MIN_DECISIVE_FOR_BOUND = 2
+# Kept for SessionMeta / classify compatibility (staircase does not use posterior bounds).
+DEFAULT_MIN_DECISIVE_FOR_BOUND = 1
 DEFAULT_MAX_POSTERIOR_STD_FOR_BOUND = 0.22
 DEFAULT_MEAN_INSUFFICIENT = 0.30
 DEFAULT_MEAN_SUFFICIENT = 0.70
@@ -710,15 +750,74 @@ def controllability_score(c: Dict[str, Any]) -> float:
     return float(cw) * 2.0 + 0.15 * n - 0.02 * rot - 1.5 * blur
 
 
+def migrate_legacy_calibration_stores(dest: Path, workspace: Optional[Path] = None) -> int:
+    """Merge _yaron/<sha>/takeoff_calibration.json (and legacy ufo root) into dest. Dedup by trial/flight id."""
+    ws = resolve_workspace_root(workspace)
+    candidates: List[Path] = []
+    legacy_root = ws / "takeoff_calibration.json"
+    if legacy_root.is_file() and legacy_root.resolve() != dest.resolve():
+        candidates.append(legacy_root)
+    yaron = ws / "_yaron"
+    if yaron.is_dir():
+        for p in yaron.glob("*/takeoff_calibration.json"):
+            candidates.append(p)
+    if not candidates:
+        return 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    merged = TakeoffCalibration(path=dest, migrate=False)
+    if dest.is_file():
+        merged.load()
+    before = {t.trial_id for t in merged.trials}
+    flight_ids = {t.flight_id for t in merged.trials if t.flight_id}
+    added = 0
+    for src in candidates:
+        try:
+            raw = json.loads(src.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for tr in raw.get("trials") or []:
+            tid = tr.get("trial_id")
+            fid = tr.get("flight_id")
+            if tid and tid in before:
+                continue
+            if fid and fid in flight_ids:
+                continue
+            fields = TrialRecord.__dataclass_fields__
+            trial = TrialRecord(**{k: tr[k] for k in fields if k in tr})
+            merged.trials.append(trial)
+            before.add(trial.trial_id)
+            if trial.flight_id:
+                flight_ids.add(trial.flight_id)
+            added += 1
+        # Keep a non-destructive backup marker beside the legacy file.
+        bak = src.with_suffix(".json.migrated")
+        if not bak.exists():
+            try:
+                bak.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception:
+                pass
+    if added:
+        merged.recompute_search()
+        merged.save()
+    return added
+
+
 class TakeoffCalibration:
     """Persistent calibration store + noise-tolerant search over integer throttle offsets."""
 
-    def __init__(self, path: Optional[Path] = None):
-        self.path = Path(path) if path else DEFAULT_STORE
+    def __init__(self, path: Optional[Path] = None, migrate: bool = True, workspace: Optional[Path] = None):
+        self.workspace = resolve_workspace_root(workspace)
+        self.path = Path(path) if path else resolve_calibration_store(self.workspace)
         self.schema_version = SCHEMA_VERSION
         self.session = SessionMeta(session_id=str(uuid.uuid4()))
         self.trials: List[TrialRecord] = []
         self.search = SearchState()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if migrate:
+            try:
+                migrate_legacy_calibration_stores(self.path, self.workspace)
+            except Exception:
+                pass
         if self.path.is_file():
             self.load()
 
@@ -732,37 +831,39 @@ class TakeoffCalibration:
         }
 
     def save(self) -> None:
-        self.recompute_search()
-        _atomic_write_json(self.path, self.to_dict())
+        with _STORE_LOCK:
+            self.recompute_search()
+            _atomic_write_json(self.path, self.to_dict())
 
     def load(self) -> None:
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        if int(data.get("schema_version", 0)) != SCHEMA_VERSION:
-            # Keep data but mark; still load best-effort.
-            pass
-        self.schema_version = int(data.get("schema_version", SCHEMA_VERSION))
-        s = data.get("session") or {}
-        self.session = SessionMeta(**{k: s[k] for k in SessionMeta.__dataclass_fields__ if k in s})
-        self.trials = []
-        for raw in data.get("trials") or []:
-            fields = TrialRecord.__dataclass_fields__
-            self.trials.append(TrialRecord(**{k: raw[k] for k in fields if k in raw}))
-        sr = data.get("search") or {}
-        self.search = SearchState(**{k: sr[k] for k in SearchState.__dataclass_fields__ if k in sr})
+        with _STORE_LOCK:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if int(data.get("schema_version", 0)) != SCHEMA_VERSION:
+                pass
+            self.schema_version = int(data.get("schema_version", SCHEMA_VERSION))
+            s = data.get("session") or {}
+            self.session = SessionMeta(**{k: s[k] for k in SessionMeta.__dataclass_fields__ if k in s})
+            self.trials = []
+            for raw in data.get("trials") or []:
+                fields = TrialRecord.__dataclass_fields__
+                self.trials.append(TrialRecord(**{k: raw[k] for k in fields if k in raw}))
+            sr = data.get("search") or {}
+            self.search = SearchState(**{k: sr[k] for k in SearchState.__dataclass_fields__ if k in sr})
 
     def reset(self) -> None:
+        """Clear trials and restart the ascending staircase at +20."""
         self.trials = []
         self.search = SearchState()
         self.session = SessionMeta(
             session_id=str(uuid.uuid4()),
-            thr_min=self.session.thr_min,
-            thr_max=self.session.thr_max,
+            thr_min=DEFAULT_THR_MIN,
+            thr_max=DEFAULT_THR_MAX,
         )
+        self.recompute_search()
         self.save()
 
     def new_session(self, battery_or_session_id: Optional[str] = None, notes: str = "") -> None:
-        """Start a new session; previous trials remain in file but are excluded from active search."""
-        # Archive: tag old trials
+        """Start a new battery session; previous trials remain but are excluded from active search."""
         old_id = self.session.session_id
         for t in self.trials:
             if t.battery_or_session_id is None:
@@ -770,8 +871,8 @@ class TakeoffCalibration:
         self.session = SessionMeta(
             session_id=str(uuid.uuid4()),
             battery_or_session_id=battery_or_session_id,
-            thr_min=self.session.thr_min,
-            thr_max=self.session.thr_max,
+            thr_min=DEFAULT_THR_MIN,
+            thr_max=DEFAULT_THR_MAX,
             notes=notes,
         )
         self.search = SearchState()
@@ -919,170 +1020,131 @@ class TakeoffCalibration:
         post = st["posterior_controllable"]
         return post["mean"] >= self.session.mean_sufficient and post["std"] <= self.session.max_posterior_std_for_bound
 
+    def _staircase(self) -> List[int]:
+        thr_min = int(self.session.thr_min)
+        thr_max = int(min(self.session.thr_max, DEFAULT_THR_MAX))
+        return [int(x) for x in STAIRCASE_OFFSETS if thr_min <= int(x) <= thr_max]
+
+    def _physical_of(self, t: TrialRecord) -> str:
+        return t.operator_physical_outcome or t.physical_outcome or PhysicalOutcome.UNKNOWN.value
+
     def recompute_search(self) -> SearchState:
-        trials = [
-            t
-            for t in self.active_trials()
-            if t.eligibility == Eligibility.ELIGIBLE.value
-            and self.session.thr_min <= t.throttle_offset <= self.session.thr_max
-        ]
-        by = self._level_stats(trials)
-        thr_min, thr_max = self.session.thr_min, self.session.thr_max
+        """Conservative ascending staircase: +20,+25,…,+60. Advance only on verified GROUNDED."""
+        stairs = self._staircase()
+        active = self.active_trials()
+        by_thr: Dict[int, List[TrialRecord]] = {}
+        for t in active:
+            by_thr.setdefault(int(t.throttle_offset), []).append(t)
 
         hi_ins: Optional[int] = None
         lo_thrust: Optional[int] = None
         lo_ctrl: Optional[int] = None
-        any_contradiction = False
-        for thr in sorted(by):
-            st = by[thr]
-            if st["contradiction"]:
-                any_contradiction = True
-                continue
-            if self._reliable_insufficient(st):
-                hi_ins = thr if hi_ins is None else max(hi_ins, thr)
-            if self._reliable_thrust_sufficient(st):
-                lo_thrust = thr if lo_thrust is None else min(lo_thrust, thr)
-            if self._reliable_controllable(st):
-                lo_ctrl = thr if lo_ctrl is None else min(lo_ctrl, thr)
-
-        # Isotonic check — violations change search status, not only a note.
-        xs = sorted(by)
-        ps = [by[x]["posterior"]["mean"] for x in xs]
-        mono_ok = True
-        mono_note = ""
-        if len(xs) >= 3 and sum(by[x]["n_decisive"] for x in xs) >= 4:
-            iso = pava_isotonic(xs, ps)
-            max_dev = max(abs(a - b) for a, b in zip(ps, iso)) if ps else 0.0
-            viol = sum(1 for i in range(len(ps) - 1) if ps[i] > ps[i + 1] + 0.15)
-            if viol >= 2 or max_dev > 0.25:
-                mono_ok = False
-                mono_note = (
-                    "monotonic threshold model may be invalid: "
-                    f"isotonic_dev={max_dev:.2f}, raw_violations={viol}"
-                )
-
+        recommended: Optional[int] = None
+        next_probe: Optional[int] = stairs[0] if stairs else None
         status = SearchStatus.INSUFFICIENT_DATA
-        next_probe: Optional[int] = None
+        reason = "start ascending staircase at +20"
         operator_confirmation_required = False
-        recommended = None
-        reason = "insufficient decisive trials"
+        prev_outcome = None
+        review_flag = False
 
-        if any_contradiction and not mono_ok:
-            status = SearchStatus.CONTRADICTORY
-            next_probe = None
-            reason = "contradictory observations and monotonicity violations — no probe"
-        elif any_contradiction:
-            status = SearchStatus.CONTRADICTORY
-            next_probe = None
-            reason = "contradictory observations at one or more throttle levels"
-        elif not mono_ok:
-            status = SearchStatus.CONTRADICTORY
-            next_probe = None
-            reason = mono_note or "monotonicity invalid"
-        elif hi_ins is not None and lo_thrust is not None:
-            if lo_thrust <= hi_ins:
-                status = SearchStatus.CONTRADICTORY
-                next_probe = None
-                reason = f"inverted bracket insufficient={hi_ins} sufficient={lo_thrust}"
-            elif lo_thrust - hi_ins <= 1:
-                # Adjacent valid bounds: converged — do NOT reset to global midpoint.
-                if lo_ctrl is not None:
-                    status = SearchStatus.CONVERGED
+        def latest(thr: int) -> Optional[TrialRecord]:
+            xs = by_thr.get(thr) or []
+            return xs[-1] if xs else None
+
+        for i, thr in enumerate(stairs):
+            t = latest(thr)
+            next_probe = thr
+            if t is None:
+                status = SearchStatus.SEARCHING if i > 0 else SearchStatus.INSUFFICIENT_DATA
+                reason = f"next staircase probe +{thr}"
+                break
+
+            phys = self._physical_of(t)
+            prev_outcome = phys
+            eligible = t.eligibility == Eligibility.ELIGIBLE.value
+            tx_ok = bool(t.tx_verified)
+
+            if phys == PhysicalOutcome.UNKNOWN.value:
+                status = SearchStatus.NEEDS_CONFIRMATION
+                operator_confirmation_required = True
+                reason = (
+                    f"trial at +{thr} needs operator label "
+                    f"(eligibility={t.eligibility}; tx_verified={tx_ok})"
+                )
+                break
+
+            if phys == PhysicalOutcome.LIFTED.value:
+                lo_thrust = thr if lo_thrust is None else min(lo_thrust, thr)
+                if eligible and tx_ok:
+                    lo_ctrl = thr if lo_ctrl is None else min(lo_ctrl, thr)
                     recommended = lo_ctrl
-                    reason = (
-                        f"converged: insufficient<={hi_ins}, controllable>={lo_ctrl}; "
-                        "operator confirmation required before use"
-                    )
+                    status = SearchStatus.CONVERGED
+                    next_probe = None
+                    operator_confirmation_required = True
+                    reason = f"first observed successful takeoff at +{thr}; confirm before use"
                 else:
                     status = SearchStatus.NEEDS_CONFIRMATION
+                    next_probe = thr
+                    operator_confirmation_required = True
                     reason = (
-                        f"thrust bracket converged (insufficient<={hi_ins}, thrust>={lo_thrust}) "
-                        "but no reliable controllable takeoff yet"
+                        f"LIFTED at +{thr} but not advancing: "
+                        f"{t.exclusion_reason or t.eligibility}; tx_verified={tx_ok}"
                     )
+                break
+
+            if phys == PhysicalOutcome.EXCESSIVE.value:
+                lo_thrust = thr if lo_thrust is None else min(lo_thrust, thr)
+                review_flag = True
+                status = SearchStatus.NEEDS_CONFIRMATION
                 next_probe = None
                 operator_confirmation_required = True
-            else:
-                status = SearchStatus.SEARCHING
-                next_probe = (hi_ins + lo_thrust) // 2
-                reason = f"searching between {hi_ins} and {lo_thrust}"
-        elif hi_ins is not None and lo_thrust is None:
-            cand = hi_ins + max(2, (thr_max - hi_ins) // 2)
-            if cand > thr_max:
-                status = SearchStatus.OUT_OF_RANGE
-                next_probe = None
-                reason = f"insufficient bound {hi_ins} but cannot probe above thr_max={thr_max}"
-            else:
-                status = SearchStatus.SEARCHING
-                next_probe = min(thr_max, cand)
-                reason = f"searching above insufficient={hi_ins}"
-        elif lo_thrust is not None and hi_ins is None:
-            cand = lo_thrust - max(2, (lo_thrust - thr_min) // 2)
-            if cand < thr_min:
-                status = SearchStatus.OUT_OF_RANGE
-                next_probe = None
-                reason = f"sufficient bound {lo_thrust} but cannot probe below thr_min={thr_min}"
-            else:
-                status = SearchStatus.SEARCHING
-                next_probe = max(thr_min, cand)
-                reason = f"searching below thrust-sufficient={lo_thrust}"
+                reason = f"EXCESSIVE at +{thr}: stop ascending — review required"
+                break
+
+            if phys == PhysicalOutcome.GROUNDED.value:
+                # Advance only with verified grounded evidence + TX + eligibility.
+                if eligible and tx_ok:
+                    hi_ins = thr if hi_ins is None else max(hi_ins, thr)
+                    if i + 1 < len(stairs):
+                        next_probe = stairs[i + 1]
+                        status = SearchStatus.SEARCHING
+                        reason = f"verified GROUNDED at +{thr}; next probe +{next_probe}"
+                        continue
+                    status = SearchStatus.OUT_OF_RANGE
+                    next_probe = None
+                    reason = f"verified GROUNDED through +{thr}; staircase exhausted (max +{stairs[-1]})"
+                    break
+                status = SearchStatus.NEEDS_CONFIRMATION
+                next_probe = thr
+                operator_confirmation_required = True
+                reason = (
+                    f"GROUNDED at +{thr} but cannot advance: "
+                    f"{t.exclusion_reason or t.eligibility}; tx_verified={tx_ok}"
+                )
+                break
+
+            # Any other label: do not increase.
+            status = SearchStatus.NEEDS_CONFIRMATION
+            next_probe = thr
+            operator_confirmation_required = True
+            reason = f"outcome {phys} at +{thr}: do not increase throttle"
+            break
         else:
-            status = SearchStatus.INSUFFICIENT_DATA
-            next_probe = (thr_min + thr_max) // 2
-            reason = "insufficient decisive trials — initial midpoint probe"
-
-        if next_probe is not None:
-            next_probe = int(max(thr_min, min(thr_max, next_probe)))
-
-        # Operating recommendation: controllable liftoff only (never excessive-only).
-        if lo_ctrl is not None and mono_ok and not any_contradiction:
-            candidates = []
-            for thr, st in by.items():
-                if thr < lo_ctrl or st["lift"] < self.session.min_decisive_for_bound:
-                    continue
-                if not self._reliable_controllable(st):
-                    continue
-                scores = [
-                    controllability_score(t.controllability or {})
-                    for t in st["trials"]
-                    if t.trial_outcome == TrialOutcome.VERIFIED_LIFTOFF.value
-                ]
-                score = statistics.mean(scores) if scores else 0.0
-                candidates.append((thr, score))
-            if candidates:
-                candidates.sort(key=lambda x: (x[0], -x[1]))
-                recommended = candidates[0][0]
-                if status == SearchStatus.CONVERGED:
-                    reason = (
-                        f"converged controllable recommendation {recommended} "
-                        f"(insufficient<={hi_ins}, controllable>={lo_ctrl}); confirm before use"
-                    )
-                else:
-                    reason = f"lowest reliable controllable offset {recommended}"
-                operator_confirmation_required = True
+            # All staircase offsets processed via continue — exhausted.
+            if next_probe is not None and latest(stairs[-1]) is not None:
+                status = SearchStatus.OUT_OF_RANGE
+                next_probe = None
+                reason = f"staircase exhausted at +{stairs[-1]}"
 
         unc = {
-            "levels": {
-                str(thr): {
-                    "posterior": st["posterior"],
-                    "posterior_controllable": st["posterior_controllable"],
-                    "lift": st["lift"],
-                    "ground": st["ground"],
-                    "excess": st["excess"],
-                    "vision_lost": st["vision_lost"],
-                    "inconclusive": st["inconclusive"],
-                    "contradiction": st["contradiction"],
-                    "reliable_insufficient": self._reliable_insufficient(st),
-                    "reliable_thrust_sufficient": self._reliable_thrust_sufficient(st),
-                    "reliable_controllable": self._reliable_controllable(st),
-                }
-                for thr, st in by.items()
-            },
-            "n_active_trials": len(self.active_trials()),
-            "n_eligible": len(trials),
-            "min_decisive_for_bound": self.session.min_decisive_for_bound,
+            "strategy": "ascending_staircase",
+            "staircase": stairs,
+            "previous_outcome": prev_outcome,
+            "review_required": review_flag,
+            "n_active_trials": len(active),
+            "n_eligible": sum(1 for t in active if t.eligibility == Eligibility.ELIGIBLE.value),
             "status": status.value,
         }
-
         self.search = SearchState(
             highest_insufficient=hi_ins,
             lowest_sufficient=lo_thrust,
@@ -1090,8 +1152,8 @@ class TakeoffCalibration:
             recommended_offset=recommended,
             recommended_reason=reason,
             uncertainty=unc,
-            monotonicity_ok=mono_ok,
-            monotonicity_note=mono_note,
+            monotonicity_ok=True,
+            monotonicity_note="",
             next_probe=next_probe,
             status=status.value,
             operator_confirmation_required=operator_confirmation_required,
@@ -1100,17 +1162,23 @@ class TakeoffCalibration:
 
     def recommendation(self) -> Dict[str, Any]:
         self.recompute_search()
+        stairs = self._staircase()
+        prev = (self.search.uncertainty or {}).get("previous_outcome")
         return {
             "recommended_offset": self.search.recommended_offset,
             "reason": self.search.recommended_reason,
             "highest_insufficient": self.search.highest_insufficient,
             "lowest_sufficient": self.search.lowest_sufficient,
             "lowest_controllable": self.search.lowest_controllable,
+            "current_candidate": self.search.next_probe,
+            "previous_outcome": prev,
             "next_probe": self.search.next_probe,
+            "staircase": stairs,
             "status": self.search.status,
             "operator_confirmation_required": self.search.operator_confirmation_required,
-            "monotonicity_ok": self.search.monotonicity_ok,
-            "monotonicity_note": self.search.monotonicity_note,
+            "review_required": bool((self.search.uncertainty or {}).get("review_required")),
+            "monotonicity_ok": True,
+            "monotonicity_note": "",
             "uncertainty": self.search.uncertainty,
             "advisory_only": True,
             "auto_apply": False,
@@ -1496,6 +1564,7 @@ def run_supervised_calibration_flight(
     *,
     matcher_path: Optional[str] = None,
     store_path: Optional[Path] = None,
+    workspace_root: Optional[Path] = None,
     observe_s: float = 3.0,
     max_total_s: float = 12.0,
     note=print,
@@ -1508,12 +1577,18 @@ def run_supervised_calibration_flight(
     cv2_mod=None,
     probe_override: Optional[int] = None,
     persist: bool = True,
+    preserve_connection: bool = True,
 ) -> Tuple[str, str]:
     """One operator-supervised takeoff probe. Does NOT run wall-hover HOLD/stabilization.
 
     Lifecycle: acquire ref → arm → validate fresh vision → probe → terminate (land/emergency)
     → only then offline analysis. Never auto-retries; never writes production climb_thr.
-    Requires an explicit next_probe (no implicit +60 fallback after convergence).
+
+    Recordings use main-console pack() layout under flights/<stamp>-takeoffcal/:
+      log.csv, reference.jpg, frames/, calibration.json
+
+    When preserve_connection=True (console), never call drone.land_and_stop() (which kills
+    the shared sender). Return reason prefixes landed:/emergency: so the console lands once.
     -> (reason, out_dir)
     """
     import cv2 as _cv2
@@ -1524,32 +1599,59 @@ def run_supervised_calibration_flight(
 
     from wall_hover_vision import PoseMode, ReferenceTracker, TrackingState
 
-    cal = TakeoffCalibration(path=store_path or DEFAULT_STORE)
+    workspace = resolve_workspace_root(workspace_root)
+    store = Path(store_path) if store_path else resolve_calibration_store(workspace)
+    cal = TakeoffCalibration(path=store, workspace=workspace)
+    # Clamp legacy sessions that used thr_max=100 down to staircase max.
+    cal.session.thr_min = max(int(cal.session.thr_min), DEFAULT_THR_MIN)
+    cal.session.thr_max = min(int(cal.session.thr_max), DEFAULT_THR_MAX)
     cal.recompute_search()
+    search_before = asdict(cal.search)
+    rec = cal.recommendation()
+    unlabeled = [
+        t for t in cal.active_trials()
+        if (t.operator_physical_outcome or t.physical_outcome or "UNKNOWN") == "UNKNOWN"
+    ]
+    if unlabeled and probe_override is None:
+        u = unlabeled[-1]
+        note(
+            f"takeoff_cal: previous trial {u.flight_id or u.trial_id[:8]} still unlabeled — "
+            "label physical outcome in console before the next attempt"
+        )
+        return (
+            f"label previous trial first (trial_id={u.trial_id}; thr={u.throttle_offset:+d})",
+            "",
+        )
     if probe_override is not None:
         probe = int(probe_override)
     else:
         if cal.search.next_probe is None:
             return (
-                "no probe: search converged or confirmation required "
-                f"(status={cal.search.status}; confirm recommended_offset before flying)",
+                "no probe: staircase stopped "
+                f"(status={cal.search.status}; {cal.search.recommended_reason})",
                 "",
             )
         probe = int(cal.search.next_probe)
-    probe = int(max(cal.session.thr_min, min(cal.session.thr_max, probe)))
-    rec = cal.recommendation()
+    probe = int(max(cal.session.thr_min, min(cal.session.thr_max, DEFAULT_THR_MAX, probe)))
     note(
-        f"takeoff_cal: advisory probe thr={probe:+d} status={rec.get('status')} "
-        f"(recommended={rec.get('recommended_offset')}; not auto-applied to production)"
+        f"takeoff_cal: candidate thr={probe:+d} | previous={rec.get('previous_outcome')} | "
+        f"next_after_label={rec.get('next_probe')} | status={rec.get('status')} | "
+        f"{rec.get('reason')} (advisory only; operator initiates each flight)"
     )
 
-    day = time.strftime("%Y%m%d", time.localtime(clock()))
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(clock()))
-    out = HERE / "results" / day / f"{stamp}-takeoffcal"
-    frames_dir = out / f"{stamp}-takeoffcal-frames"
+    # Main console pack() expects flights/<name>/{log.csv,reference.jpg,frames/}
+    out = workspace / "flights" / f"{stamp}-takeoffcal"
+    frames_dir = out / "frames"
     out.mkdir(parents=True, exist_ok=True)
     frames_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = out / f"{stamp}-takeoffcal.csv"
+    csv_path = out / "log.csv"
+    ref_path = out / "reference.jpg"
+    cal_meta_path = out / "calibration.json"
+    trial_id = str(uuid.uuid4())
+    probe_start_t: Optional[float] = None
+    program_t0 = clock()
+    airborne_estimate_s = 0.0
 
     if tracker is None:
         matcher = matcher_path or str(HERE / "wall_flow_v3.py")
@@ -1588,38 +1690,61 @@ def run_supervised_calibration_flight(
 
     def do_emergency(why: str) -> str:
         nonlocal emergency_latched, flight_terminated, probe_active, reason
-        reason = why
         probe_active = False
         if emergency_latched:
-            return why
+            reason = why if str(why).startswith("emergency:") else f"emergency:{why}"
+            return reason
         emergency_latched = True
         flight_terminated = True
         try:
             drone.emergency()
         except Exception as e:
             note(f"takeoff_cal: emergency() failed: {e!r}")
-        return why
+        reason = why if str(why).startswith("emergency:") else f"emergency:{why}"
+        return reason
 
     def do_land(why: str) -> str:
         nonlocal flight_terminated, probe_active, reason
-        reason = why
         probe_active = False
         if emergency_latched:
-            return why
+            reason = why if str(why).startswith("emergency:") else f"emergency:{why}"
+            return reason
+        if flight_terminated:
+            reason = why if str(why).startswith("landed:") else f"landed:{why}"
+            return reason
         flight_terminated = True
+        # Never call land_and_stop() here — it shuts down the shared console sender thread.
         if land_fn is not None:
             try:
                 land_fn()
             except Exception as e:
                 note(f"takeoff_cal: land_fn failed: {e!r}")
-                do_emergency("land failed → emergency")
-        else:
+                return do_emergency("land failed → emergency")
+        elif preserve_connection:
             try:
+                if hasattr(drone, "press"):
+                    drone.press(getattr(__import__("ufo_fly"), "LAND", 0x02), 1.0)
                 with drone.lock:
                     drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
             except Exception:
-                pass
-        return why
+                try:
+                    with drone.lock:
+                        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+                except Exception:
+                    pass
+        else:
+            # Standalone CLI may fully land+stop.
+            try:
+                if hasattr(drone, "land_and_stop"):
+                    drone.land_and_stop()
+                else:
+                    with drone.lock:
+                        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+            except Exception as e:
+                note(f"takeoff_cal: land_and_stop failed: {e!r}")
+                return do_emergency("land failed → emergency")
+        reason = why if str(why).startswith("landed:") else f"landed:{why}"
+        return reason
 
     def apply_probe_sticks() -> None:
         if emergency_latched or flight_terminated or not probe_active:
@@ -1713,8 +1838,54 @@ def run_supervised_calibration_flight(
         rows.append(row)
         return row
 
+    def write_calibration_json(trial: Optional[TrialRecord] = None) -> None:
+        cal.recompute_search()
+        after = cal.recommendation()
+        ctrl = (trial.controllability if trial else {}) or {}
+        first_motion = ctrl.get("first_motion_t")
+        first_loss = ctrl.get("first_abs_loss_t")
+        meta = {
+            "flight_id": stamp + "-takeoffcal",
+            "trial_id": (trial.trial_id if trial else trial_id),
+            "controller_commit": commit,
+            "calibration_session_id": cal.session.session_id,
+            "battery_or_session_id": cal.session.battery_or_session_id,
+            "requested_throttle_offset": probe,
+            "requested_raw_throttle_byte": 128 + probe,
+            "transmitted_throttle": (trial.transmitted_throttle if trial else None),
+            "tx_verified": bool(trial.tx_verified) if trial else False,
+            "search_before": search_before,
+            "search_status_before": search_before.get("status"),
+            "proposed_probe_before": search_before.get("next_probe"),
+            "time_to_first_motion_s": (trial.time_to_first_motion_s if trial else None),
+            "time_to_abs_tracking_loss_s": (trial.time_to_abs_tracking_loss_s if trial else None),
+            "control_window_s": ctrl.get("control_window_s"),
+            "n_valid_moving_frames": ctrl.get("n_valid_moving_frames"),
+            "max_abs_y_px": ctrl.get("max_abs_y_px"),
+            "max_abs_x_px": ctrl.get("max_abs_x_px"),
+            "max_rotation_rate_deg_s": ctrl.get("max_rotation_rate_deg_s"),
+            "blur_metrics": (trial.blur_metrics if trial else {}),
+            "termination_reason": reason,
+            "physical_outcome": (trial.physical_outcome if trial else PhysicalOutcome.UNKNOWN.value),
+            "vision_quality": (trial.vision_quality if trial else VisionQuality.GOOD.value),
+            "eligibility": (trial.eligibility if trial else ""),
+            "exclusion_reason": (trial.exclusion_reason if trial else ""),
+            "search_after_labeling": after,
+            "next_suggested_probe": after.get("next_probe"),
+            "recommended_throttle": after.get("recommended_offset"),
+            "program_duration_s": max(0.0, clock() - program_t0),
+            "probe_duration_s": (None if probe_start_t is None else max(0.0, clock() - probe_start_t)),
+            "airborne_estimate_s": airborne_estimate_s,
+            "note": "airborne_estimate_s is not verified hover time; program_duration_s includes arming/setup",
+        }
+        try:
+            _atomic_write_json(cal_meta_path, meta)
+        except Exception as e:
+            note(f"takeoff_cal: calibration.json write failed: {e!r}")
+
     def ingest_after_flight() -> None:
         if not csv_path.is_file():
+            write_calibration_json(None)
             return
         try:
             trial = analyze_flight_csv(
@@ -1724,17 +1895,20 @@ def run_supervised_calibration_flight(
                 battery_or_session_id=cal.session.battery_or_session_id or cal.session.session_id,
                 operator_physical=PhysicalOutcome.UNKNOWN,
             )
+            trial.trial_id = trial_id
             trial.throttle_offset = probe
             trial.flight_id = stamp + "-takeoffcal"
             trial.notes = f"supervised probe; saw_motion={saw_motion}; abs_frames_after_motion={abs_ok_after_motion}"
             if persist:
                 cal.add_trial(trial, persist=True)
+            write_calibration_json(trial)
             note(
                 f"takeoff_cal: stored trial {trial.trial_id[:8]}… outcome={trial.trial_outcome} "
                 f"(label physical outcome in console; recommendation not auto-applied)"
             )
         except Exception as e:
             note(f"takeoff_cal: ingest failed: {e!r}")
+            write_calibration_json(None)
 
     try:
         fh = csv_path.open("w", newline="", encoding="utf-8")
@@ -1767,7 +1941,7 @@ def run_supervised_calibration_flight(
         if not ok_lock:
             return do_land(f"reference lock failed (features={n_feat})"), str(out)
         try:
-            cv2_mod.imwrite(str(out / f"{stamp}-takeoffcal-reference.jpg"), frame)
+            cv2_mod.imwrite(str(ref_path), frame)
         except Exception as e:
             note(f"takeoff_cal: reference imwrite failed: {e!r}")
         note(f"takeoff_cal: reference locked ({n_feat} features)")
@@ -1841,6 +2015,7 @@ def run_supervised_calibration_flight(
         phase = "takeoff"
         probe_active = True
         climb_start = clock()
+        probe_start_t = climb_start
         bad_streak = 0
         while clock() - t0 < max_total_s and not flight_terminated:
             now = clock()

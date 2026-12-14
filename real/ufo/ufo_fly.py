@@ -213,6 +213,14 @@ class Drone:
             self.ping_ms = ms
             time.sleep(1)
 
+    def land_keep_alive(self):
+        """Land / cut throttle without shutting down the shared sender thread (console)."""
+        self.press(LAND, 1.0); time.sleep(1.0)
+        with self.lock:
+            self.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+        time.sleep(2.5)
+        self.emergency(); time.sleep(1.6)
+
     def land_and_stop(self):
         """Used on quit: land, throttle 0, then motors off."""
         self.press(LAND, 1.0); time.sleep(1.0)

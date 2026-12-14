@@ -489,27 +489,37 @@ def run_loop(
                         pass
 
         note("wall_hover: supervised takeoff calibration (pass --stabilize for classic HOLD)")
+        # Persistent store and flights/ live under the real ufo folder (console remaps HERE).
         reason, out_dir = run_supervised_calibration_flight(
             drone,
             video,
             msvcrt,
             matcher_path=matcher_path,
-            store_path=os.path.join(HERE, "takeoff_calibration.json"),
+            workspace_root=HERE,
+            store_path=os.path.join(HERE, "flights", "takeoff_calibration.json"),
             observe_s=min(3.0, float(secs) if secs else 3.0),
             max_total_s=max(8.0, float(secs) if secs else 8.0),
             note=note,
             arm_fn=arm_motors,
             land_fn=_land_fn,
+            preserve_connection=True,  # never land_and_stop — console owns the shared link
         )
-        if (reason == "stop" or "stop" in str(reason)) and on_safety_action is not None:
-            try:
-                on_safety_action("emergency")
-            except Exception:
-                pass
+        if str(reason).startswith("emergency:") or reason == "stop" or str(reason).startswith("stop"):
             try:
                 drone.emergency()
             except Exception:
                 pass
+            if on_safety_action is not None:
+                try:
+                    on_safety_action("emergency")
+                except Exception:
+                    pass
+        # Mark for consoles that understand it (main checks reason prefixes).
+        try:
+            run_loop.last_flight_terminated = True  # type: ignore[attr-defined]
+            run_loop.last_reason = reason  # type: ignore[attr-defined]
+        except Exception:
+            pass
         return reason, out_dir
 
     # --- classic stabilization / HOLD path ---
