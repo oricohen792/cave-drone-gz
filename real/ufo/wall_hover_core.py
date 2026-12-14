@@ -151,12 +151,14 @@ class FlightState:
     last_obs_s: Optional[float] = None
     last_obs_capture_t: Optional[float] = None
     y_baseline: float = 0.0
-    # Persisted PD stick offsets (not thr schedule)
+    # Cached *base* PD stick offsets (never include close_extra / phase thr)
     cmd_roll: int = 0
     cmd_pitch: int = 0
     cmd_thr_pd: int = 0
     cmd_info: Dict[str, float] = field(default_factory=dict)
     cmd_fresh: bool = False
+    # Peak |obs_y| since climb_t — liftoff needs LIFT_PX, not timer alone
+    climb_peak_abs_y: float = 0.0
     meas_kind: MeasEventKind = MeasEventKind.NONE
     last_frame_mono: float = 0.0
     reason: Optional[str] = None
@@ -352,6 +354,9 @@ class FlightCore:
             st.cmd_pitch = int(self.ctrl.pitch_bias)
             st.cmd_thr_pd = 0
             self.ctrl.reset_motion()
+            # Do not differentiate across an unknown/invalid interval
+            st.last_obs_capture_t = None
+            st.last_obs_x = st.last_obs_y = st.last_obs_s = None
             # Reset stability on genuine bad observation (not on empty ticks)
             if st.alt_locked:
                 st.hover_confirm_meas_streak = 0
@@ -366,7 +371,9 @@ class FlightCore:
             if st.last_frame_mono > 0 and (now - st.last_frame_mono) >= cfg.track_lost_s:
                 self._terminate(st, now, f"camera freeze during arming ({cfg.track_lost_s:.1f}s)", SafetyAction.LAND)
                 return self._decision(st, now, note=note)
-            if stale and st.last_usable_mono is not None and (now - st.last_usable_mono) >= cfg.track_lost_s:
+            # Watchdog: elapsed since last usable absolute — independent of event kind
+            # (continuous NEW_INVALID / relative-only must not block expiry).
+            if st.last_usable_mono is not None and (now - st.last_usable_mono) >= cfg.track_lost_s:
                 self._terminate(st, now, "reference loss during arming", SafetyAction.LAND)
                 return self._decision(st, now, note=note)
 
@@ -428,25 +435,30 @@ class FlightCore:
                 )
                 return self._decision(st, now)
 
-        # Climb cue from raw observed Y (absolute), not zeroed control error
+        # Climb / liftoff from raw observed Y (absolute), not zeroed control error.
+        # Timer expiry alone must never set lifted=True.
         if st.armed and st.post_arm_ok and not st.lifted and usable_now:
-            y_cue = st.obs_y  # image y vs origin (before baseline)
-            if st.climb_t is None and abs(y_cue) >= cfg.y_climb_px:
+            y_cue = st.obs_y
+            abs_y = abs(y_cue)
+            if st.climb_t is None and abs_y >= cfg.y_climb_px:
                 st.climb_t = now
                 st.t_climb = now - st.t0
                 st.ramp = cfg.stop_climb_thr
+                st.climb_peak_abs_y = abs_y
                 note = f"climb seen y={y_cue:+.1f}"
-            if (
-                abs(y_cue) >= cfg.lift_px
-                and st.climb_t is not None
-                and now >= st.climb_t + cfg.stop_climb_after_s
-            ):
-                st.lifted = True
-                st.lift_t = now
-                st.stopping = True
-                st.hover_thr = cfg.float_thr
+            if st.climb_t is not None:
+                st.climb_peak_abs_y = max(st.climb_peak_abs_y, abs_y)
+                if (
+                    st.climb_peak_abs_y >= cfg.lift_px
+                    and now >= st.climb_t + cfg.stop_climb_after_s
+                ):
+                    st.lifted = True
+                    st.lift_t = now
+                    st.stopping = True
+                    st.hover_thr = cfg.float_thr
+                    note = f"liftoff confirmed peak_|y|={st.climb_peak_abs_y:.1f}"
 
-        # Altitude lock: NEW valid measurements + real obs_vy (not zeroed y_cmd)
+        # Altitude lock: NEW valid + calm image rates (obs_vy/vx/vs)
         if (
             not st.alt_locked
             and st.lifted
@@ -455,6 +467,7 @@ class FlightCore:
             and snap is not None
             and snap.state == TrackingState.TRACKING
             and abs(st.obs_vy) <= cfg.vy_lock_thresh
+            and abs(st.obs_vx) <= cfg.vy_lock_thresh
         ):
             st.alt_lock_meas_streak += 1
         elif new_valid or new_invalid or stale:
@@ -488,14 +501,23 @@ class FlightCore:
             )
             return self._decision(st, now)
 
-        # Hover confirm: separate streak, NEW measurements only
+        # Hover confirm: NEW measurements that are both TRACKING and visually calm
         if st.alt_locked:
             if new_valid and snap is not None and snap.state == TrackingState.TRACKING and usable_now:
-                st.hover_confirm_meas_streak += 1
-                if st.hover_confirm_meas_streak >= cfg.hover_confirm_streak:
-                    if not st.confirmed_hover:
-                        st.t_hover = now - st.t0
-                    st.confirmed_hover = True
+                visually_calm = (
+                    abs(st.obs_vx) <= cfg.vy_lock_thresh
+                    and abs(st.obs_vy) <= cfg.vy_lock_thresh
+                    and abs(st.obs_vs) <= 0.15
+                )
+                if visually_calm:
+                    st.hover_confirm_meas_streak += 1
+                    if st.hover_confirm_meas_streak >= cfg.hover_confirm_streak:
+                        if not st.confirmed_hover:
+                            st.t_hover = now - st.t0
+                        st.confirmed_hover = True
+                else:
+                    st.hover_confirm_meas_streak = 0
+                    st.confirmed_hover = False
             elif new_invalid or stale:
                 st.hover_confirm_meas_streak = 0
                 st.confirmed_hover = False
@@ -533,48 +555,36 @@ class FlightCore:
             st.close_extra = 0
             st.close_relieved = False
 
-        # Phase / thr schedule
-        roll, pitch = st.cmd_roll, st.cmd_pitch
-        if st.close_extra and st.cmd_fresh:
-            pitch = int(max(-90, pitch - st.close_extra))
+        # Phase bookkeeping only — final sticks computed once in _decision from base PD.
+        # Never write close_extra / caps back into cmd_roll/cmd_pitch (P0.1).
         closing_hard = st.close_since is not None and not st.close_relieved
-        if closing_hard:
-            roll = int(max(-cfg.close_roll_limit, min(cfg.close_roll_limit, roll)))
-
-        thr = 0
         if st.armed and st.post_arm_ok and not st.lifted:
             if st.climb_t is None:
-                thr = cfg.climb_thr
                 st.phase = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
                 t0 = st.takeoff_t0 or st.t0
                 if (now - t0) >= cfg.climb_give_up:
                     self._terminate(st, now, f"no y-change liftoff in {cfg.climb_give_up:.0f}s", SafetyAction.LAND)
                     return self._decision(st, now)
             elif now < st.climb_t + cfg.stop_climb_after_s:
-                thr = st.ramp
                 st.phase = Phase.COAST_CLIMB
             else:
+                # Timed thr cut finished → float. Liftoff remains gated on LIFT_PX evidence.
                 st.hover_thr = cfg.float_thr
-                thr = st.hover_thr
                 st.stopping = True
-                st.lifted = True
-                st.lift_t = now
-                st.phase = Phase.STOP_CLIMB
+                if st.lifted:
+                    st.phase = Phase.STOP_CLIMB
+                else:
+                    st.phase = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
+                    t0 = st.takeoff_t0 or st.t0
+                    if (now - t0) >= cfg.climb_give_up:
+                        self._terminate(
+                            st, now, f"no confirmed liftoff (LIFT_PX) in {cfg.climb_give_up:.0f}s", SafetyAction.LAND
+                        )
+                        return self._decision(st, now)
         elif st.armed and st.lifted and not st.alt_locked:
-            thr = cfg.float_thr if st.hover_thr is None else st.hover_thr
             st.phase = Phase.STOP_CLIMB
         elif st.armed and st.alt_locked:
-            thr = int(max(-127, min(127, (st.hover_thr if st.hover_thr is not None else cfg.float_thr) + st.cmd_thr_pd)))
             st.phase = Phase.HOLD
-
-        if not st.cmd_fresh and st.phase in (Phase.TAKEOFF, Phase.TAKEOFF_WALL, Phase.HOLD, Phase.STOP_CLIMB, Phase.COAST_CLIMB):
-            # Keep thr schedule; zero attitude corrections when observation unusable
-            roll, pitch = 0, int(self.ctrl.pitch_bias)
-
-        if cfg.debug_roll_zero:
-            roll = 0
-
-        st.cmd_roll, st.cmd_pitch = roll, pitch  # store applied (with close_extra)
 
         if st.alt_locked and usable_now and st.confirmed_hover and self.fence_fn is not None:
             fr = self.fence_fn(
@@ -593,14 +603,24 @@ class FlightCore:
     def _update_obs(self, st: FlightState, meas) -> None:
         x, y, s = float(meas.x), float(meas.y), float(meas.s)
         cap = float(meas.capture_t)
-        if st.last_obs_capture_t is not None and cap > st.last_obs_capture_t:
+        # Explicit None checks — 0.0 is a valid coordinate (P0.2).
+        if (
+            st.last_obs_capture_t is not None
+            and st.last_obs_x is not None
+            and st.last_obs_y is not None
+            and st.last_obs_s is not None
+            and cap > st.last_obs_capture_t
+        ):
             dt = max(1e-3, cap - st.last_obs_capture_t)
-            raw_vx = (x - (st.last_obs_x or x)) / dt
-            raw_vy = (y - (st.last_obs_y or y)) / dt
-            raw_vs = (s - (st.last_obs_s or s)) / dt
+            raw_vx = (x - st.last_obs_x) / dt
+            raw_vy = (y - st.last_obs_y) / dt
+            raw_vs = (s - st.last_obs_s) / dt
             st.obs_vx = 0.6 * st.obs_vx + 0.4 * raw_vx
             st.obs_vy = 0.6 * st.obs_vy + 0.4 * raw_vy
             st.obs_vs = 0.6 * st.obs_vs + 0.4 * raw_vs
+        elif st.last_obs_capture_t is None:
+            # First sample after gap/init — no derivative across unknown interval
+            st.obs_vx = st.obs_vy = st.obs_vs = 0.0
         st.last_obs_x, st.last_obs_y, st.last_obs_s = x, y, s
         st.last_obs_capture_t = cap
         st.obs_x, st.obs_y, st.obs_s, st.obs_n = x, y, s, int(meas.n)
@@ -634,6 +654,47 @@ class FlightCore:
         st.cmd_thr_pd = int(thr)
         st.cmd_info = info
 
+    def _compute_applied(self, st: FlightState) -> Tuple[int, int, int]:
+        """Final stick offsets from cached base PD + close_extra + phase thr (idempotent)."""
+        cfg = self.cfg
+        if st.phase == Phase.ARMING and st.arm_i < len(cfg.arm_steps):
+            return 0, 0, int(cfg.arm_steps[st.arm_i][0]) - 128
+        if st.phase in (Phase.WAITING_FOR_REFERENCE, Phase.POST_ARM_VALIDATION) and not st.post_arm_ok:
+            return 0, 0, 0
+
+        # Attitude from unchanged base PD cache (+ close_extra applied once here)
+        if st.cmd_fresh:
+            roll, pitch = int(st.cmd_roll), int(st.cmd_pitch)
+            if st.close_extra:
+                pitch = int(max(-90, pitch - st.close_extra))
+            if st.close_since is not None and not st.close_relieved:
+                roll = int(max(-cfg.close_roll_limit, min(cfg.close_roll_limit, roll)))
+        else:
+            roll, pitch = 0, int(self.ctrl.pitch_bias)
+
+        if cfg.debug_roll_zero:
+            roll = 0
+
+        # Throttle from flight phase (not from mutating cached PD)
+        if st.phase == Phase.HOLD:
+            base = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+            thr = int(max(-127, min(127, base + (st.cmd_thr_pd if st.cmd_fresh else 0))))
+        elif st.phase == Phase.STOP_CLIMB:
+            thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+        elif st.phase == Phase.COAST_CLIMB:
+            thr = st.ramp
+        elif st.armed and st.post_arm_ok and not st.lifted:
+            if st.climb_t is None:
+                thr = cfg.climb_thr
+            elif not st.stopping:
+                thr = st.ramp
+            else:
+                thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+        else:
+            thr = 0
+
+        return int(roll), int(pitch), int(thr)
+
     def _decision(
         self,
         st: FlightState,
@@ -642,49 +703,13 @@ class FlightCore:
         save_reference: bool = False,
         try_origin_lock: bool = False,
     ) -> TickDecision:
-        cfg = self.cfg
-        # Stick bytes
-        if st.phase == Phase.ARMING and st.arm_i < len(cfg.arm_steps):
-            thr_byte = cfg.arm_steps[st.arm_i][0]
-            rb = pb = 128
-            tb = thr_byte
-            req_r = req_p = 0
-            req_t = thr_byte - 128
-        elif st.phase in (Phase.WAITING_FOR_REFERENCE, Phase.POST_ARM_VALIDATION) and not st.post_arm_ok:
-            rb = pb = tb = 128
-            req_r = req_p = req_t = 0
-        else:
-            req_r, req_p = st.cmd_roll, st.cmd_pitch
-            # thr from phase
-            if st.phase in (Phase.TAKEOFF, Phase.TAKEOFF_WALL):
-                req_t = cfg.climb_thr
-            elif st.phase == Phase.COAST_CLIMB:
-                req_t = st.ramp
-            elif st.phase == Phase.STOP_CLIMB:
-                req_t = st.hover_thr if st.hover_thr is not None else cfg.float_thr
-            elif st.phase == Phase.HOLD:
-                req_t = int(
-                    max(
-                        -127,
-                        min(
-                            127,
-                            (st.hover_thr if st.hover_thr is not None else cfg.float_thr) + st.cmd_thr_pd,
-                        ),
-                    )
-                )
-            else:
-                req_t = 0
-            if not st.cmd_fresh and st.phase not in (Phase.ARMING, Phase.WAITING_FOR_REFERENCE, Phase.POST_ARM_VALIDATION):
-                # thr schedule preserved; attitude neutral when stale/invalid
-                if st.phase != Phase.HOLD or not st.cmd_fresh:
-                    req_r = 0
-                    req_p = int(self.ctrl.pitch_bias)
-            rb, pb, tb = 128 + req_r, 128 + req_p, 128 + req_t
+        req_r, req_p, req_t = self._compute_applied(st)
+        rb, pb, tb = 128 + req_r, 128 + req_p, 128 + req_t
 
         m_ok = st.meas_kind in (MeasEventKind.NEW_VALID, MeasEventKind.NO_NEW_BUT_FRESH)
         info = dict(st.cmd_info) if st.cmd_info else {}
         info.setdefault("vx", st.obs_vx)
-        info.setdefault("vy", st.obs_vy)  # expose observation vy for logs/tests
+        info.setdefault("vy", st.obs_vy)
         info["obs_vy"] = st.obs_vy
         info["vs"] = info.get("vs", st.obs_vs)
 
@@ -694,9 +719,9 @@ class FlightCore:
             reason=st.reason,
             safety=st.safety,
             meas_kind=st.meas_kind,
-            req_roll=int(rb) - 128,
-            req_pitch=int(pb) - 128,
-            req_thr=int(tb) - 128,
+            req_roll=int(req_r),
+            req_pitch=int(req_p),
+            req_thr=int(req_t),
             m_ok=m_ok,
             obs=dict(x=st.obs_x, y=st.obs_y, s=st.obs_s, n=float(st.obs_n), vy=st.obs_vy),
             info=info,
@@ -711,3 +736,13 @@ class FlightCore:
             save_reference=save_reference,
             try_origin_lock=try_origin_lock,
         )
+
+
+def make_flight_config(**overrides) -> FlightConfig:
+    """Shared production defaults for runtime and replay. Overrides must be intentional."""
+    cfg = FlightConfig()
+    for k, v in overrides.items():
+        if not hasattr(cfg, k):
+            raise TypeError(f"unknown FlightConfig field: {k}")
+        setattr(cfg, k, v)
+    return cfg

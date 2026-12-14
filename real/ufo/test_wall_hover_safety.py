@@ -711,5 +711,287 @@ class TestLegacy(unittest.TestCase):
         vision.stop(0.1)
 
 
+def _abs_snap(x, y, s, t, mid, state=TrackingState.TRACKING):
+    m = Measurement(
+        valid=True,
+        x=float(x),
+        y=float(y),
+        s=float(s),
+        n=30,
+        capture_t=float(t),
+        conf_track=1.0,
+        conf_s=0.5,
+        absolute_to_origin=True,
+        pose_mode=PoseMode.ABSOLUTE,
+        measurement_id=int(mid),
+        tracking_state=state,
+    )
+    return TrackerSnapshot(
+        state=state,
+        measurement=m,
+        last_valid=m,
+        consecutive_failures=0,
+        time_since_last_valid=0.0,
+        soft_rekeys=0,
+        hard_resets=0,
+        recovered_matches=0,
+        origin_ok=True,
+    )
+
+
+def _invalid_snap(t, mid):
+    m = Measurement(
+        valid=False,
+        capture_t=float(t),
+        measurement_id=int(mid),
+        pose_mode=PoseMode.UNKNOWN,
+        tracking_state=TrackingState.LOST,
+    )
+    return TrackerSnapshot(
+        state=TrackingState.LOST,
+        measurement=m,
+        last_valid=None,
+        consecutive_failures=3,
+        time_since_last_valid=9.0,
+        soft_rekeys=0,
+        hard_resets=0,
+        recovered_matches=0,
+        origin_ok=True,
+    )
+
+
+class TestP01CloseExtraIdempotent(unittest.TestCase):
+    def test_close_extra_does_not_accumulate_on_empty_ticks(self):
+        ctrl = make_ctrl()
+        cfg = FlightConfig(want_fly=True, debug_roll_zero=False)
+        core = FlightCore(ctrl, cfg)
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = st.armed = st.post_arm_ok = True
+        st.phase = Phase.HOLD
+        st.alt_locked = True
+        st.ignore_y = False
+        st.lifted = st.stopping = True
+        st.hover_thr = 10
+        st.min_usable_capture_t = -1.0
+        st.close_since = 0.0
+        st.close_extra = 8
+        st.close_relieved = False
+        st.close_peak_s = 1.1
+        st.close_last_step_t = 0.0
+        s = _abs_snap(10, 0, 1.06, 0.0, 1)
+        d0 = core.tick(0.0, ExternalEvents(new_snap=s, latest_snap=s, worker_ok=True))
+        pitches = [d0.req_pitch]
+        base = core.state.cmd_pitch
+        for i in range(1, 8):
+            now = i * CONTROL_PERIOD_S
+            latest = _abs_snap(10, 0, 1.06, 0.0, 1)
+            d = core.tick(now, ExternalEvents(new_snap=None, latest_snap=latest, worker_ok=True))
+            pitches.append(d.req_pitch)
+        self.assertEqual(core.state.cmd_pitch, base)
+        self.assertTrue(all(p == pitches[0] for p in pitches), pitches)
+
+
+class TestP02ZeroCoordinateVelocity(unittest.TestCase):
+    def test_zero_to_positive_y(self):
+        core = FlightCore(make_ctrl(), FlightConfig(want_fly=True))
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = st.armed = st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = 0.0
+        st.ignore_y = True
+        st.min_usable_capture_t = -1.0
+        s0 = _abs_snap(0, 0, 1.0, 0.0, 1)
+        core.tick(0.0, ExternalEvents(new_snap=s0, latest_snap=s0, worker_ok=True))
+        s1 = _abs_snap(0, 20, 1.0, 0.05, 2)
+        core.tick(0.05, ExternalEvents(new_snap=s1, latest_snap=s1, worker_ok=True))
+        self.assertAlmostEqual(core.state.obs_vy, 160.0, places=5)
+
+    def test_crossing_zero(self):
+        core = FlightCore(make_ctrl(), FlightConfig(want_fly=True))
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = st.armed = st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = 0.0
+        st.min_usable_capture_t = -1.0
+        for mid, (t, y) in enumerate([(0.0, -10.0), (0.05, 0.0), (0.10, 10.0)], start=1):
+            s = _abs_snap(0, y, 1.0, t, mid)
+            core.tick(t, ExternalEvents(new_snap=s, latest_snap=s, worker_ok=True))
+        self.assertGreater(core.state.obs_vy, 50.0)
+
+
+class TestP03FalseLiftoff(unittest.TestCase):
+    def _armed_takeoff_core(self):
+        core = FlightCore(make_ctrl(), FlightConfig(want_fly=True, hover_confirm_streak=4, vy_lock_streak=3))
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = st.armed = st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = 0.0
+        st.ignore_y = True
+        st.min_usable_capture_t = -1.0
+        return core
+
+    def test_single_11px_blip_does_not_liftoff_or_hover(self):
+        core = self._armed_takeoff_core()
+        # stationary, then one 11px blip, then zeros
+        seq = [(0.0, 0.0)] + [(0.05, 11.0)] + [(0.05 + 0.05 * i, 0.0) for i in range(1, 40)]
+        for mid, (t, y) in enumerate(seq, start=1):
+            s = _abs_snap(0, y, 1.0, t, mid)
+            # advance control clock similarly
+            core.tick(t, ExternalEvents(new_snap=s, latest_snap=s, worker_ok=True))
+        self.assertIsNotNone(core.state.climb_t)
+        self.assertFalse(core.state.lifted)
+        self.assertFalse(core.state.alt_locked)
+        self.assertFalse(core.state.confirmed_hover)
+
+    def test_timer_alone_does_not_set_lifted(self):
+        core = self._armed_takeoff_core()
+        cfg = core.cfg
+        # climb indication then stay below LIFT_PX forever
+        t = 0.0
+        mid = 1
+        s = _abs_snap(0, 11.0, 1.0, t, mid)
+        core.tick(t, ExternalEvents(new_snap=s, latest_snap=s, worker_ok=True))
+        self.assertIsNotNone(core.state.climb_t)
+        # past stop_climb_after_s with y=11 < LIFT_PX=20
+        t = core.state.climb_t + cfg.stop_climb_after_s + 0.1
+        mid += 1
+        s = _abs_snap(0, 11.0, 1.0, t, mid)
+        core.tick(t, ExternalEvents(new_snap=s, latest_snap=s, worker_ok=True))
+        self.assertFalse(core.state.lifted)
+
+
+class TestP04ArmingWatchdogInvalid(unittest.TestCase):
+    def test_continuous_invalid_during_arming_trips_watchdog(self):
+        core = FlightCore(make_ctrl(), FlightConfig(want_fly=True))
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = True
+        st.phase = Phase.ARMING
+        st.arm_i = 0
+        st.arm_step_t0 = 0.0
+        st.last_usable_mono = 0.0
+        st.last_frame_mono = 0.0
+        # Feed NEW_INVALID every control tick — must still expire
+        terminated = False
+        for i in range(1, 80):
+            now = i * CONTROL_PERIOD_S
+            inv = _invalid_snap(now, i)
+            d = core.tick(
+                now,
+                ExternalEvents(new_snap=inv, latest_snap=inv, worker_ok=True, new_frame=True, frame_capture_t=now),
+            )
+            if d.reason:
+                terminated = True
+                self.assertIn("reference loss during arming", d.reason)
+                self.assertLess(now, ARM_TOTAL_S)  # before arm completes
+                break
+        self.assertTrue(terminated)
+
+
+class TestP05SafetyBeforeSticks(unittest.TestCase):
+    def test_safety_decision_skips_normal_sticks_same_tick(self):
+        drone = MockDrone()
+        video = MockVideo()
+        keys = MockKeys()
+        stop = threading.Event()
+        base = textured(11)
+
+        def feeder():
+            n = 0
+            while not stop.is_set():
+                video.set_frame(base)
+                n += 1
+                if n == 8:
+                    keys.push(b" ")
+                time.sleep(0.05)
+
+        threading.Thread(target=feeder, daemon=True).start()
+        reason, out, meta, safety, git = run_flight(video, drone, secs=1.0, fly=True, msvcrt=keys)
+        stop.set()
+        self.assertEqual(reason, "stop")
+        self.assertGreaterEqual(drone.emergencies, 1)
+        # After emergency, thr should be 0 from emergency(), not climb
+        self.assertEqual(drone.sticks.get("thr"), 0)
+
+
+class TestReplayMailbox(unittest.TestCase):
+    def test_completed_measurement_survives_until_control_tick(self):
+        """P1.1: completion between ticks must still be NEW at next tick."""
+        from wall_hover_replay import VisionSimWorker
+
+        w = VisionSimWorker(proc_s=0.03)
+        # Frame at t=0 begins processing; ready at 0.03; control at 0.04
+        w.on_frame(fid=1, capture_t=0.0, now=0.0, frame_payload="A")
+        self.assertIsNone(w.poll_completed(0.02))
+        done = w.poll_completed(0.03)
+        self.assertIsNotNone(done)
+        # Mailbox holds until consumed
+        self.assertIs(w.mailbox_peek(), done)
+        consumed = w.consume_new()
+        self.assertIs(consumed, done)
+        self.assertIsNone(w.consume_new())
+
+    def test_worker_queue_50ms_frames_120ms_proc_20ms_ctrl(self):
+        """P1.3: busy worker replaces waiting only; processing never cancelled."""
+        from wall_hover_replay import VisionSimWorker
+
+        processed = []
+
+        def pfn(fid, capture_t, payload):
+            processed.append(fid)
+            return f"snap-{fid}"
+
+        w = VisionSimWorker(proc_s=0.120, process_fn=pfn)
+        # Frames every 50 ms; control every 20 ms — simulate until t=0.40
+        next_frame = 0.0
+        next_ctrl = 0.0
+        fid = 0
+        consumed_ids = []
+        t = 0.0
+        while t <= 0.40 + 1e-9:
+            if abs(t - next_frame) < 1e-9 or t >= next_frame:
+                while next_frame <= t + 1e-12:
+                    w.on_frame(fid=fid, capture_t=next_frame, now=t, frame_payload=fid)
+                    fid += 1
+                    next_frame += 0.050
+            w.poll_completed(t)
+            if abs(t - next_ctrl) < 1e-9 or t >= next_ctrl:
+                c = w.consume_new()
+                if c is not None:
+                    consumed_ids.append(c.fid)
+                next_ctrl += 0.020
+            # next event
+            cands = [next_ctrl, next_frame]
+            if w.processing is not None:
+                fr, start = w.processing
+                cands.append(start + w.proc_s)
+            future = [c for c in cands if c > t + 1e-12]
+            t = min(future) if future else t + 0.020
+
+        # Drain remaining completions
+        w.poll_completed(1.0)
+        while True:
+            c = w.consume_new()
+            if c is None:
+                break
+            consumed_ids.append(c.fid)
+
+        # Invariant: received = processed + dropped + (still waiting/processing leftover)
+        leftover = (1 if w.processing else 0) + (1 if w.waiting else 0)
+        self.assertEqual(
+            w.frames_received,
+            w.frames_processed + w.frames_dropped + leftover,
+        )
+        self.assertEqual(len(processed), w.frames_processed)
+        self.assertGreater(w.frames_dropped, 0)
+        # Each consumed at most once; in-flight work is never cancelled mid-process
+        self.assertEqual(len(consumed_ids), len(set(consumed_ids)))
+        self.assertEqual(w.measurements_consumed, len(consumed_ids))
+        self.assertEqual(processed, sorted(processed))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

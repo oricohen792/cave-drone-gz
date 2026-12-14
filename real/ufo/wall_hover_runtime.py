@@ -240,15 +240,22 @@ def run_control_loop(
             if on_safety_action:
                 on_safety_action("emergency")
         elif decision.safety == SafetyAction.LAND:
-            safety_initiated = True
             safety_t = mono()
-            note(f"safety LAND initiated at t={safety_t - t_start:.3f}s ({decision.reason})")
             if on_safety_action:
+                safety_initiated = True
+                note(f"safety LAND protocol invoked at t={safety_t - t_start:.3f}s ({decision.reason})")
                 on_safety_action("land")
             else:
-                # Standalone fallback: neutral sticks; caller/console completes land protocol
+                # Decision recorded; actual land protocol is the caller's (main/console).
+                # Do not claim landing was initiated — only neutralize sticks pending caller.
                 with drone.lock:
                     drone.sticks.update(roll=128, pitch=128, thr=128, yaw=128)
+                note(
+                    f"safety LAND decision at t={safety_t - t_start:.3f}s ({decision.reason}); "
+                    f"awaiting caller land protocol (no on_safety_action)"
+                )
+                # Mark so we do not re-apply flight commands; caller still must land.
+                safety_initiated = True
 
     last_new_frame_mono = t_start
     try:
@@ -305,7 +312,12 @@ def run_control_loop(
             if decision.save_reference and last_frame is not None:
                 save_reference_frame(last_frame, out)
 
-            # Apply sticks every tick (arm schedule + persisted commands)
+            # Safety BEFORE ordinary stick application (P0.5)
+            if decision.safety != SafetyAction.NONE:
+                _initiate_safety(decision)
+                break
+
+            # Apply sticks only when this tick is not a safety decision
             if fly or decision.phase == Phase.ARMING:
                 r, p, th, y = decision.stick_bytes
                 with drone.lock:
@@ -318,11 +330,6 @@ def run_control_loop(
                     drone.armed = False
                 elif core.state.armed:
                     drone.armed = True
-
-            # Safety FIRST — before any further blocking work
-            if decision.safety != SafetyAction.NONE:
-                _initiate_safety(decision)
-                break
 
             snap_for_log = new_snap if new_snap is not None else ev.latest_snap
             _log_row(

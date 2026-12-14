@@ -108,7 +108,8 @@ class Measurement:
         return 1000.0 * (self.process_end - self.process_start)
 
     def age_ms(self, now: float) -> float:
-        if self.capture_t <= 0:
+        # capture_t == 0.0 is a valid virtual-clock timestamp; only NaN/inf are invalid.
+        if self.capture_t != self.capture_t or abs(self.capture_t) == float("inf"):
             return float("inf")
         return 1000.0 * max(0.0, now - self.capture_t)
 
