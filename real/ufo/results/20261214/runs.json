@@ -581,5 +581,21 @@
   "csv": "20261214/20261214-093500-wallhover.csv",
   "reference": "20261214/20261214-093500-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-093500-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-094042-wallhover",
+  "when": "2026-12-14 09:40:41",
+  "program": "682eda8",
+  "commit": "682eda8",
+  "label": "682eda8 | 14/12 09:39 | ירון | Escalate wall pitch-back until scale actually backs off, not a soft time cap.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no y-change liftoff in 18s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 26.2,
+  "video": "20261214/20261214-094042-wallhover.mp4",
+  "csv": "20261214/20261214-094042-wallhover.csv",
+  "reference": "20261214/20261214-094042-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-094042-wallhover-flow.mp4"
  }
 ]
