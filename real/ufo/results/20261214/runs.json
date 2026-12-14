@@ -11708,5 +11708,36 @@
   ],
   "log": "20261214/20261214-160327-wallhover-log.json",
   "flow_video": "20261214/20261214-160327-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-160500-wallhover",
+  "when": "2026-12-14 16:04:59",
+  "program": "7f94b990",
+  "commit": "7f94b990",
+  "label": "7f94b990 | 14/12 15:54 | ירון | Improve wall-hover measurement validity, timing, and offline replay.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 50.6,
+  "video": "20261214/20261214-160500-wallhover.mp4",
+  "csv": "20261214/20261214-160500-wallhover.csv",
+  "reference": "20261214/20261214-160500-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-160500-wallhover-ref00.jpg"
+   ],
+   [
+    0.6,
+    "20261214/20261214-160500-wallhover-ref01.jpg"
+   ],
+   [
+    1.35,
+    "20261214/20261214-160500-wallhover-ref02.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-160500-wallhover-log.json",
+  "flow_video": "20261214/20261214-160500-wallhover-refnow.mp4"
  }
 ]
