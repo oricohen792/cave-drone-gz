@@ -6739,5 +6739,172 @@
   ],
   "log": "20261214/20261214-130440-wallhover-log.json",
   "flow_video": "20261214/20261214-130440-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-130714-wallhover",
+  "when": "2026-12-14 13:07:13",
+  "program": "dee5df89",
+  "commit": "dee5df89",
+  "label": "dee5df89 | 14/12 13:06 | ירון | Actually remove takeoff pitch=0 and apply close_extra on the ground.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "no calm altitude lock in 8s after liftoff (stopping=1 vy_ema=-4.1 px/s streak=2)",
+  "held": "0.0s/120s",
+  "airtime": 16.8,
+  "video": "20261214/20261214-130714-wallhover.mp4",
+  "csv": "20261214/20261214-130714-wallhover.csv",
+  "reference": "20261214/20261214-130714-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-130714-wallhover-ref00.jpg"
+   ],
+   [
+    0.65,
+    "20261214/20261214-130714-wallhover-ref01.jpg"
+   ],
+   [
+    0.72,
+    "20261214/20261214-130714-wallhover-ref02.jpg"
+   ],
+   [
+    0.81,
+    "20261214/20261214-130714-wallhover-ref03.jpg"
+   ],
+   [
+    1.11,
+    "20261214/20261214-130714-wallhover-ref04.jpg"
+   ],
+   [
+    1.43,
+    "20261214/20261214-130714-wallhover-ref05.jpg"
+   ],
+   [
+    1.77,
+    "20261214/20261214-130714-wallhover-ref06.jpg"
+   ],
+   [
+    2.05,
+    "20261214/20261214-130714-wallhover-ref07.jpg"
+   ],
+   [
+    2.2,
+    "20261214/20261214-130714-wallhover-ref08.jpg"
+   ],
+   [
+    2.34,
+    "20261214/20261214-130714-wallhover-ref09.jpg"
+   ],
+   [
+    2.37,
+    "20261214/20261214-130714-wallhover-ref10.jpg"
+   ],
+   [
+    2.47,
+    "20261214/20261214-130714-wallhover-ref11.jpg"
+   ],
+   [
+    2.59,
+    "20261214/20261214-130714-wallhover-ref12.jpg"
+   ],
+   [
+    2.8,
+    "20261214/20261214-130714-wallhover-ref13.jpg"
+   ],
+   [
+    3.04,
+    "20261214/20261214-130714-wallhover-ref14.jpg"
+   ],
+   [
+    3.19,
+    "20261214/20261214-130714-wallhover-ref15.jpg"
+   ],
+   [
+    3.32,
+    "20261214/20261214-130714-wallhover-ref16.jpg"
+   ],
+   [
+    3.55,
+    "20261214/20261214-130714-wallhover-ref17.jpg"
+   ],
+   [
+    3.75,
+    "20261214/20261214-130714-wallhover-ref18.jpg"
+   ],
+   [
+    3.96,
+    "20261214/20261214-130714-wallhover-ref19.jpg"
+   ],
+   [
+    4.22,
+    "20261214/20261214-130714-wallhover-ref20.jpg"
+   ],
+   [
+    4.44,
+    "20261214/20261214-130714-wallhover-ref21.jpg"
+   ],
+   [
+    4.67,
+    "20261214/20261214-130714-wallhover-ref22.jpg"
+   ],
+   [
+    4.92,
+    "20261214/20261214-130714-wallhover-ref23.jpg"
+   ],
+   [
+    5.13,
+    "20261214/20261214-130714-wallhover-ref24.jpg"
+   ],
+   [
+    5.4,
+    "20261214/20261214-130714-wallhover-ref25.jpg"
+   ],
+   [
+    5.94,
+    "20261214/20261214-130714-wallhover-ref26.jpg"
+   ],
+   [
+    6.19,
+    "20261214/20261214-130714-wallhover-ref27.jpg"
+   ],
+   [
+    6.45,
+    "20261214/20261214-130714-wallhover-ref28.jpg"
+   ],
+   [
+    6.7,
+    "20261214/20261214-130714-wallhover-ref29.jpg"
+   ],
+   [
+    6.97,
+    "20261214/20261214-130714-wallhover-ref30.jpg"
+   ],
+   [
+    7.32,
+    "20261214/20261214-130714-wallhover-ref31.jpg"
+   ],
+   [
+    7.58,
+    "20261214/20261214-130714-wallhover-ref32.jpg"
+   ],
+   [
+    7.89,
+    "20261214/20261214-130714-wallhover-ref33.jpg"
+   ],
+   [
+    8.25,
+    "20261214/20261214-130714-wallhover-ref34.jpg"
+   ],
+   [
+    8.61,
+    "20261214/20261214-130714-wallhover-ref35.jpg"
+   ],
+   [
+    8.9,
+    "20261214/20261214-130714-wallhover-ref36.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-130714-wallhover-log.json",
+  "flow_video": "20261214/20261214-130714-wallhover-refnow.mp4"
  }
 ]
