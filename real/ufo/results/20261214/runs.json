@@ -6997,5 +6997,44 @@
   ],
   "log": "20261214/20261214-131310-wallhover-log.json",
   "flow_video": "20261214/20261214-131310-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-131325-wallhover",
+  "when": "2026-12-14 13:13:24",
+  "program": "dee5df89",
+  "commit": "dee5df89",
+  "label": "dee5df89 | 14/12 13:06 | ירון | Actually remove takeoff pitch=0 and apply close_extra on the ground.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 9.0,
+  "video": "20261214/20261214-131325-wallhover.mp4",
+  "csv": "20261214/20261214-131325-wallhover.csv",
+  "reference": "20261214/20261214-131325-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-131325-wallhover-ref00.jpg"
+   ],
+   [
+    0.09,
+    "20261214/20261214-131325-wallhover-ref01.jpg"
+   ],
+   [
+    0.36,
+    "20261214/20261214-131325-wallhover-ref02.jpg"
+   ],
+   [
+    0.59,
+    "20261214/20261214-131325-wallhover-ref03.jpg"
+   ],
+   [
+    1.17,
+    "20261214/20261214-131325-wallhover-ref04.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-131325-wallhover-log.json",
+  "flow_video": "20261214/20261214-131325-wallhover-refnow.mp4"
  }
 ]
