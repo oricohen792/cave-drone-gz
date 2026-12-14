@@ -65,6 +65,26 @@ def timing(out_dir):
     return out
 
 
+def dec_frames(entry, out_dir, dst, name):
+    """Flights whose black box records frame_id / reference_id: every saved frame as results/<day>/<name>-frame-<f>,
+    listed in the entry (the decisions tab maps each decision to its picture from these, also on the server)."""
+    try:
+        with open(os.path.join(out_dir, "log.csv"), encoding="utf-8", errors="replace") as f:
+            head = f.readline()
+    except OSError:
+        return
+    if not ("frame_id" in head and "reference_id" in head and "measurement_age_ms" in head):
+        return
+    fdir = os.path.join(out_dir, "frames")
+    files = sorted(os.listdir(fdir)) if os.path.isdir(fdir) else []
+    for fn in files:
+        target = os.path.join(dst, f"{name}-frame-{fn}")
+        if not os.path.exists(target):
+            shutil.copy(os.path.join(fdir, fn), target)
+    if files:
+        entry["dec_frames"] = files
+
+
 def add(entry, out_dir, dst, name, start_epoch, end_epoch):
     """Write <name>-refs/... and <name>-log.json next to the flight's video, and note them in the entry."""
     day = name[:8]
@@ -75,6 +95,10 @@ def add(entry, out_dir, dst, name, start_epoch, end_epoch):
         refs.append([round(t, 2), f"{day}/{fn}"])
     if refs:
         entry["refs"] = refs
+    try:
+        dec_frames(entry, out_dir, dst, name)
+    except Exception:
+        pass
     try:
         tm = timing(out_dir)
         if tm:
@@ -97,6 +121,11 @@ def backfill():
         if not os.path.isfile(os.path.join(d, "log.csv")):
             alt = glob.glob(os.path.join(HERE, "_yaron", "*", "flights", fid, "log.csv")) if fid else []
             d = os.path.dirname(alt[0]) if alt else d
+        if fid and os.path.isfile(os.path.join(d, "log.csv")) and not e.get("dec_frames"):
+            try:
+                dec_frames(e, d, os.path.join(HERE, "results", fid[:8]), fid)
+            except Exception:
+                pass
         if fid and os.path.isfile(os.path.join(d, "log.csv")) and not e.get("timing"):
             try:
                 tm = timing(d)

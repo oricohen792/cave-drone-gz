@@ -523,6 +523,12 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .sbar{height:10px;background:#14171c;border-radius:5px;position:relative}.sbar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+ .dpics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.dpics img{width:100%;border-radius:8px;background:#000;min-height:120px}
+ .dinfo{font-size:12px;color:#cfd6e4;margin:6px 0;direction:ltr;text-align:left;font-family:Consolas,monospace}
+ .dtw{max-height:48vh;overflow:auto;padding:4px}table.dtab{font-size:12px;font-family:Consolas,monospace;direction:ltr}
+ table.dtab th,table.dtab td{padding:3px 6px;white-space:nowrap;text-align:right}table.dtab th{position:sticky;top:0;background:#1f242c}
+ table.dtab tr{cursor:pointer}table.dtab tr:hover td{background:#232c3d}table.dtab tr.sel td{background:#2f3d24}
+ table.dtab td.bad{color:#f25757;font-weight:700}table.dtab td.newref{color:#f0b429;font-weight:700}
  table.dt{font-size:12px;font-family:Consolas,monospace;width:100%}table.dt td,table.dt th{padding:1px 4px;text-align:right}table.dt tr.now td{background:#2f3d24}
  td.slow{color:#f25757;font-weight:700}
  .mrow{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.mrow input{width:80px;direction:ltr}
@@ -550,7 +556,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <span id="selp" class="selp"></span>
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
- <a href="/decisions" target="_blank" style="font-size:14px">טבלת החלטות ↗</a>
+ <a href="/?decisions" target="_blank" style="font-size:14px">טבלת החלטות ↗</a>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
  <button class="small" id="calib" onclick="post('/calibrate')" title="רק על משטח ישר, מנועים כבויים. 3 שניות לא להזיז">כייל (על הרצפה)</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
@@ -596,6 +602,20 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <button id="m_go" onclick="manualRun()" style="background:#2fa84f">הרצה עם הערכים האלה</button>
  </div>
 </div>
+<div id="decpage" style="display:none">
+ <div class="bar"><a href="/">← חזרה לקונסולה</a><b>החלטות לכל טיסה</b>
+  <select id="decrun" style="flex:1;min-width:300px"></select>
+  <span class="mixnote">רק טיסות שהקוד שלהן רושם לכל החלטה את התמונה והייחוס (frame_id, reference_id). חצים למעלה / למטה = החלטה קודמת / הבאה</span></div>
+ </div>
+<div id="decview" style="display:none">
+ <div class="card" style="margin-top:10px"><h2>כל ההחלטות של הריצה <span class="mixnote">(לחיצה על שורה: התמונה שנמדדה, הייחוס, והסרטון קופץ לרגע הזה. חצים למעלה / למטה = החלטה קודמת / הבאה)</span></h2></div>
+ <div class="dpics">
+  <div class="card"><h2>התמונה שעליה נמדדה ההחלטה</h2><img id="dfimg"><div class="dinfo" id="dfinfo"></div></div>
+  <div class="card"><h2>תמונת הייחוס שאליה הושוותה</h2><img id="drimg"><div class="dinfo" id="drinfo"></div></div>
+ </div>
+ <div class="card dtw"><table class="dtab"><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>phase</th></tr></thead><tbody id="drows"></tbody></table></div>
+ <div class="mixnote" id="dsum"></div>
+</div>
 <div class="card" style="margin-top:10px"><h2>תוכניות</h2>
  <div class="mixnote">שורה לכל גרסה. לחיצה על תוכנית בוחרת אותה להרצה ופותחת את כל ההרצות שלה. לחיצה על הרצה מנגנת אותה.</div>
  <table class="pt"><thead><tr><th>קומיט</th><th>מתי</th><th>של מי</th><th>מה</th><th>הרצות</th><th>הכי טוב</th><th>אחרונה</th></tr></thead><tbody id="progs"></tbody></table>
@@ -634,7 +654,7 @@ function runStop(){
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
 let recLog=[], lastRef='', lastLogN=-1;
-function live(){ stopSteps(); mode='live'; rec=null; $('decs').style.display='none'; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
+function live(){ stopSteps(); mode='live'; rec=null; $('decs').style.display='none'; $('decview').style.display='none'; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
 // replay controls: the video is 20 frames a second, one frame = 0.05 s
 const FRAME=0.05;
 function seek(sec){ const v=$('rv'); v.currentTime=Math.max(0,Math.min((v.duration||0),v.currentTime+sec)); }
@@ -671,6 +691,7 @@ async function openRun(i){
  recRows=[]; recHead=[];
  if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
  showRec(); window.scrollTo({top:0,behavior:'smooth'});
+ if(x.dec_frames&&x.csv){ $('decview').style.display='block'; decLoad(x); } else { $('decview').style.display='none'; DD=null; }
 }
 function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
 function drawArrows(t){
@@ -889,11 +910,49 @@ async function tick(){
  setTimeout(tick,300);
 }
 window.addEventListener('load',()=>setTimeout(()=>{$('cam').src=API+'/stream';},50));
+// ---- decisions mode (?decisions): every decision with its measured picture and its reference picture.
+// Computed here from the flight's own black box (csv) and saved frames, so it works on the server page as well.
+const DECMODE=location.search.indexOf('decisions')>=0; let DD=null, dcur=0;
+if(DECMODE){ const pg=document.querySelector('.page'); [...pg.children].forEach(c=>{ if(c.id!=='decpage'&&c.id!=='decview') c.style.display='none'; }); $('decpage').style.display='block'; $('decview').style.display='block'; decInit(); }
+async function decInit(){
+ const r=(await (await fetch(API+'/runs')).json()).filter(x=>x.dec_frames&&x.csv).reverse();
+ $('decrun').innerHTML=r.map((x,k)=>'<option value="'+k+'">'+esc(x.when+' | '+(x.commit||x.program)+' | '+(x.result||''))+'</option>').join('')||'<option>אין עדיין טיסות עם הלוג הזה</option>';
+ $('decrun').onchange=()=>decLoad(r[+$('decrun').value]); if(r.length) decLoad(r[0]);
+}
+async function decLoad(x){
+ const NL=String.fromCharCode(10), txt=await (await fetch(API+'/media/'+x.csv)).text();
+ const lines=txt.split(NL).map(l=>l.trim()).filter(l=>l), head=lines[0].split(',');
+ const rows=lines.slice(1).map(l=>{ const v=l.split(','), o={}; head.forEach((h,k)=>o[h]=v[k]); return o; });
+ const day=x.csv.split('/')[0], files=x.dec_frames, ft=files.map(f=>parseFloat(f.split('_t')[1]));
+ const near=t=>{ let b=0; for(let k=1;k<ft.length;k++) if(Math.abs(ft[k]-t)<Math.abs(ft[b]-t)) b=k; return files[b]; };
+ const refs={};
+ rows.forEach(z=>{ z.cap=(parseFloat(z.t)||0)-(parseFloat(z.measurement_age_ms)||0)/1000; z.frame=near(z.cap);
+   if(!(z.reference_id in refs) && (z.measurement_valid==='1'||z.measurement_valid==='True')) refs[z.reference_id]=z.frame; });
+ DD={id:x.id,rows,refs,img:f=>API+'/media/'+day+'/'+x.id+'-frame-'+f}; dcur=0; decDraw(); decShow(0,false);
+}
+function decDraw(){ let prev=null;
+ $('drows').innerHTML=DD.rows.map((z,k)=>{ const nr=prev!==null&&z.reference_id!==prev; prev=z.reference_id; const age=+z.measurement_age_ms, pr=+z.processing_duration_ms;
+  return '<tr data-k="'+k+'" onclick="decShow('+k+')"><td>'+k+'</td><td>'+esc(z.t)+'</td><td>'+esc(z.frame_id)+'</td><td'+(age>300?' class="bad"':'')+'>'+Math.round(age)+'</td>'
+   +'<td'+(pr>100?' class="bad"':'')+'>'+(isNaN(pr)?'':Math.round(pr))+'</td><td'+(nr?' class="newref"':'')+'>'+esc(z.reference_id)+'</td><td>'+esc(z.reason_for_reference_change)+'</td>'
+   +'<td'+(z.tracking_state!=='TRACKING'?' class="bad"':'')+'>'+esc(z.tracking_state)+'</td><td'+(z.measurement_valid!=='1'?' class="bad"':'')+'>'+esc(z.measurement_valid)+'</td>'
+   +'<td>'+esc(z.match_method)+'</td><td>'+esc(z.inlier_count)+'</td><td>'+esc(z.x)+'</td><td>'+esc(z.y)+'</td><td>'+esc(z.s)+'</td><td>'+esc(z.roll)+'</td><td>'+esc(z.pitch)+'</td><td>'+esc(z.thr)+'</td><td>'+esc(z.phase)+'</td></tr>'; }).join('');
+ const ages=DD.rows.map(z=>+z.measurement_age_ms).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
+ $('dsum').textContent=DD.rows.length+' החלטות | גיל תמונה חציוני '+Math.round(ages[Math.floor(ages.length/2)]||0)+' ms | '+Object.keys(DD.refs).length+' תמונות ייחוס';
+}
+function decShow(k,jump=true){ if(!DD||!DD.rows.length) return; dcur=Math.max(0,Math.min(DD.rows.length-1,k)); const z=DD.rows[dcur];
+ document.querySelectorAll('#drows tr').forEach(tr=>tr.classList.toggle('sel',+tr.dataset.k===dcur));
+ const tr=document.querySelector('#drows tr[data-k="'+dcur+'"]'); if(tr) tr.scrollIntoView({block:'nearest'});
+ $('dfimg').src=DD.img(z.frame);
+ $('dfinfo').textContent='decision #'+dcur+' at t='+z.t+'s | frame '+z.frame_id+' taken at '+z.cap.toFixed(2)+'s ('+Math.round(+z.measurement_age_ms)+' ms old) | '+z.tracking_state+(z.measurement_valid==='1'?'':' INVALID')+' | '+(z.match_method||'')+' '+(z.inlier_count||'')+' pts';
+ const rf=DD.refs[z.reference_id]; $('drimg').src=rf?DD.img(rf):'';
+ if(!DECMODE&&mode==='replay'&&DD.id===(rec&&rec.id)&&jump){ const v=$('rv'); stopSteps(); v.pause(); v.currentTime=Math.max(0,parseFloat(z.t)||0); }
+ $('drinfo').textContent='reference '+z.reference_id+' | '+(z.reason_for_reference_change||'')+' | ref age '+(z.reference_age_ms||'')+' ms'+(rf?'':' (no valid picture for it)');
+}
+document.addEventListener('keydown',e=>{ if(!DECMODE&&$('decview').style.display==='none') return; if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)) return; if(e.key==='ArrowDown'){e.preventDefault();decShow(dcur+1);} else if(e.key==='ArrowUp'){e.preventDefault();decShow(dcur-1);} });
 tick();
 </script></body></html>"""
 
 
-DEC_PAGE = '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>רחפן - החלטות</title>\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<style>\n body{font-family:system-ui,Arial;margin:0;background:#14171c;color:#e8eaed}.page{max-width:1300px;margin:0 auto;padding:10px}\n .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#1f242c;border-radius:10px;padding:10px;margin-bottom:10px}\n a{color:#7fb0ff} select{font-size:15px;padding:7px;border-radius:8px;background:#14171c;color:#e8eaed;border:1px solid #3a4150;flex:1;min-width:300px}\n .pics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.pic{background:#1f242c;border-radius:10px;padding:8px}\n .pic img{width:100%;border-radius:8px;image-rendering:pixelated;background:#000;min-height:120px}.pic h3{margin:0 0 6px;font-size:14px}\n .info{font-size:13px;color:#cfd6e4;margin:6px 0;direction:ltr;text-align:left;font-family:Consolas,monospace}\n .tw{background:#1f242c;border-radius:10px;padding:6px;max-height:48vh;overflow:auto}\n table{border-collapse:collapse;width:100%;font-size:12px;font-family:Consolas,monospace;direction:ltr}\n th,td{padding:3px 6px;border-bottom:1px solid #2a303a;text-align:right;white-space:nowrap}th{position:sticky;top:0;background:#1f242c;color:#aab}\n tr{cursor:pointer}tr:hover td{background:#232c3d}tr.sel td{background:#2f3d24}td.bad{color:#f25757;font-weight:700}td.newref{color:#f0b429;font-weight:700}\n .note{font-size:12px;color:#8b93a3}\n</style></head><body><div class="page">\n<div class="bar"><a href="/">← חזרה לקונסולה</a><b>החלטות לכל טיסה</b>\n <select id="run"></select><span class="note">רק טיסות שהקוד שלהן רושם לכל החלטה את התמונה והייחוס (frame_id, reference_id). חצים ↑↓ = החלטה קודמת / הבאה</span></div>\n<div class="pics">\n <div class="pic"><h3>התמונה שעליה נמדדה ההחלטה</h3><img id="fimg"><div class="info" id="finfo"></div></div>\n <div class="pic"><h3>תמונת הייחוס שאליה הושוותה</h3><img id="rimg"><div class="info" id="rinfo"></div></div>\n</div>\n<div class="tw"><table><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>phase</th></tr></thead><tbody id="rows"></tbody></table></div>\n<div class="note" id="sum"></div>\n</div>\n<script>\nconst $=id=>document.getElementById(id); const esc=s=>String(s==null?\'\':s).replace(/[&<>"]/g,c=>({\'&\':\'&amp;\',\'<\':\'&lt;\',\'>\':\'&gt;\',\'"\':\'&quot;\'}[c]));\nconst API=(location.port===\'8765\'||location.hostname===\'localhost\'||location.hostname===\'127.0.0.1\')?\'\':\'\';\nlet D=null, cur=0;\nasync function loadRuns(){ const r=await (await fetch(API+\'/dec/runs\')).json();\n $(\'run\').innerHTML=r.map(x=>\'<option value="\'+esc(x.id)+\'">\'+esc(x.when+\' | \'+x.commit+\' | \'+(x.result||\'\'))+\'</option>\').join(\'\')||\'<option>אין עדיין טיסות עם הלוג הזה</option>\';\n if(r.length) load(r[0].id); }\n$(\'run\').onchange=()=>load($(\'run\').value);\nasync function load(id){ D=await (await fetch(API+\'/dec/data?id=\'+encodeURIComponent(id))).json(); cur=0; draw(); show(0); }\nfunction draw(){ let prev=null;\n $(\'rows\').innerHTML=D.rows.map((z,k)=>{ const nr=prev!==null&&z.ref!==prev; prev=z.ref; const age=+z.age_ms, pr=+z.proc_ms;\n  return \'<tr data-k="\'+k+\'" onclick="show(\'+k+\')"><td>\'+k+\'</td><td>\'+esc(z.t)+\'</td><td>\'+esc(z.frame_id)+\'</td><td\'+(age>300?\' class="bad"\':\'\')+\'>\'+Math.round(age)+\'</td><td\'+(pr>100?\' class="bad"\':\'\')+\'>\'+(z.proc_ms===\'\'||z.proc_ms==null?\'\':Math.round(pr))+\'</td>\'\n   +\'<td\'+(nr?\' class="newref"\':\'\')+\'>\'+esc(z.ref)+\'</td><td>\'+esc(z.ref_reason)+\'</td><td\'+(z.state!==\'TRACKING\'?\' class="bad"\':\'\')+\'>\'+esc(z.state)+\'</td><td\'+(z.valid!==\'1\'?\' class="bad"\':\'\')+\'>\'+esc(z.valid)+\'</td>\'\n   +\'<td>\'+esc(z.method)+\'</td><td>\'+esc(z.inliers)+\'</td><td>\'+esc(z.x)+\'</td><td>\'+esc(z.y)+\'</td><td>\'+esc(z.s)+\'</td><td>\'+esc(z.roll)+\'</td><td>\'+esc(z.pitch)+\'</td><td>\'+esc(z.thr)+\'</td><td>\'+esc(z.phase)+\'</td></tr>\'; }).join(\'\');\n const ages=D.rows.map(z=>+z.age_ms).filter(x=>!isNaN(x)).sort((a,b)=>a-b);\n $(\'sum\').textContent=D.rows.length+\' החלטות | גיל תמונה חציוני \'+Math.round(ages[Math.floor(ages.length/2)]||0)+\' ms | \'+Object.keys(D.refs).length+\' תמונות ייחוס\';\n}\nfunction show(k){ if(!D||!D.rows.length) return; cur=Math.max(0,Math.min(D.rows.length-1,k)); const z=D.rows[cur];\n document.querySelectorAll(\'#rows tr\').forEach(tr=>tr.classList.toggle(\'sel\',+tr.dataset.k===cur));\n const tr=document.querySelector(\'#rows tr[data-k="\'+cur+\'"]\'); if(tr) tr.scrollIntoView({block:\'nearest\'});\n $(\'fimg\').src=z.frame?API+\'/frames/\'+D.frames_dir+\'/\'+z.frame:\'\'; \n $(\'finfo\').textContent=\'decision #\'+cur+\' at t=\'+z.t+\'s  |  frame \'+z.frame_id+\' taken at \'+z.capture_t+\'s  (\'+Math.round(+z.age_ms)+\' ms old)  |  \'+z.state+(z.valid===\'1\'?\'\':\'  INVALID\')+\'  |  \'+(z.method||\'\')+\' \'+(z.inliers||\'\')+\' pts\';\n const rf=D.refs[z.ref]; $(\'rimg\').src=rf?API+\'/frames/\'+D.frames_dir+\'/\'+rf:\'\';\n $(\'rinfo\').textContent=\'reference \'+z.ref+\'  |  \'+(z.ref_reason||\'\')+\'  |  ref age \'+(z.ref_age_ms||\'\')+\' ms\'+(rf?\'\':\'  (no valid picture for it)\');\n}\ndocument.addEventListener(\'keydown\',e=>{ if(e.key===\'ArrowDown\'){e.preventDefault();show(cur+1);} else if(e.key===\'ArrowUp\'){e.preventDefault();show(cur-1);} });\nloadRuns();\n</script></body></html>'
 
 
 def state_dict():
@@ -982,7 +1041,8 @@ def relay_media(token):
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
             for r in reversed(load_runs()):
-                for rel in [r.get(k) for k in ("video", "csv", "reference", "log") if r.get(k)] + [f for _, f in (r.get("refs") or [])]:
+                for rel in [r.get(k) for k in ("video", "csv", "reference", "log") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
+                           [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])]:
                     f = os.path.join(HERE, "results", *rel.split("/"))
                     if rel in have or not os.path.isfile(f) or failed.get(rel, 0) > time.time():
                         continue
@@ -1024,14 +1084,14 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/":
+        if self.path.split("?")[0] == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/ping":
             self._send(200, b'{"console":true}')
         elif self.path == "/state":
             self._send(200, json.dumps(state_dict()).encode())
         elif self.path == "/decisions":
-            self._send(200, DEC_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            self.send_response(302); self.send_header("Location", "/?decisions"); self.send_header("Content-Length", "0"); self.end_headers()
         elif self.path == "/dec/runs":
             import decisions
             self._send(200, json.dumps(decisions.runs(load_runs), ensure_ascii=False).encode("utf-8"))
@@ -1063,7 +1123,8 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
             allowed = {r.get(k) for r in load_runs() for k in ("video", "flow_video", "csv", "reference", "log")} | \
-                {f for r in load_runs() for _, f in (r.get("refs") or [])}
+                {f for r in load_runs() for _, f in (r.get("refs") or [])} | \
+                {f"{r['id'][:8]}/{r['id']}-frame-{fn}" for r in load_runs() for fn in (r.get("dec_frames") or [])}
             path = os.path.join(HERE, "results", *rel.split("/"))
             if rel not in allowed or not os.path.isfile(path):
                 self.send_error(404); return
