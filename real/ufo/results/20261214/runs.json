@@ -10930,5 +10930,35 @@
   ],
   "log": "20261214/20261214-153525-manual-log.json",
   "flow_video": "20261214/20261214-153525-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-153719-manual",
+  "when": "2026-12-14 15:37:18",
+  "program": "manual",
+  "commit": "08648ae8",
+  "label": "08648ae8 | 14/12 14:56 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה | thr +40  roll -40  pitch -80  yaw +0  2 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "33.2s/120s",
+  "params": {
+   "thr": 40,
+   "roll": -40,
+   "pitch": -80,
+   "yaw": 0,
+   "secs": 2.0
+  },
+  "airtime": 8.0,
+  "video": "20261214/20261214-153719-manual.mp4",
+  "csv": "20261214/20261214-153719-manual.csv",
+  "reference": "20261214/20261214-153719-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-153719-manual-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-153719-manual-log.json",
+  "flow_video": "20261214/20261214-153719-manual-refnow.mp4"
  }
 ]
