@@ -7847,5 +7847,68 @@
   ],
   "log": "20261214/20261214-133721-wallhover-log.json",
   "flow_video": "20261214/20261214-133721-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-134240-wallhover",
+  "when": "2026-12-14 13:42:39",
+  "program": "bdf0ad5e",
+  "commit": "bdf0ad5e",
+  "label": "bdf0ad5e | 14/12 10:42 | ירון | Disable DEBUG_ROLL_ZERO; restore normal roll commands.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 18.9,
+  "video": "20261214/20261214-134240-wallhover.mp4",
+  "csv": "20261214/20261214-134240-wallhover.csv",
+  "reference": "20261214/20261214-134240-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-134240-wallhover-ref00.jpg"
+   ],
+   [
+    0.47,
+    "20261214/20261214-134240-wallhover-ref01.jpg"
+   ],
+   [
+    0.59,
+    "20261214/20261214-134240-wallhover-ref02.jpg"
+   ],
+   [
+    0.84,
+    "20261214/20261214-134240-wallhover-ref03.jpg"
+   ],
+   [
+    1.04,
+    "20261214/20261214-134240-wallhover-ref04.jpg"
+   ],
+   [
+    1.22,
+    "20261214/20261214-134240-wallhover-ref05.jpg"
+   ],
+   [
+    1.44,
+    "20261214/20261214-134240-wallhover-ref06.jpg"
+   ],
+   [
+    1.67,
+    "20261214/20261214-134240-wallhover-ref07.jpg"
+   ],
+   [
+    1.91,
+    "20261214/20261214-134240-wallhover-ref08.jpg"
+   ],
+   [
+    2.17,
+    "20261214/20261214-134240-wallhover-ref09.jpg"
+   ],
+   [
+    7.89,
+    "20261214/20261214-134240-wallhover-ref10.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-134240-wallhover-log.json",
+  "flow_video": "20261214/20261214-134240-wallhover-refnow.mp4"
  }
 ]
