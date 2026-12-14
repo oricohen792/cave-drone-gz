@@ -7151,5 +7151,88 @@
   ],
   "log": "20261214/20261214-132356-wallhover-log.json",
   "flow_video": "20261214/20261214-132356-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-132451-wallhover",
+  "when": "2026-12-14 13:24:50",
+  "program": "a9769afb",
+  "commit": "a9769afb",
+  "label": "a9769afb | 14/12 13:22 | ירון | Restore float thr after brief climb cut so wall pitch has gas.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "1.2s/120s",
+  "airtime": 12.7,
+  "video": "20261214/20261214-132451-wallhover.mp4",
+  "csv": "20261214/20261214-132451-wallhover.csv",
+  "reference": "20261214/20261214-132451-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-132451-wallhover-ref00.jpg"
+   ],
+   [
+    0.96,
+    "20261214/20261214-132451-wallhover-ref01.jpg"
+   ],
+   [
+    1.32,
+    "20261214/20261214-132451-wallhover-ref02.jpg"
+   ],
+   [
+    1.49,
+    "20261214/20261214-132451-wallhover-ref03.jpg"
+   ],
+   [
+    1.56,
+    "20261214/20261214-132451-wallhover-ref04.jpg"
+   ],
+   [
+    1.63,
+    "20261214/20261214-132451-wallhover-ref05.jpg"
+   ],
+   [
+    1.72,
+    "20261214/20261214-132451-wallhover-ref06.jpg"
+   ],
+   [
+    1.82,
+    "20261214/20261214-132451-wallhover-ref07.jpg"
+   ],
+   [
+    2.06,
+    "20261214/20261214-132451-wallhover-ref08.jpg"
+   ],
+   [
+    2.15,
+    "20261214/20261214-132451-wallhover-ref09.jpg"
+   ],
+   [
+    2.36,
+    "20261214/20261214-132451-wallhover-ref10.jpg"
+   ],
+   [
+    2.59,
+    "20261214/20261214-132451-wallhover-ref11.jpg"
+   ],
+   [
+    2.77,
+    "20261214/20261214-132451-wallhover-ref12.jpg"
+   ],
+   [
+    3.0,
+    "20261214/20261214-132451-wallhover-ref13.jpg"
+   ],
+   [
+    3.3,
+    "20261214/20261214-132451-wallhover-ref14.jpg"
+   ],
+   [
+    3.94,
+    "20261214/20261214-132451-wallhover-ref15.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-132451-wallhover-log.json",
+  "flow_video": "20261214/20261214-132451-wallhover-refnow.mp4"
  }
 ]
