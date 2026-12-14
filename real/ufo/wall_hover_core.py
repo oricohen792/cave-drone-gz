@@ -73,7 +73,7 @@ class ExternalEvents:
 
 @dataclass
 class FlightConfig:
-    climb_thr: int = 60
+    climb_thr: float = 37.5
     climb_give_up: float = 25.0
     y_climb_px: float = 10.0
     lift_px: float = 20.0
@@ -827,7 +827,7 @@ class FlightCore:
         else:
             thr = 0
 
-        return int(roll), int(pitch), int(thr)
+        return int(roll), int(pitch), int(round(thr))
 
     def _decision(
         self,

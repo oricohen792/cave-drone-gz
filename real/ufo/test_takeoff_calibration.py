@@ -678,7 +678,7 @@ class ProductionDefaultsUntouchedTest(unittest.TestCase):
     def test_wall_hover_climb_thr_unchanged(self):
         from wall_hover_core import FlightConfig
 
-        self.assertEqual(FlightConfig().climb_thr, 60)
+        self.assertEqual(FlightConfig().climb_thr, 37.5)
 
     def test_console_calibration_is_opt_in(self):
         src = (HERE / "console.py").read_text(encoding="utf-8")
@@ -689,47 +689,13 @@ class ProductionDefaultsUntouchedTest(unittest.TestCase):
     def test_supervised_runner_exported(self):
         self.assertTrue(callable(run_supervised_calibration_flight))
 
-    def test_wall_hover_run_loop_defaults_to_calibration(self):
-        import wall_hover
-
-        called = {}
-
-        def fake_cal(*a, **k):
-            called["yes"] = True
-            called["arm_fn"] = k.get("arm_fn")
-            return "cal-ok", "/tmp/out"
-
-        with mock.patch("takeoff_calibration.run_supervised_calibration_flight", fake_cal):
-            # Import path used inside wall_hover.run_loop
-            with mock.patch.dict("sys.modules", {}):
-                pass
-            with mock.patch(
-                "wall_hover.run_supervised_calibration_flight", fake_cal, create=True
-            ):
-                # Patch where run_loop imports from
-                import takeoff_calibration as tc
-
-                with mock.patch.object(tc, "run_supervised_calibration_flight", fake_cal):
-                    reason, out = wall_hover.run_loop(
-                        FakeDrone(),
-                        FakeVideo([np.zeros((8, 8, 3), np.uint8)]),
-                        5.0,
-                        object(),
-                        str(HERE / "wall_flow_v3.py"),
-                        FakeKeys(),
-                        stabilize=None,
-                    )
-        self.assertTrue(called.get("yes"))
-        self.assertEqual(reason, "cal-ok")
-        self.assertIs(called.get("arm_fn"), wall_hover.arm_motors)
-
-    def test_wall_hover_stabilize_uses_control_loop(self):
+    def test_wall_hover_run_loop_defaults_to_hold(self):
         import wall_hover
 
         called = {}
 
         def fake_ctrl(**kw):
-            called["stabilize"] = True
+            called["hold"] = True
             return "hold-ok", "/tmp/hold"
 
         with mock.patch("wall_hover_runtime.run_control_loop", fake_ctrl):
@@ -740,10 +706,36 @@ class ProductionDefaultsUntouchedTest(unittest.TestCase):
                 object(),
                 str(HERE / "wall_flow_v3.py"),
                 FakeKeys(),
-                stabilize=True,
+                stabilize=None,
             )
-        self.assertTrue(called.get("stabilize"))
+        self.assertTrue(called.get("hold"))
         self.assertEqual(reason, "hold-ok")
+
+    def test_wall_hover_calibrate_uses_supervised_runner(self):
+        import wall_hover
+
+        called = {}
+
+        def fake_cal(*a, **k):
+            called["yes"] = True
+            called["arm_fn"] = k.get("arm_fn")
+            return "cal-ok", "/tmp/out"
+
+        import takeoff_calibration as tc
+
+        with mock.patch.object(tc, "run_supervised_calibration_flight", fake_cal):
+            reason, out = wall_hover.run_loop(
+                FakeDrone(),
+                FakeVideo([np.zeros((8, 8, 3), np.uint8)]),
+                5.0,
+                object(),
+                str(HERE / "wall_flow_v3.py"),
+                FakeKeys(),
+                stabilize=False,
+            )
+        self.assertTrue(called.get("yes"))
+        self.assertEqual(reason, "cal-ok")
+        self.assertIs(called.get("arm_fn"), wall_hover.arm_motors)
 
 
 if __name__ == "__main__":

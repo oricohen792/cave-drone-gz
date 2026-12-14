@@ -8,9 +8,9 @@ control loop uses a monotonic clock and the latest measurement with an explicit 
 Image scale is monocular and may track distant scenery — see conf_s / documentation in
 wall_hover_vision.py. Persistent tracking loss triggers a safe land (not a false hover).
 
-Default console entry: supervised takeoff-throttle staircase calibration.
-Classic HOLD (--stabilize): ARM, hold thr CLIMB_THR (+30) until |picture-y| moves; PD pitch/roll active.
-Every frame is saved/pushed.
+Default console entry: classic HOLD — ARM, hold thr CLIMB_THR (+37.5) until |picture-y| moves;
+PD pitch/roll active. Every frame is saved/pushed.
+Pass --calibrate (or WALL_HOVER_CALIBRATE=1) for supervised takeoff-throttle staircase.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
 Signs (front camera, same as vision_hold / rise10):
@@ -23,12 +23,8 @@ Signs (front camera, same as vision_hold / rise10):
   python wall_hover.py --dry 20
   python wall_hover.py --fly 120 --pitch-trim 0
   python wall_hover.py --fly 120 --load-trim
-  python wall_hover.py --fly 8 --stabilize   # classic HOLD loop (opt-out of takeoff calibration)
+  python wall_hover.py --fly 8 --calibrate   # supervised takeoff-throttle staircase
   python wall_hover_replay.py --compare
-
-Default --fly/--dry entry (and console run_loop) runs supervised takeoff-throttle
-calibration via takeoff_calibration.py — not the HOLD/stabilization loop.
-Pass --stabilize (or stabilize=True / WALL_HOVER_STABILIZE=1) for classic wall-hover.
 
 Trim defaults to zeros for diagnostic flights. Pass --load-trim to restore trim.json.
 SPACE = motors off at once; any other key = land.
@@ -361,7 +357,7 @@ def fence(m, min_ok):
 
 # Armed: hardcode thr until picture-y moves, brief stop cut, then float for wall pitch.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_THR = 30  # hold this until y moves (positive = above stick center)
+CLIMB_THR = 37.5  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # |picture-y| vs t0/live this far => climb started (sign can flip)
 LIFT_PX = 20  # stronger |y| move => definitely left the floor
@@ -436,11 +432,16 @@ def arm_motors(drone, msvcrt):
 
 
 def _want_stabilize(stabilize) -> bool:
-    """Classic HOLD loop only when explicitly requested."""
+    """Classic HOLD is the default. Opt into calibration with stabilize=False / WALL_HOVER_CALIBRATE=1."""
     if stabilize is not None:
         return bool(stabilize)
+    env_cal = (os.environ.get("WALL_HOVER_CALIBRATE") or "").strip().lower()
+    if env_cal in ("1", "true", "yes", "calibrate"):
+        return False
     env = (os.environ.get("WALL_HOVER_STABILIZE") or "").strip().lower()
-    return env in ("1", "true", "yes", "stabilize")
+    if env in ("0", "false", "no", "off", "calibrate"):
+        return False
+    return True
 
 
 def run_loop(
@@ -458,8 +459,8 @@ def run_loop(
 ):
     """Entry used by console and CLI.
 
-    Default: supervised takeoff-throttle calibration (no HOLD/stabilization).
-    Pass stabilize=True (or WALL_HOVER_STABILIZE=1 / --stabilize) for classic wall-hover.
+    Default: classic wall-hover HOLD/stabilization.
+    Pass stabilize=False (or WALL_HOVER_CALIBRATE=1 / --calibrate) for takeoff-throttle calibration.
 
     `settle` is kept as CLI compatibility but ignored in both modes.
     persist_trim: if False (default diagnostic), do not write trim.json.
@@ -468,7 +469,6 @@ def run_loop(
     """
     del settle
     if not _want_stabilize(stabilize):
-        # Console invokes run_loop on the selected commit; no console changes required.
         from takeoff_calibration import run_supervised_calibration_flight
 
         land_done = {"v": False}
@@ -488,8 +488,7 @@ def run_loop(
                     except Exception:
                         pass
 
-        note("wall_hover: supervised takeoff calibration (pass --stabilize for classic HOLD)")
-        # Persistent store and flights/ live under the real ufo folder (console remaps HERE).
+        note("wall_hover: supervised takeoff calibration")
         reason, out_dir = run_supervised_calibration_flight(
             drone,
             video,
@@ -502,7 +501,7 @@ def run_loop(
             note=note,
             arm_fn=arm_motors,
             land_fn=_land_fn,
-            preserve_connection=True,  # never land_and_stop — console owns the shared link
+            preserve_connection=True,
         )
         if str(reason).startswith("emergency:") or reason == "stop" or str(reason).startswith("stop"):
             try:
@@ -514,7 +513,6 @@ def run_loop(
                     on_safety_action("emergency")
                 except Exception:
                     pass
-        # Mark for consoles that understand it (main checks reason prefixes).
         try:
             run_loop.last_flight_terminated = True  # type: ignore[attr-defined]
             run_loop.last_reason = reason  # type: ignore[attr-defined]
@@ -656,7 +654,12 @@ def main():
     pitch_bias = arg("--pitch-trim", 0.0, float)
     settle = arg("--settle", 3.0, float)
     load_trim_flag = "--load-trim" in argv
-    stabilize = "--stabilize" in argv
+    if "--calibrate" in argv:
+        stabilize = False
+    elif "--stabilize" in argv:
+        stabilize = True
+    else:
+        stabilize = None  # default: classic HOLD
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
         matcher = os.path.join(HERE, matcher)
@@ -677,7 +680,7 @@ def main():
         if fly:
             if not drone.last_reply or time.time() - drone.last_reply > 2:
                 die("NOT READY: no reply from the drone -> no takeoff")
-            mode = "classic wall-hover HOLD" if stabilize else "takeoff calibration probe"
+            mode = "takeoff calibration probe" if stabilize is False else "classic wall-hover HOLD"
             if input(
                 f"REAL FLIGHT, {mode}, {secs:.0f} s. Area clear, drone on the floor? "
                 "Press Enter to FLY (n + Enter cancels): "
