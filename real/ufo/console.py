@@ -536,14 +536,15 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <div id="log"></div></div>
 </div>
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
- <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז נחיתה רכה: אותם roll / pitch / yaw, רק הגז יורד בהדרגה עד 0 במשך "שניות ירידה", ואז כיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
+ <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז ירידה איטית בלי דגל נחיתה: אותם roll / pitch / yaw, הגז עובר תוך חצי שנייה ל"גז ירידה" ונשאר שם "שניות ירידה", ואז כיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
  <div class="mrow">
   <label>thr (גז)<input id="m_thr" type="number" value="50" step="1"></label>
   <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" step="1"></label>
   <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" step="1"></label>
   <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" step="1"></label>
   <label>שניות<input id="m_secs" type="number" value="1" step="any"></label>
-  <label>שניות ירידה<input id="m_down" type="number" value="2" step="any"></label>
+  <label>גז ירידה<input id="m_dthr" type="number" value="-30" step="1"></label>
+  <label>שניות ירידה<input id="m_down" type="number" value="3" step="any"></label>
   <button id="m_go" onclick="manualRun()" style="background:#2fa84f">הרצה עם הערכים האלה</button>
  </div>
 </div>
@@ -567,7 +568,7 @@ if(VIEW){                // the server page opened on the PC that runs the conso
   .then(j=>{ if(j&&j.console){ API='http://localhost:8765'; VIEW=false; $('cam').src=API+'/stream'; lastProgs=''; } })
   .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
 }
-const MKEYS=['thr','roll','pitch','yaw','secs','down'];
+const MKEYS=['thr','roll','pitch','yaw','secs','dthr','down'];
 MKEYS.forEach(k=>{ const v=localStorage.getItem('m_'+k); if(v!==null) $('m_'+k).value=v;
  $('m_'+k).addEventListener('change',()=>localStorage.setItem('m_'+k,$('m_'+k).value)); });
 function manualRun(){
@@ -683,7 +684,7 @@ async function runs(){
 }
 const held=x=>parseFloat(String(x.held||'0'))||0;
 function runRow(x,i){
- const pv=x.params?' <span class="num" style="color:#7fb0ff">['+esc('thr '+x.params.thr+' roll '+x.params.roll+' pitch '+x.params.pitch+' yaw '+x.params.yaw+' '+x.params.secs+'s'+(x.params.down!==undefined?' down '+x.params.down+'s':''))+']</span>':'';
+ const pv=x.params?' <span class="num" style="color:#7fb0ff">['+esc('thr '+x.params.thr+' roll '+x.params.roll+' pitch '+x.params.pitch+' yaw '+x.params.yaw+' '+x.params.secs+'s'+(x.params.dthr!==undefined?' descent '+x.params.dthr+' for '+x.params.down+'s':(x.params.down!==undefined?' down '+x.params.down+'s':'')))+']</span>':'';
  return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
   (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
