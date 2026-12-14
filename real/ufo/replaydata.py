@@ -20,6 +20,12 @@ def ref_frames(out_dir):
     if not rows or not files:
         return []
     ft = [float(os.path.basename(f).split("_t")[1][:-4]) for f in files]
+    if "sharp" in rows[0] and "rot" in rows[0]:          # manual + carpet lock: one reference, the moment it locked
+        for r in rows:
+            if r.get("ok") not in (None, ""):
+                t = float(r["t"])
+                return [(t, files[min(range(len(ft)), key=lambda k: abs(ft[k] - t))])]
+        return []
     out, last = [], None
     for r in rows:
         key = (r.get("rekeys"), r.get("phase") == "hold")
