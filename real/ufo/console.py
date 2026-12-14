@@ -174,9 +174,12 @@ def refresh_ours():
         our_time[prog] = (when, int(epoch) if epoch.isdigit() else 0)
 
 
+YARON_ONLY = True      # Ori 2026-12-14: this site is Yaron's only; Ori's own logic moved to its own repo / site (ori-hover)
+
+
 def options():
-    """One row per commit, commit number first, newest first (ours and Yaron's together)."""
-    rows = [(our_time.get(k, ("", 0))[1], k, f"{our_sha.get(k, '?')} | {our_time.get(k, ('', 0))[0]} | {v}") for k, v in OURS.items()]
+    """One row per commit, commit number first, newest first (Yaron's; ours only when YARON_ONLY is off)."""
+    rows = [] if YARON_ONLY else [(our_time.get(k, ("", 0))[1], k, f"{our_sha.get(k, '?')} | {our_time.get(k, ('', 0))[0]} | {v}") for k, v in OURS.items()]
     rows += [(int(c.get("epoch") or 0), c["sha"], f"{c['sha']} | {c['time']} | ירון | {c['subject']}") for c in S["commits"]]
     rows.sort(key=lambda r: -r[0])
     return [[k, label] for _, k, label in rows]
@@ -186,7 +189,7 @@ def programs():
     """The program table: one row per version, newest first (ours and Yaron's together)."""
     # one program = one file = its own commit (Ori: every commit has one program only); a shared commit is flagged
     shas = [our_sha.get(k) for k in OURS]
-    rows = [dict(key=k, sha=our_sha.get(k, "?") + (" ⚠ אותו קומיט כמו תוכנית אחרת" if shas.count(our_sha.get(k)) > 1 else ""),
+    rows = [] if YARON_ONLY else [dict(key=k, sha=our_sha.get(k, "?") + (" ⚠ אותו קומיט כמו תוכנית אחרת" if shas.count(our_sha.get(k)) > 1 else ""),
                  time=our_time.get(k, ("", 0))[0], epoch=our_time.get(k, ("", 0))[1],
                  who="שלנו", desc=v.replace("שלנו: ", "")) for k, v in OURS.items()]
     rows += [dict(key=c["sha"], sha=c["sha"], time=c["time"], epoch=int(c.get("epoch") or 0), who="ירון", desc=c["subject"])
@@ -644,7 +647,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 
   <div id="log"></div></div>
 </div>
-<div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים + נעילה על השטיח</h2>
+<div class="card" id="mancard" style="margin-top:10px;display:none"><h2>הטסה בערכים קבועים + נעילה על השטיח</h2>
  <div class="mixnote">1) ARM. 2) הערכים הקבועים למשך "שניות לפני הנעילה". 3) נעילה: כשהתמונה חדה (באוויר) הפריים הוא הייחוס ומרכזו נקודת הנעילה (צלב ירוק בווידאו). 4) ריחוף: הקוד מחזיק את הנקודה במרכז התמונה, נקודה מימין = roll ימינה (kx), נקודה למטה = pitch אחורה (ky), מעל הערכים הקבועים; גז = "גז בריחוף". אם הרחפן מתקן לכיוון ההפוך, שים ערך שלילי. אין נעילה תוך 2 שניות = נחיתה. הנקודה אבדה = נעילה חדשה על הנקודה הבאה שחדה (המטרה ריחוף יציב); שנייה שלמה בלי נקודה = נחיתה. 5) נחיתה אוטומטית. </div>
  <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז ירידה איטית בלי דגל נחיתה: אותם roll / pitch / yaw, הגז עובר תוך חצי שנייה ל"גז ירידה" ונשאר שם "שניות ירידה", ואז כיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
  <div class="mrow">
@@ -854,7 +857,8 @@ const runKey=x=>ours(x)?x.program+'@'+String(x.commit||'').replace('+','').slice
 const progKey=p=>p.who==='שלנו'?p.key+'@'+pCommit(p).replace('+','').slice(0,7):p.key;
 function drawProgs(){
  const rows=PROGS.map(p=>Object.assign({},p,{rk:progKey(p)})), known=new Set(rows.map(p=>p.rk));
- RUNS.forEach(x=>{ const k=runKey(x); if(!rows.some(p=>!p.old&&belongs(x,p))&&!known.has(k)){ known.add(k);
+ RUNS.forEach(x=>{ const k=runKey(x); if(!/^[0-9a-f]{7,}$/.test(x.program||'')) return;   // Yaron's runs only (this site is his)
+   if(!rows.some(p=>!p.old&&belongs(x,p))&&!known.has(k)){ known.add(k);
    rows.push({key:x.program,rk:k,sha:x.commit||x.program,time:(x.when||'').slice(5,16).replace('-','/'),epoch:0,who:'',desc:x.label,old:true}); } });
  const sel=$('prog').value;
  $('selp').textContent=(()=>{ const p=rows.find(p=>p.key===sel); return p?('נבחרה: '+p.sha+' | '+p.time+' | '+p.who+' | '+p.desc):''; })();
@@ -1254,7 +1258,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/fly":
             ready = drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2
             prog = str(d.get("program", ""))
-            valid = prog in OURS or any(c["sha"] == prog for c in S["commits"])
+            valid = (prog in OURS and not YARON_ONLY) or any(c["sha"] == prog for c in S["commits"])
             with fly_lock:                               # one run at a time: a double click must not start two
                 if S["running"] or not ready or not valid:
                     self._send(409, b'{"ok":false}'); return
