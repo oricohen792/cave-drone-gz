@@ -537,11 +537,11 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
  <div class="mixnote">ARM, ואז הערכים האלה קבועים כל הזמן שבחרת, ואז גז 0 וכיבוי. סטייה מ-128 בכל ערוץ: thr חיובי = למעלה, roll שלילי = שמאלה, pitch שלילי = אחורה, yaw חיובי = סיבוב ימינה. רווח = כיבוי מיידי.</div>
  <div class="mrow">
-  <label>thr (גז)<input id="m_thr" type="number" value="50" min="-127" max="127" step="1"></label>
-  <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" min="-60" max="60" step="1"></label>
-  <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" min="-60" max="60" step="1"></label>
-  <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" min="-60" max="60" step="1"></label>
-  <label>שניות<input id="m_secs" type="number" value="1" min="0.2" max="5" step="0.1"></label>
+  <label>thr (גז)<input id="m_thr" type="number" value="50" step="1"></label>
+  <label>roll (ימינה/שמאלה)<input id="m_roll" type="number" value="-15" step="1"></label>
+  <label>pitch (קדימה/אחורה)<input id="m_pitch" type="number" value="-25" step="1"></label>
+  <label>yaw (סיבוב)<input id="m_yaw" type="number" value="0" step="1"></label>
+  <label>שניות<input id="m_secs" type="number" value="1" step="0.1"></label>
   <button id="m_go" onclick="manualRun()" style="background:#2fa84f">הרצה עם הערכים האלה</button>
  </div>
 </div>
