@@ -549,5 +549,21 @@
   "csv": "20261214/20261214-092535-wallhover.csv",
   "reference": "20261214/20261214-092535-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-092535-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-093151-wallhover",
+  "when": "2026-12-14 09:31:50",
+  "program": "d19c658",
+  "commit": "d19c658",
+  "label": "d19c658 | ירון | 14/12 09:31 | Slow takeoff ramp until picture-y moves; ease to hover instead of thr -20.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no y-change liftoff in 18s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 25.9,
+  "video": "20261214/20261214-093151-wallhover.mp4",
+  "csv": "20261214/20261214-093151-wallhover.csv",
+  "reference": "20261214/20261214-093151-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-093151-wallhover-flow.mp4"
  }
 ]
