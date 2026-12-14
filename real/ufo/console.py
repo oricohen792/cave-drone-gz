@@ -228,7 +228,7 @@ def load_commit(sha):
 
     companions_loaded = []
     # Companions first (same commit). Order: vision then runtime (runtime imports vision).
-    for companion in ("wall_hover_vision.py", "wall_hover_runtime.py"):
+    for companion in ("wall_hover_vision.py", "wall_hover_core.py", "wall_hover_runtime.py"):
         c_code, c_src = sh(["git", "show", f"{sha}:real/ufo/{companion}"], cwd=REPO)
         if c_code != 0:
             continue
@@ -376,16 +376,28 @@ def _run_code(program, entry, mod, src, secs, trim):
                 call_kw["persist_trim"] = False
             if "fly" in sig.parameters:
                 call_kw["fly"] = True
+            safety_done = {"v": False}
+
+            def _safety_cb(kind):
+                safety_done["v"] = True
+                if kind == "emergency":
+                    return
+                land_like_code()
+
+            if "on_safety_action" in sig.parameters:
+                call_kw["on_safety_action"] = _safety_cb
             log(
                 f"console run_loop sha={getattr(mod, '_console_loaded_from', '?')} "
                 f"companions={getattr(mod, '_console_companions', [])} "
-                f"persist_trim={call_kw.get('persist_trim', 'n/a')}"
+                f"persist_trim={call_kw.get('persist_trim', 'n/a')} "
+                f"on_safety_action={'yes' if 'on_safety_action' in call_kw else 'no'}"
             )
             reason, out_dir = mod.run_loop(
                 drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
                 **call_kw,
             )
-            if reason != "stop":
+            # Older commits: land after return. New commits: already landed via callback.
+            if reason != "stop" and not safety_done["v"]:
                 land_like_code()
     except BaseException as e:                           # also SystemExit from a program's die()
         reason = "שגיאה בקוד: " + repr(e)

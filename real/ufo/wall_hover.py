@@ -397,6 +397,10 @@ def frame_to_frame_shift(rise, prev_gray, frame):
     return p
 
 
+# Exact arm gesture durations — FlightCore advances these without blocking the control loop.
+from wall_hover_core import ARM_STEPS, ARM_TOTAL_S  # noqa: E402
+
+
 def arm_motors(drone, msvcrt):
     """Throttle gesture that starts motors without the takeoff program.
 
@@ -404,10 +408,14 @@ def arm_motors(drone, msvcrt):
     center), not thr=0. Leaving absolute 0 (= −128 from center) for 1.5 s after a +127
     spike looked like it could trip throttle protection and then refuse to climb.
     -> False if a key stopped it (motors are then cut).
+
+    Note: run_control_loop uses the same ARM_STEPS non-blockingly inside FlightCore so
+    vision/watchdog keep running. This blocking helper remains for callers/tests that
+    need the exact production timing in isolation.
     """
     note("wall_hover: ARM by the code (throttle 0, 255, 128)")
     # absolute stick bytes 0..255 (center 128). Not the ±127 offsets used after liftoff.
-    for thr_arm, secs_arm in ((0, 1.0), (255, 0.35), (128, 1.0)):
+    for thr_arm, secs_arm in ARM_STEPS:
         with drone.lock:
             drone.active = True
             drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr_arm)
@@ -432,12 +440,15 @@ def run_loop(
     settle=3.0,
     fly=True,
     persist_trim=False,
+    on_safety_action=None,
 ):
     """Lock wall ref at first frame; ignore y until stop-climb and |vy| calm; re-lock; hold.
 
     `settle` is kept as CLI compatibility but ignored.
     Control ticks run on a monotonic clock independent of camera/vision latency.
     persist_trim: if False (default diagnostic), do not write trim.json.
+    on_safety_action: optional callback invoked immediately on LAND/EMERGENCY,
+    before cleanup/git (console should pass land_like_code and skip duplicate land).
     """
     del settle
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
@@ -482,6 +493,7 @@ def run_loop(
         CLOSE_ROLL_LIMIT=CLOSE_ROLL_LIMIT,
         TAKEOFF_CLOSE_STEP=TAKEOFF_CLOSE_STEP,
         DEBUG_ROLL_ZERO=DEBUG_ROLL_ZERO,
+        on_safety_action=on_safety_action,
     )
 
 

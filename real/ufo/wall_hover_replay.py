@@ -1,12 +1,12 @@
-"""Offline replay / comparison for wall_hover (no motors, no physical drone).
+"""Offline replay for wall_hover — perception audit + deterministic controller core.
 
 Modes:
-  A) perception-only — every recorded frame, matching quality independent of real-time
-  B) realtime-controller — simulate frame arrival, vision latency, latest-frame queue,
-     control ticks, freshness, hover confirm, timeout/landing using production logic
+  perception  — every frame through ReferenceTracker (no control)
+  deterministic — virtual clock + FlightCore (same production state machine)
+  both
 
   python wall_hover_replay.py --compare
-  python wall_hover_replay.py --flight 153420 --mode both
+  python wall_hover_replay.py --mode deterministic --flight 133138
 """
 from __future__ import annotations
 
@@ -20,30 +20,28 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
-import numpy as np
 
+from wall_hover_core import (
+    CONTROL_PERIOD_S,
+    ExternalEvents,
+    FlightConfig,
+    FlightCore,
+    MeasEventKind,
+    Phase,
+)
 from wall_hover_vision import (
     OriginalHardRekeyTracker,
     PoseMode,
     ReferenceTracker,
     TrackingState,
-    VisionWorker,
 )
-from wall_hover_runtime import (
-    CONTROL_PERIOD_S,
-    HOVER_CONFIRM_STREAK,
-    MEASUREMENT_STALE_MS as RT_STALE_MS,
-    TRACK_LOST_LAND_S,
-)
+import wall_hover
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MATCHER = os.path.join(HERE, "wall_flow_v3.py")
 RESULTS = os.path.join(HERE, "results", "20261214")
 DEFAULT_FLIGHTS = ["101247", "130440", "133103", "133138", "153420"]
 FRAME_RE = re.compile(r"_t(\d+\.\d+)\.jpg$")
-
-# Prefer runtime constant; vision may not export it.
-STALE_MS = float(RT_STALE_MS)
 
 
 def na(x):
@@ -84,374 +82,322 @@ def _stats(xs: List[float]) -> Dict[str, float]:
     return dict(med=statistics.median(xs), p95=percentile(xs, 95), mx=max(xs))
 
 
-# ---------------------------------------------------------------------------
-# A) Perception-only
-# ---------------------------------------------------------------------------
-
-def run_perception_original(frames, matcher) -> Dict:
-    tr = OriginalHardRekeyTracker(matcher)
-    if not frames:
-        return {}
-    tr.lock(frames[0][2])
-    synth_ok = 0
-    for _t, _p, im in frames[1:]:
-        m = tr.update(im)
-        if m.get("synthetic"):
-            synth_ok += 1
-    return dict(
-        mode="perception_original",
-        frames=len(frames),
-        raw_valid_pct=pct(tr.valid_count, max(1, tr.total)),
-        hard_resets=tr.hard_resets,
-        synthetic_ok_frames=synth_ok,
-        # Original never had a genuine hover declaration path in offline replay
-        hover_declarations="N/A",
-        false_hover_declarations="N/A",
-        recovered=0,
-        proc=_stats(tr.process_ms),
-        note="synthetic_ok is hard-rekey, not a hover declaration",
-    )
-
-
-def run_perception_modified(frames, matcher) -> Dict:
+def run_perception(frames, matcher) -> Dict:
     tr = ReferenceTracker(matcher)
-    if not frames:
+    if len(frames) < 2:
         return {}
     t0, _, im0 = frames[0]
-    base = time.monotonic()
-    ok, n, _m = tr.lock_origin(im0, base)
+    base = 0.0  # virtual capture timeline = recording timestamps
+    ok, n, _ = tr.lock_origin(im0, base)
     if not ok:
-        return dict(
-            mode="perception_modified",
-            frames=len(frames),
-            origin_ok=False,
-            origin_features=n,
-            raw_valid_pct=0.0,
-            absolute_pct=0.0,
-            relative_pct=0.0,
-            hover_declarations="N/A",
-            false_hover_declarations="N/A",
-            proc=_stats([]),
-        )
+        return dict(origin_ok=False, origin_features=n, raw_valid_pct=0.0, absolute_pct=0.0)
 
-    valid = abs_n = rel_n = total = 0
-    fail_streak = max_fail = 0
-    max_gap_s = 0.0
-    gap_start = None
+    valid = abs_n = rel_n = usable_ctrl = total = 0
     proc = []
-    attempts = []
-    breakdown_keys = ("current_lk_ms", "current_wide_ms", "history_ms", "total_ms")
-    breakdown_acc = {k: [] for k in breakdown_keys}
+    first_abs_loss_t = None
+    continuous_abs_s = 0.0
+    abs_run_start = 0.0
+    in_abs = True
+    first_abs_relocalize_t = None
+    longest_rel_only = 0.0
+    rel_run = 0.0
+    longest_lost = 0.0
+    lost_run = 0.0
+    prev_t = t0
+    linked_skipped = 0
 
     for t, _p, im in frames[1:]:
         total += 1
-        cap = base + (t - t0)
-        snap = tr.process_frame(im, cap)
+        dt = t - prev_t
+        prev_t = t
+        snap = tr.process_frame(im, t - t0)
         mm = snap.measurement
         proc.append(mm.processing_duration_ms)
-        attempts.append(mm.match_attempts)
-        for k in breakdown_keys:
-            if k in mm.latency_breakdown_ms:
-                breakdown_acc[k].append(mm.latency_breakdown_ms[k])
+        age_ok = True  # perception has no wall-clock age
         if mm.valid:
             valid += 1
-            fail_streak = 0
-            gap_start = None
             if mm.pose_mode == PoseMode.ABSOLUTE and mm.absolute_to_origin:
                 abs_n += 1
+                usable_ctrl += 1
+                if not in_abs:
+                    if first_abs_relocalize_t is None:
+                        first_abs_relocalize_t = t - t0
+                    in_abs = True
+                    abs_run_start = t
+                continuous_abs_s = max(continuous_abs_s, t - abs_run_start if abs_run_start is not None else 0)
+                rel_run = 0.0
+                lost_run = 0.0
             elif mm.pose_mode == PoseMode.RELATIVE:
                 rel_n += 1
-        else:
-            fail_streak += 1
-            max_fail = max(max_fail, fail_streak)
-            if gap_start is None:
-                gap_start = t
+                if in_abs:
+                    if first_abs_loss_t is None:
+                        first_abs_loss_t = t - t0
+                        continuous_abs_s = max(continuous_abs_s, t - t0)
+                    in_abs = False
+                rel_run += dt
+                longest_rel_only = max(longest_rel_only, rel_run)
+                lost_run = 0.0
             else:
-                max_gap_s = max(max_gap_s, t - gap_start)
+                lost_run += dt
+                longest_lost = max(longest_lost, lost_run)
+        else:
+            if in_abs:
+                if first_abs_loss_t is None:
+                    first_abs_loss_t = t - t0
+                    continuous_abs_s = max(continuous_abs_s, t - t0)
+                in_abs = False
+            lost_run += dt
+            longest_lost = max(longest_lost, lost_run)
+            # History may still have linked candidates
+            linked = sum(1 for r in tr.history if r.linked_to_origin)
+            if linked and snap.state in (TrackingState.LOST, TrackingState.RELOCALIZING, TrackingState.DEGRADED):
+                linked_skipped += 0  # informational placeholder; core matching already prefers linked
+
+    if in_abs:
+        continuous_abs_s = max(continuous_abs_s, frames[-1][0] - t0)
 
     return dict(
-        mode="perception_modified",
+        mode="perception",
         frames=len(frames),
         origin_ok=True,
         origin_features=n,
         raw_valid_pct=pct(valid, max(1, total)),
         absolute_pct=pct(abs_n, max(1, total)),
         relative_pct=pct(rel_n, max(1, total)),
-        hard_resets=tr.hard_resets,
-        soft_rekeys=tr.soft_rekeys,
-        recovered=tr.recovered_matches,
-        longest_fail_frames=max_fail,
-        longest_no_valid_s=max_gap_s,
-        match_attempts_med=statistics.median(attempts) if attempts else float("nan"),
-        hover_declarations="N/A",  # perception-only does not run hover logic
-        false_hover_declarations="N/A",  # no ground truth
+        fresh_usable_abs_pct=pct(usable_ctrl, max(1, total)),
         proc=_stats(proc),
-        latency_current_lk_p95=percentile(breakdown_acc["current_lk_ms"], 95),
-        latency_current_wide_p95=percentile(breakdown_acc["current_wide_ms"], 95),
-        latency_history_p95=percentile(breakdown_acc["history_ms"], 95),
-        latency_total_p95=percentile(breakdown_acc["total_ms"], 95),
+        first_abs_loss_s=na(first_abs_loss_t),
+        continuous_abs_from_init_s=continuous_abs_s,
+        first_abs_relocalize_s=na(first_abs_relocalize_t),
+        longest_relative_only_s=longest_rel_only,
+        longest_tracking_loss_s=longest_lost,
+        soft_rekeys=tr.soft_rekeys,
+        recovered_absolute=tr.recovered_matches,
+        hover_declarations="N/A",
+        false_hover_declarations="N/A",
     )
 
 
-# ---------------------------------------------------------------------------
-# B) Real-time controller replay (virtual timeline + production helpers)
-# ---------------------------------------------------------------------------
+def run_perception_original(frames, matcher) -> Dict:
+    tr = OriginalHardRekeyTracker(matcher)
+    if not frames:
+        return {}
+    tr.lock(frames[0][2])
+    synth = 0
+    for _t, _p, im in frames[1:]:
+        m = tr.update(im)
+        if m.get("synthetic"):
+            synth += 1
+    return dict(
+        mode="perception_original",
+        raw_valid_pct=pct(tr.valid_count, max(1, tr.total)),
+        hard_resets=tr.hard_resets,
+        synthetic_ok_frames=synth,
+        proc=_stats(tr.process_ms),
+        hover_declarations="N/A",
+        false_hover_declarations="N/A",
+    )
 
-def run_realtime_controller(frames, matcher, control_period=CONTROL_PERIOD_S) -> Dict:
-    """Simulate control ticks with production VisionWorker + freshness/land/hover rules.
 
-    Uses wall-clock vision processing; virtual time for frame arrival and control.
-    No physical drone.
-    """
+def run_deterministic_controller(frames, matcher) -> Dict:
+    """Virtual-clock replay using production FlightCore. No sleep(), no drone."""
     if len(frames) < 2:
         return {}
 
-    class MockDrone:
-        def __init__(self):
-            self.lock = __import__("threading").Lock()
-            self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
-            self.armed = False
-            self.emergencies = 0
-            self.tx_lock = __import__("threading").Lock()
-            self.tx_log = dict(seq=0, t_mono=0.0, ok=True, roll=0, pitch=0, thr=0)
-
-        def emergency(self):
-            self.emergencies += 1
-
-        def note_stick_request(self):
-            pass
-
+    ctrl = wall_hover.WallHoverControl(pitch_bias=0, trim=(0, 0, 0))
+    cfg = FlightConfig(
+        want_fly=True,
+        hold_secs=30.0,
+        climb_give_up=25.0,
+        alt_lock_give_up_s=8.0,
+        debug_roll_zero=True,
+    )
+    core = FlightCore(ctrl, cfg, fence_fn=wall_hover.fence)
     tracker = ReferenceTracker(matcher)
-    vision = VisionWorker(tracker)
-    vision.start()
-    drone = MockDrone()
 
     t0_rec = frames[0][0]
-    # Virtual time starts at 0; map recording timestamps to virtual seconds.
     v_t = 0.0
+    core.begin(v_t)
     frame_i = 0
-    origin_locked = False
-    last_usable_v: Optional[float] = None
-    last_consumed_mid = -1
-    hover_streak = 0
-    confirmed_hover = False
-    hover_decls = 0
-    land_reason = None
-    land_v_t = None
-    lost_detect_v = None
-    dropped = 0
     ages = []
     proc = []
-    fresh_usable = 0
-    abs_avail = 0
-    rel_only = 0
+    dropped = 0
     control_ticks = 0
     max_ctrl_delay = 0.0
-    max_gap_no_usable = 0.0
-    gap_start = None
-    recovery_attempts = 0
-    recovery_success = 0
-    last_state = TrackingState.WAITING_FOR_REFERENCE
+    phase_time = {p.value: 0.0 for p in Phase}
+    last_phase = Phase.WAITING_FOR_REFERENCE
+    last_phase_t = 0.0
+    # Simulated vision: process synchronously at frame arrival, deliver after proc duration
+    pending_meas = None  # (ready_at_vt, snap)
+    latest_snap = None
+    last_consumed_id = -1
 
-    # Seed first frame as origin attempt at v_t=0
-    wall0 = time.monotonic()
-    ok, n = vision.lock_origin(frames[0][2], wall0)
-    if ok:
-        origin_locked = True
-        last_usable_v = 0.0
-    else:
-        vision.stop(0.05)
-        return dict(
-            mode="realtime_controller",
-            origin_ok=False,
-            origin_features=n,
-            land_reason="no usable reference",
-            hover_declarations=0,
-            false_hover_declarations="N/A",
-        )
-
+    # Seed origin at v_t=0
+    ok, n, m0 = tracker.lock_origin(frames[0][2], 0.0)
     frame_i = 1
-    next_ctrl = control_period
-    end_v = frames[-1][0] - t0_rec + 1.0
+    if ok:
+        from wall_hover_vision import TrackerSnapshot
 
-    while v_t <= end_v and land_reason is None:
-        # Arrive frames whose recording time <= virtual time
+        latest_snap = tracker._snap(m0)
+        ev = ExternalEvents(
+            new_frame=True,
+            frame_capture_t=0.0,
+            origin_lock_result=(True, n),
+            latest_snap=latest_snap,
+            worker_ok=True,
+        )
+        core.tick(0.0, ev)
+
+    next_ctrl = CONTROL_PERIOD_S
+    end_v = frames[-1][0] - t0_rec + 2.0
+
+    while v_t <= end_v and core.state.reason is None:
+        # Arrive frames
         while frame_i < len(frames) and (frames[frame_i][0] - t0_rec) <= v_t + 1e-9:
-            vision.submit(frames[frame_i][2], time.monotonic())
+            cap = frames[frame_i][0] - t0_rec
+            t_proc0 = time.monotonic()
+            snap = tracker.process_frame(frames[frame_i][2], cap)
+            proc_ms = 1000.0 * (time.monotonic() - t_proc0)
+            proc.append(snap.measurement.processing_duration_ms or proc_ms)
+            # Latest-frame queue: if pending not yet delivered, drop previous
+            if pending_meas is not None and pending_meas[0] > v_t:
+                dropped += 1
+            ready = v_t + max(0.001, (snap.measurement.processing_duration_ms or proc_ms) / 1000.0)
+            pending_meas = (ready, snap)
             frame_i += 1
-            dropped = vision.queue.dropped
 
-        # Control tick
-        if v_t + 1e-9 >= next_ctrl:
-            tick_start = time.monotonic()
+        # Deliver vision result when ready
+        new_snap = None
+        if pending_meas is not None and pending_meas[0] <= v_t:
+            latest_snap = pending_meas[1]
+            mid = latest_snap.measurement.measurement_id
+            if mid != last_consumed_id:
+                new_snap = latest_snap
+                last_consumed_id = mid
+            pending_meas = None
+
+        if v_t + 1e-12 >= next_ctrl:
+            t_wall0 = time.monotonic()
             control_ticks += 1
-            snap = vision.take_new()
-            now_wall = time.monotonic()
-            if snap is not None:
-                m = snap.measurement
-                mid = m.measurement_id
-                if mid == last_consumed_mid:
-                    snap = None  # should not happen with take_new
-                else:
-                    last_consumed_mid = mid
-                    proc.append(m.processing_duration_ms)
-                    # Age in virtual time approximates capture→now if we stamp submit with wall
-                    # Use processing duration + queue delay proxy: age from measurement.
-                    age = m.age_ms(now_wall)
-                    ages.append(age)
-                    if m.pose_mode == PoseMode.RELATIVE:
-                        rel_only += 1
-                    usable = m.usable_for_absolute_pd(now_wall, STALE_MS)
-                    if usable:
-                        fresh_usable += 1
-                        abs_avail += 1
-                        last_usable_v = v_t
-                        gap_start = None
-                        if snap.state == TrackingState.TRACKING:
-                            hover_streak += 1
-                            if hover_streak >= HOVER_CONFIRM_STREAK and not confirmed_hover:
-                                confirmed_hover = True
-                                hover_decls += 1
-                        else:
-                            hover_streak = 0
-                            confirmed_hover = False
-                    else:
-                        hover_streak = 0
-                        confirmed_hover = False
-                        if gap_start is None:
-                            gap_start = v_t
-                        else:
-                            max_gap_no_usable = max(max_gap_no_usable, v_t - gap_start)
+            # phase duration
+            if core.state.phase != last_phase:
+                phase_time[last_phase.value] = phase_time.get(last_phase.value, 0) + (v_t - last_phase_t)
+                last_phase = core.state.phase
+                last_phase_t = v_t
 
-                    if snap.state == TrackingState.RELOCALIZING and last_state != TrackingState.RELOCALIZING:
-                        recovery_attempts += 1
-                    if (
-                        last_state in (TrackingState.LOST, TrackingState.RELOCALIZING, TrackingState.DEGRADED)
-                        and snap.state == TrackingState.TRACKING
-                        and m.absolute_to_origin
-                    ):
-                        recovery_success += 1
-                    last_state = snap.state
+            ev = ExternalEvents(
+                new_snap=new_snap,
+                latest_snap=latest_snap,
+                worker_ok=True,
+                new_frame=False,
+            )
+            d = core.tick(v_t, ev)
+            if latest_snap is not None:
+                ages.append(latest_snap.measurement.age_ms(v_t) if hasattr(latest_snap.measurement, "age_ms") else float("nan"))
+                # age in virtual time: v_t - capture
+                ages[-1] = 1000.0 * max(0.0, v_t - latest_snap.measurement.capture_t)
+            max_ctrl_delay = max(max_ctrl_delay, time.monotonic() - t_wall0)
+            next_ctrl += CONTROL_PERIOD_S
+            if d.reason:
+                break
 
-                    if snap.state == TrackingState.LOST and lost_detect_v is None:
-                        lost_detect_v = v_t
-
-            if last_usable_v is not None and (v_t - last_usable_v) >= TRACK_LOST_LAND_S:
-                land_reason = f"no usable absolute measurement for {TRACK_LOST_LAND_S:.1f}s"
-                land_v_t = v_t
-            max_ctrl_delay = max(max_ctrl_delay, time.monotonic() - tick_start)
-            next_ctrl += control_period
-
-        # Advance virtual time to next event
-        next_frame_v = (frames[frame_i][0] - t0_rec) if frame_i < len(frames) else None
+        # Advance virtual time to next event (no sleep)
         candidates = [next_ctrl]
-        if next_frame_v is not None:
-            candidates.append(next_frame_v)
-        step = min(c for c in candidates if c > v_t + 1e-12) - v_t if any(c > v_t + 1e-12 for c in candidates) else control_period
-        # Allow vision thread to run
-        time.sleep(min(0.002, max(0.0005, step * 0.05)))
-        v_t += max(step, 1e-4)
-        if frame_i >= len(frames) and v_t > end_v:
-            break
+        if frame_i < len(frames):
+            candidates.append(frames[frame_i][0] - t0_rec)
+        if pending_meas is not None:
+            candidates.append(pending_meas[0])
+        future = [c for c in candidates if c > v_t + 1e-12]
+        if not future:
+            v_t += CONTROL_PERIOD_S
+        else:
+            v_t = min(future)
 
-    vision.stop(0.1)
-    if land_reason is None:
-        land_reason = "end_of_recording"
-        land_v_t = v_t
-
+    phase_time[last_phase.value] = phase_time.get(last_phase.value, 0) + (v_t - last_phase_t)
+    st = core.state
     return dict(
-        mode="realtime_controller",
-        origin_ok=True,
+        mode="deterministic",
         frames=len(frames),
         control_ticks=control_ticks,
         dropped_frames=dropped,
-        fresh_usable_pct=pct(fresh_usable, max(1, control_ticks)),
-        absolute_localization_pct=pct(abs_avail, max(1, control_ticks)),
-        relative_only_pct=pct(rel_only, max(1, control_ticks)),
-        meas_age=_stats(ages),
         proc=_stats(proc),
-        longest_no_usable_s=max_gap_no_usable,
-        recovery_attempts=recovery_attempts,
-        recovery_successes=recovery_success,
-        hover_declarations=hover_decls,
-        false_hover_declarations="N/A",  # no ground truth of physical hover
-        time_to_tracking_loss_s=na(lost_detect_v),
-        time_to_landing_decision_s=na(land_v_t),
-        land_reason=land_reason,
+        meas_age=_stats([a for a in ages if a == a]),
         max_control_loop_delay_s=max_ctrl_delay,
-        recovered=tracker.recovered_matches,
-        soft_rekeys=tracker.soft_rekeys,
+        t_ref=na(st.t_ref),
+        t_arm_done=na(st.t_arm_done),
+        t_post_arm_ok=na(st.t_post_arm_ok),
+        t_climb=na(st.t_climb),
+        t_alt_lock=na(st.t_alt_lock),
+        t_hover=na(st.t_hover),
+        t_track_loss=na(st.t_track_loss),
+        t_land_decision=na(st.t_land_decision),
+        termination=st.reason or "end_of_recording",
+        phase_times_s=phase_time,
+        hover_declarations=1 if st.confirmed_hover else 0,
+        false_hover_declarations="N/A",
+        absolute_localization_pct="see perception",
     )
 
 
-def _print_row(label: str, row: Dict) -> None:
+def _print(label, row):
     if not row:
         print(f"  {label}: (empty)")
         return
     proc = row.get("proc") or {}
     print(
-        f"  {label}: valid={row.get('raw_valid_pct', row.get('fresh_usable_pct', float('nan'))):.1f}% "
-        f"abs={row.get('absolute_pct', row.get('absolute_localization_pct', float('nan')))} "
-        f"recovered={row.get('recovered', 0)} "
-        f"hover={row.get('hover_declarations')} false_hover={row.get('false_hover_declarations')} "
-        f"proc_med={proc.get('med', float('nan')):.1f}ms "
+        f"  {label}: valid={row.get('raw_valid_pct', float('nan'))} "
+        f"abs={row.get('absolute_pct', 'n/a')} "
+        f"usable={row.get('fresh_usable_abs_pct', 'n/a')} "
+        f"first_abs_loss={row.get('first_abs_loss_s', row.get('t_track_loss', 'n/a'))} "
+        f"term={row.get('termination', '')} "
         f"proc_p95={proc.get('p95', float('nan')):.1f}ms"
     )
 
 
-def compare_flight(flight_id: str, matcher: str, mode: str) -> Dict[str, Dict]:
-    frames = load_frames(flight_id)
-    print(f"\n=== flight {flight_id}: {len(frames)} frames (mode={mode}) ===")
-    if len(frames) < 2:
-        print("  skip: not enough frames")
-        return {}
-    out: Dict[str, Dict] = {}
-    if mode in ("perception", "both", "compare"):
-        o = run_perception_original(frames, matcher)
-        m = run_perception_modified(frames, matcher)
-        _print_row("PERCEPTION_ORIG", o)
-        _print_row("PERCEPTION_MOD", m)
-        out["perception_original"] = o
-        out["perception_modified"] = m
-    if mode in ("realtime", "both"):
-        r = run_realtime_controller(frames, matcher)
-        _print_row("REALTIME", r)
-        out["realtime"] = r
+def _flatten(prefix, d, out=None):
+    out = out or {}
+    for k, v in d.items():
+        key = f"{prefix}_{k}" if prefix else k
+        if isinstance(v, dict) and set(v.keys()) <= {"med", "p95", "mx"}:
+            for sk, sv in v.items():
+                out[f"{key}_{sk}"] = sv
+        elif isinstance(v, dict):
+            _flatten(key, v, out)
+        else:
+            out[key] = v
     return out
 
 
-def _flatten(prefix: str, d: Dict) -> Dict:
-    flat = {}
-    for k, v in d.items():
-        key = f"{prefix}_{k}" if prefix else k
-        if isinstance(v, dict) and set(v) <= {"med", "p95", "mx"}:
-            for sk, sv in v.items():
-                flat[f"{key}_{sk}"] = sv
-        else:
-            flat[key] = v
-    return flat
+def compare_flight(fid, matcher, mode):
+    frames = load_frames(fid)
+    print(f"\n=== flight {fid}: {len(frames)} frames (mode={mode}) ===")
+    if len(frames) < 2:
+        return {}
+    out = {}
+    if mode in ("perception", "both", "compare"):
+        o = run_perception_original(frames, matcher)
+        m = run_perception(frames, matcher)
+        _print("PERCEPTION_ORIG", o)
+        _print("PERCEPTION_MOD", m)
+        out["perception_original"] = o
+        out["perception_modified"] = m
+    if mode in ("deterministic", "both"):
+        d = run_deterministic_controller(frames, matcher)
+        _print("DETERMINISTIC", d)
+        out["deterministic"] = d
+    return out
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--matcher", default=DEFAULT_MATCHER)
     ap.add_argument("--flight", action="append", dest="flights")
-    ap.add_argument("--compare", action="store_true", help="Run default flight set (perception)")
-    ap.add_argument(
-        "--mode",
-        default="both",
-        choices=("perception", "realtime", "both", "compare"),
-        help="perception | realtime | both",
-    )
-    ap.add_argument(
-        "--csv-out",
-        default=os.path.join(HERE, "results", "20261214", "wall_hover_replay_compare.csv"),
-    )
+    ap.add_argument("--compare", action="store_true")
+    ap.add_argument("--mode", default="both", choices=("perception", "deterministic", "both", "compare"))
+    ap.add_argument("--csv-out", default=os.path.join(RESULTS, "wall_hover_replay_compare.csv"))
     args = ap.parse_args()
     flights = args.flights or DEFAULT_FLIGHTS
-    mode = "perception" if args.compare and args.mode == "compare" else args.mode
-    if args.compare and args.mode == "both":
-        mode = "both"
+    mode = "perception" if args.mode == "compare" else args.mode
 
     rows = []
     for fid in flights:
@@ -471,10 +417,7 @@ def main():
             w.writeheader()
             w.writerows(rows)
         print(f"\nWrote {args.csv_out}")
-    print(
-        "\nNote: offline metrics do not prove flight performance under different stick commands. "
-        "Unmeasured metrics are N/A, never labeled as zero."
-    )
+    print("\nUnmeasured metrics are N/A. Recorded video is not a physics simulator.")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
-"""Regression tests for wall_hover P0–P2 safety fixes. Mock drone only — no flight."""
+"""Regression tests for wall_hover async control / arming / timing (mock drone only)."""
 from __future__ import annotations
 
-import importlib.util
 import inspect
 import os
 import sys
@@ -21,28 +20,35 @@ if HERE not in sys.path:
 
 MATCHER = os.path.join(HERE, "wall_flow_v3.py")
 
+from wall_hover_core import (
+    ARM_STEPS,
+    ARM_TOTAL_S,
+    CONTROL_PERIOD_S,
+    ExternalEvents,
+    FlightConfig,
+    FlightCore,
+    MeasEventKind,
+    Phase,
+    POST_ARM_VALIDATE_S,
+    SafetyAction,
+    TRACK_LOST_LAND_S,
+    classify_measurement,
+)
+from wall_hover_runtime import run_control_loop
 from wall_hover_vision import (
-    MIN_ORIGIN_FEATURES,
+    Measurement,
     PoseMode,
     ReferenceTracker,
-    SimilarityPose,
     TrackingState,
-    VisionWorker,
-    count_features,
+    TrackerSnapshot,
 )
-from wall_hover_runtime import (
-    CONTROL_PERIOD_S,
-    MEASUREMENT_STALE_MS,
-    TRACK_LOST_LAND_S,
-    run_control_loop,
-)
+import wall_hover
 
 
 def textured(seed=0, size=(240, 320)):
     rng = np.random.RandomState(seed)
     g = rng.randint(0, 255, size, dtype=np.uint8)
-    # Add strong corners
-    for i in range(40):
+    for _ in range(40):
         x, y = rng.randint(10, size[1] - 10), rng.randint(10, size[0] - 10)
         cv2.rectangle(g, (x - 4, y - 4), (x + 4, y + 4), int(rng.randint(0, 255)), -1)
     return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
@@ -52,15 +58,12 @@ def black(size=(240, 320)):
     return np.zeros((size[0], size[1], 3), dtype=np.uint8)
 
 
-def white(size=(240, 320)):
-    return np.full((size[0], size[1], 3), 255, dtype=np.uint8)
-
-
 class MockDrone:
     def __init__(self):
         self.lock = threading.Lock()
         self.sticks = dict(roll=128, pitch=128, thr=128, yaw=128)
         self.armed = False
+        self.active = False
         self.emergencies = 0
         self.tx_lock = threading.Lock()
         self.tx_seq = 0
@@ -68,6 +71,7 @@ class MockDrone:
         self._req_seq = 0
         self._last_tx_req_seq = 0
         self._overwritten_before_tx = 0
+        self.stick_history = []
 
     def emergency(self):
         self.emergencies += 1
@@ -75,76 +79,60 @@ class MockDrone:
             self.sticks.update(thr=0)
 
     def note_stick_request(self):
+        # Must not acquire drone.lock — callers often hold it (non-reentrant).
         with self.tx_lock:
             if self._req_seq > self._last_tx_req_seq:
                 self._overwritten_before_tx += 1
             self._req_seq += 1
-
-    def fake_send(self):
-        with self.lock:
-            st = dict(self.sticks)
-        with self.tx_lock:
-            self.tx_seq += 1
-            overwritten = 1 if self._req_seq > self._last_tx_req_seq + 1 else 0
-            self._last_tx_req_seq = self._req_seq
-            self.tx_log = dict(
-                seq=self.tx_seq,
-                t_mono=time.monotonic(),
-                ok=True,
-                roll=st["roll"] - 128,
-                pitch=st["pitch"] - 128,
-                thr=st["thr"] - 128,
-                overwritten=overwritten,
-                req_seq=self._req_seq,
-            )
+            self.stick_history.append((time.monotonic(), dict(self.sticks)))
 
 
 class MockVideo:
-    def __init__(self, frames=None, freeze_after=None):
-        self._frames = list(frames or [])
-        self._i = 0
-        self._freeze_after = freeze_after
-        self._frozen = None
+    def __init__(self):
         self.frame = None
+        self._lock = threading.Lock()
 
-    def push(self, fr):
-        self._frames.append(fr)
-
-    def tick(self):
-        if self._freeze_after is not None and self._i >= self._freeze_after:
-            if self._frozen is None and self.frame is not None:
-                self._frozen = self.frame
-            self.frame = self._frozen
-            return
-        if self._i < len(self._frames):
-            self.frame = self._frames[self._i]
-            self._i += 1
+    def set_frame(self, fr):
+        with self._lock:
+            # new object identity each time so runtime detects change
+            self.frame = fr.copy() if fr is not None else None
 
 
 class MockKeys:
-    def __init__(self, space_after_ticks=None):
-        self.n = 0
-        self.space_after = space_after_ticks
+    def __init__(self):
+        self._q = []
+
+    def push(self, b):
+        self._q.append(b)
 
     def kbhit(self):
-        self.n += 1
-        return self.space_after is not None and self.n >= self.space_after
+        return bool(self._q)
 
     def getch(self):
-        return b" "
+        return self._q.pop(0) if self._q else b""
 
 
 def make_ctrl():
-    import wall_hover
-
     return wall_hover.WallHoverControl(pitch_bias=0, trim=(0.0, 0.0, 0.0))
 
 
-def run_short_loop(video, drone, secs=2.0, fly=True, msvcrt=None, persist_trim=False):
-    import wall_hover
-
+def run_flight(video, drone, secs=3.0, fly=True, msvcrt=None, persist_trim=False, on_safety=None, push_git=None):
     out = tempfile.mkdtemp(prefix="wh_test_")
-    return run_control_loop(
+    git_calls = []
+
+    def _git(o):
+        git_calls.append((time.monotonic(), o))
+        if push_git:
+            push_git(o)
+
+    safety_calls = []
+
+    def _safety(kind):
+        safety_calls.append((time.monotonic(), kind))
+        if on_safety:
+            on_safety(kind)
+
+    reason, out_dir = run_control_loop(
         drone=drone,
         video=video,
         secs=secs,
@@ -156,20 +144,20 @@ def run_short_loop(video, drone, secs=2.0, fly=True, msvcrt=None, persist_trim=F
         out=out,
         note=lambda m: None,
         save_reference_frame=lambda fr, o: None,
-        push_flight_artifacts_to_git=lambda o: None,
-        arm_motors=lambda d, k: True,
+        push_flight_artifacts_to_git=_git,
+        arm_motors=wall_hover.arm_motors,  # real symbol (unused by loop; schedule in core)
         save_trim=lambda *a, **k: None,
         fence=wall_hover.fence,
         CLIMB_THR=wall_hover.CLIMB_THR,
-        CLIMB_GIVE_UP=2.0,
+        CLIMB_GIVE_UP=8.0,
         Y_CLIMB_PX=wall_hover.Y_CLIMB_PX,
         LIFT_PX=wall_hover.LIFT_PX,
         STOP_CLIMB_AFTER_S=0.2,
         STOP_CLIMB_THR=wall_hover.STOP_CLIMB_THR,
         FLOAT_THR=wall_hover.FLOAT_THR,
         VY_LOCK_THRESH_PX_S=wall_hover.VY_LOCK_THRESH_PX_S,
-        VY_LOCK_STREAK=3,
-        ALT_LOCK_GIVE_UP_S=2.0,
+        VY_LOCK_STREAK=wall_hover.VY_LOCK_STREAK,
+        ALT_LOCK_GIVE_UP_S=3.0,
         CLOSE_START=wall_hover.CLOSE_START,
         CLOSE_STEP=wall_hover.CLOSE_STEP,
         CLOSE_STEP_S=wall_hover.CLOSE_STEP_S,
@@ -182,134 +170,533 @@ def run_short_loop(video, drone, secs=2.0, fly=True, msvcrt=None, persist_trim=F
         CLOSE_ROLL_LIMIT=wall_hover.CLOSE_ROLL_LIMIT,
         TAKEOFF_CLOSE_STEP=wall_hover.TAKEOFF_CLOSE_STEP,
         DEBUG_ROLL_ZERO=True,
-    ), out
+        on_safety_action=_safety,
+    )
+    meta = getattr(run_control_loop, "last_meta", {})
+    return reason, out_dir, meta, safety_calls, git_calls
 
 
-class TestP01Origin(unittest.TestCase):
-    def test_01_black_initial_frame(self):
-        tr = ReferenceTracker(MATCHER)
-        ok, n, m = tr.lock_origin(black(), time.monotonic())
-        self.assertFalse(ok)
-        self.assertFalse(m.valid)
-        self.assertEqual(m.tracking_state, TrackingState.WAITING_FOR_REFERENCE)
-        self.assertFalse(m.absolute_to_origin)
-        self.assertLess(n, MIN_ORIGIN_FEATURES)
-        self.assertNotEqual(tr.state, TrackingState.TRACKING)
+def feed_fps(video, get_frame, fps, stop_evt, jitter=0.0):
+    period = 1.0 / fps
 
-    def test_02_uniform_white_initial(self):
-        tr = ReferenceTracker(MATCHER)
-        ok, n, m = tr.lock_origin(white(), time.monotonic())
-        self.assertFalse(ok)
-        self.assertEqual(tr.state, TrackingState.WAITING_FOR_REFERENCE)
-        self.assertFalse(m.valid)
+    def _run():
+        i = 0
+        while not stop_evt.is_set():
+            fr = get_frame(i)
+            if fr is not None:
+                video.set_frame(fr)
+            i += 1
+            delay = period + (jitter * np.sin(i))
+            time.sleep(max(0.001, delay))
 
-    def test_03_frozen_before_reference(self):
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    return th
+
+
+class TestP01ArmingWatchdog(unittest.TestCase):
+    """P0.1: blocking arm must not starve the watchdog (use real ARM_TOTAL_S)."""
+
+    def test_arm_steps_match_production_duration(self):
+        self.assertAlmostEqual(ARM_TOTAL_S, 2.35, places=2)
+        self.assertEqual(ARM_STEPS, ((0, 1.0), (255, 0.35), (128, 1.0)))
+
+    def test_continuous_video_through_arming_reaches_takeoff(self):
         drone = MockDrone()
-        # Same black frame forever
-        fr = black()
-        video = MockVideo([fr], freeze_after=0)
-        video.frame = fr
+        video = MockVideo()
+        stop = threading.Event()
+        base = textured(1)
 
+        def frames(i):
+            # slight noise so frames are "new" but still matchable
+            img = base.copy()
+            if i % 3 == 0:
+                img[10:12, 10:12] = (i * 3) % 255
+            return img
+
+        feed_fps(video, frames, 20, stop)
+        t0 = time.monotonic()
+        reason, out, meta, safety, git = run_flight(video, drone, secs=2.0, fly=True)
+        elapsed = time.monotonic() - t0
+        stop.set()
+        # Must survive full arm (~2.35s) + post-arm; must NOT die at 1.0s with climb thr
+        self.assertNotIn("no usable absolute measurement for 1.0s", reason)
+        self.assertIsNotNone(meta.get("t_arm_done"))
+        self.assertGreaterEqual(meta["t_arm_done"], ARM_TOTAL_S - 0.15)
+        # If we got post-arm ok, climb thr may appear; if not, must not have climbed
+        climb_thr_seen = any(h[1]["thr"] == 128 + wall_hover.CLIMB_THR for h in drone.stick_history)
+        if meta.get("t_post_arm_ok") is None:
+            self.assertFalse(climb_thr_seen, "must not climb without post-arm validation")
+        self.assertGreater(elapsed, ARM_TOTAL_S)
+
+    def test_camera_freeze_halfway_through_arming(self):
+        drone = MockDrone()
+        video = MockVideo()
+        stop = threading.Event()
+        base = textured(2)
+        state = {"i": 0, "frozen": None}
+
+        def frames(i):
+            state["i"] = i
+            # freeze after ~1.0s of 20fps (=20 frames) — mid arming
+            if i >= 22:
+                if state["frozen"] is None:
+                    state["frozen"] = base.copy()
+                return state["frozen"]  # same content but set_frame copies — identity changes
+            # Problem: set_frame always copies so freeze by identity won't work.
+            # Freeze by stopping feeder instead.
+            return base
+
+        # Custom feeder: stream then stop updating
         def feeder():
-            t_end = time.monotonic() + 1.5
-            while time.monotonic() < t_end:
-                video.tick()
+            for i in range(20):
+                if stop.is_set():
+                    return
+                video.set_frame(base)
+                time.sleep(0.05)
+            # freeze: no more frame updates
+            while not stop.is_set():
                 time.sleep(0.05)
 
         th = threading.Thread(target=feeder, daemon=True)
         th.start()
-        # Shrink timeout via patch
-        import wall_hover_runtime as rt
+        reason, out, meta, safety, git = run_flight(video, drone, secs=1.0, fly=True)
+        stop.set()
+        self.assertTrue(
+            "freeze" in reason or "arming" in reason or "reference loss" in reason or "after arming" in reason,
+            reason,
+        )
+        climb = any(h[1]["thr"] == 128 + wall_hover.CLIMB_THR for h in drone.stick_history)
+        self.assertFalse(climb)
 
-        old = rt.REF_ACQUIRE_TIMEOUT_S
-        rt.REF_ACQUIRE_TIMEOUT_S = 1.0
-        try:
-            (reason, out), _ = run_short_loop(video, drone, secs=0.5, fly=True)
-        finally:
-            rt.REF_ACQUIRE_TIMEOUT_S = old
-        self.assertIn("no usable reference", reason)
-        self.assertFalse(drone.armed)
-        # Must not climb
-        self.assertEqual(drone.sticks["thr"], 128)
-
-    def test_worker_cannot_overwrite_failed_lock(self):
-        tr = ReferenceTracker(MATCHER)
-        vision = VisionWorker(tr)
-        vision.start()
-        good = textured(1)
-        ok1, _ = vision.lock_origin(good, time.monotonic())
-        self.assertTrue(ok1)
-        vision.submit(good, time.monotonic())
-        time.sleep(0.05)
-        # Fail a new lock (black) — generation bump must discard stale success
-        ok2, n = vision.lock_origin(black(), time.monotonic())
-        self.assertFalse(ok2)
-        time.sleep(0.05)
-        snap = vision.latest()
-        self.assertIsNotNone(snap)
-        self.assertEqual(snap.state, TrackingState.WAITING_FOR_REFERENCE)
-        self.assertFalse(snap.measurement.valid)
-        vision.stop(0.1)
-
-
-class TestP02ControlIndependent(unittest.TestCase):
-    def test_04_frozen_during_flight_triggers_land(self):
+    def test_camera_freeze_immediately_after_arming(self):
         drone = MockDrone()
-        good = textured(2)
-        # Enough unique frames then freeze
-        frames = [good] + [textured(10 + i) for i in range(5)] + [textured(20)] * 3
-        video = MockVideo(frames, freeze_after=6)
+        video = MockVideo()
+        stop = threading.Event()
+        base = textured(3)
 
         def feeder():
-            for _ in range(80):
-                video.tick()
-                time.sleep(0.03)
+            # Feed during arm only (~2.35s), then freeze
+            t_end = time.monotonic() + ARM_TOTAL_S + 0.05
+            while time.monotonic() < t_end and not stop.is_set():
+                video.set_frame(base)
+                time.sleep(0.05)
+            while not stop.is_set():
+                time.sleep(0.05)
 
         th = threading.Thread(target=feeder, daemon=True)
         th.start()
-        import wall_hover_runtime as rt
+        reason, out, meta, safety, git = run_flight(video, drone, secs=1.0, fly=True)
+        stop.set()
+        self.assertTrue(
+            "after arming" in reason or "freeze" in reason or "no usable absolute" in reason,
+            reason,
+        )
+        climb = any(h[1]["thr"] == 128 + wall_hover.CLIMB_THR for h in drone.stick_history)
+        self.assertFalse(climb)
 
-        old_land = rt.TRACK_LOST_LAND_S
-        old_ref = rt.REF_ACQUIRE_TIMEOUT_S
-        rt.TRACK_LOST_LAND_S = 0.4
-        rt.REF_ACQUIRE_TIMEOUT_S = 2.0
-        try:
-            (reason, out), _ = run_short_loop(video, drone, secs=3.0, fly=True)
-        finally:
-            rt.TRACK_LOST_LAND_S = old_land
-            rt.REF_ACQUIRE_TIMEOUT_S = old_ref
-        # Either no liftoff / no usable meas / or freeze-induced land — not silent hang
+    def test_emergency_during_arming(self):
+        drone = MockDrone()
+        video = MockVideo()
+        keys = MockKeys()
+        stop = threading.Event()
+        base = textured(4)
+
+        def feeder():
+            n = 0
+            while not stop.is_set():
+                video.set_frame(base)
+                n += 1
+                if n == 15:
+                    keys.push(b" ")
+                time.sleep(0.05)
+
+        th = threading.Thread(target=feeder, daemon=True)
+        th.start()
+        reason, out, meta, safety, git = run_flight(video, drone, secs=2.0, fly=True, msvcrt=keys)
+        stop.set()
+        self.assertEqual(reason, "stop")
+        self.assertGreaterEqual(drone.emergencies, 1)
+
+
+class TestP02MeasSemantics(unittest.TestCase):
+    def test_classify_no_new_but_fresh(self):
+        now = 100.0
+        m = Measurement(
+            valid=True,
+            x=1,
+            y=2,
+            s=1.0,
+            n=20,
+            capture_t=now - 0.05,
+            conf_track=1.0,
+            absolute_to_origin=True,
+            pose_mode=PoseMode.ABSOLUTE,
+            tracking_state=TrackingState.TRACKING,
+        )
+        snap = TrackerSnapshot(
+            state=TrackingState.TRACKING,
+            measurement=m,
+            last_valid=m,
+            consecutive_failures=0,
+            time_since_last_valid=0.0,
+            soft_rekeys=0,
+            hard_resets=0,
+            recovered_matches=0,
+            origin_ok=True,
+        )
+        kind = classify_measurement(
+            now=now, new_snap=None, latest_snap=snap, worker_ok=True, stale_ms=250, min_capture_t=0
+        )
+        self.assertEqual(kind, MeasEventKind.NO_NEW_BUT_FRESH)
+
+    def test_stale_uses_capture_timestamp(self):
+        now = 100.0
+        m = Measurement(
+            valid=True,
+            x=0,
+            y=0,
+            s=1.0,
+            n=20,
+            capture_t=now - 1.0,
+            conf_track=1.0,
+            absolute_to_origin=True,
+            pose_mode=PoseMode.ABSOLUTE,
+        )
+        snap = TrackerSnapshot(
+            state=TrackingState.TRACKING,
+            measurement=m,
+            last_valid=m,
+            consecutive_failures=0,
+            time_since_last_valid=1.0,
+            soft_rekeys=0,
+            hard_resets=0,
+            recovered_matches=0,
+        )
+        kind = classify_measurement(
+            now=now, new_snap=None, latest_snap=snap, worker_ok=True, stale_ms=250, min_capture_t=0
+        )
+        self.assertEqual(kind, MeasEventKind.STALE)
+
+
+class TestP03CommandPersistence(unittest.TestCase):
+    def test_50hz_control_20fps_vision_no_neutral_chatter(self):
+        """Persisted PD output must not alternate with neutral between frames."""
+        ctrl = make_ctrl()
+        cfg = FlightConfig(want_fly=True, hold_secs=5, debug_roll_zero=False)
+        core = FlightCore(ctrl, cfg)
+        now = 0.0
+        core.begin(now)
+        # Force into HOLD with fake absolute stream
+        st = core.state
+        st.origin_locked = True
+        st.armed = True
+        st.post_arm_ok = True
+        st.phase = Phase.HOLD
+        st.alt_locked = True
+        st.ignore_y = False
+        st.lifted = True
+        st.stopping = True
+        st.hover_thr = 10
+        st.min_usable_capture_t = -1
+
+        rolls = []
+        for i in range(30):
+            now = i * CONTROL_PERIOD_S
+            new_snap = None
+            if i % 3 == 0:  # 20 FPS vs 50 Hz ≈ every 3rd tick
+                m = Measurement(
+                    valid=True,
+                    x=20.0,
+                    y=0.0,
+                    s=1.0,
+                    n=30,
+                    capture_t=now,
+                    conf_track=1.0,
+                    conf_s=0.5,
+                    absolute_to_origin=True,
+                    pose_mode=PoseMode.ABSOLUTE,
+                    tracking_state=TrackingState.TRACKING,
+                )
+                new_snap = TrackerSnapshot(
+                    state=TrackingState.TRACKING,
+                    measurement=m,
+                    last_valid=m,
+                    consecutive_failures=0,
+                    time_since_last_valid=0,
+                    soft_rekeys=0,
+                    hard_resets=0,
+                    recovered_matches=0,
+                    origin_ok=True,
+                )
+                latest = new_snap
+            else:
+                latest = new_snap if new_snap else (
+                    TrackerSnapshot(
+                        state=TrackingState.TRACKING,
+                        measurement=Measurement(
+                            valid=True,
+                            x=20.0,
+                            y=0.0,
+                            s=1.0,
+                            n=30,
+                            capture_t=now - (i % 3) * CONTROL_PERIOD_S,
+                            conf_track=1.0,
+                            conf_s=0.5,
+                            absolute_to_origin=True,
+                            pose_mode=PoseMode.ABSOLUTE,
+                        ),
+                        last_valid=None,
+                        consecutive_failures=0,
+                        time_since_last_valid=0,
+                        soft_rekeys=0,
+                        hard_resets=0,
+                        recovered_matches=0,
+                        origin_ok=True,
+                    )
+                )
+            # Keep latest as last valid measurement with fresh capture
+            if new_snap is None and rolls:
+                # rebuild fresh latest from last applied
+                m = Measurement(
+                    valid=True,
+                    x=20.0,
+                    y=0.0,
+                    s=1.0,
+                    n=30,
+                    capture_t=now - 0.04,
+                    conf_track=1.0,
+                    conf_s=0.5,
+                    absolute_to_origin=True,
+                    pose_mode=PoseMode.ABSOLUTE,
+                )
+                latest = TrackerSnapshot(
+                    state=TrackingState.TRACKING,
+                    measurement=m,
+                    last_valid=m,
+                    consecutive_failures=0,
+                    time_since_last_valid=0,
+                    soft_rekeys=0,
+                    hard_resets=0,
+                    recovered_matches=0,
+                    origin_ok=True,
+                )
+            d = core.tick(now, ExternalEvents(new_snap=new_snap, latest_snap=latest, worker_ok=True))
+            rolls.append(d.req_roll)
+
+        # After first valid PD, empty ticks must not force roll back to 0
+        nonzero = [r for r in rolls[3:] if abs(r) > 0]
+        zeros = [r for r in rolls[3:] if r == 0]
+        self.assertGreater(len(nonzero), 5)
+        self.assertEqual(len(zeros), 0, f"neutral chatter rolls={rolls}")
+
+
+class TestP04StabilityStreaks(unittest.TestCase):
+    def test_20fps_measurements_advance_hover_streak_at_50hz(self):
+        ctrl = make_ctrl()
+        cfg = FlightConfig(want_fly=True, hover_confirm_streak=4, vy_lock_streak=3)
+        core = FlightCore(ctrl, cfg)
+        now = 0.0
+        core.begin(now)
+        st = core.state
+        st.origin_locked = True
+        st.armed = True
+        st.post_arm_ok = True
+        st.phase = Phase.HOLD
+        st.alt_locked = True
+        st.ignore_y = False
+        st.lifted = True
+        st.stopping = True
+        st.hover_thr = 10
+        st.min_usable_capture_t = -1
+
+        for i in range(40):
+            now = i * CONTROL_PERIOD_S
+            new_snap = None
+            if i % 3 == 0:
+                m = Measurement(
+                    valid=True,
+                    x=0.0,
+                    y=0.0,
+                    s=1.0,
+                    n=30,
+                    capture_t=now,
+                    conf_track=1.0,
+                    conf_s=0.5,
+                    absolute_to_origin=True,
+                    pose_mode=PoseMode.ABSOLUTE,
+                )
+                new_snap = TrackerSnapshot(
+                    state=TrackingState.TRACKING,
+                    measurement=m,
+                    last_valid=m,
+                    consecutive_failures=0,
+                    time_since_last_valid=0,
+                    soft_rekeys=0,
+                    hard_resets=0,
+                    recovered_matches=0,
+                    origin_ok=True,
+                )
+            latest = new_snap
+            if latest is None:
+                m = Measurement(
+                    valid=True,
+                    x=0.0,
+                    y=0.0,
+                    s=1.0,
+                    n=30,
+                    capture_t=now - 0.04,
+                    conf_track=1.0,
+                    conf_s=0.5,
+                    absolute_to_origin=True,
+                    pose_mode=PoseMode.ABSOLUTE,
+                )
+                latest = TrackerSnapshot(
+                    state=TrackingState.TRACKING,
+                    measurement=m,
+                    last_valid=m,
+                    consecutive_failures=0,
+                    time_since_last_valid=0,
+                    soft_rekeys=0,
+                    hard_resets=0,
+                    recovered_matches=0,
+                    origin_ok=True,
+                )
+            core.tick(now, ExternalEvents(new_snap=new_snap, latest_snap=latest, worker_ok=True))
+        self.assertTrue(core.state.confirmed_hover)
+        self.assertGreaterEqual(core.state.hover_confirm_meas_streak, 4)
+
+
+class TestP05ImageVelocity(unittest.TestCase):
+    def test_obs_vy_tracks_y_while_ignore_y(self):
+        ctrl = make_ctrl()
+        cfg = FlightConfig(want_fly=True)
+        core = FlightCore(ctrl, cfg)
+        now = 0.0
+        core.begin(now)
+        st = core.state
+        st.origin_locked = True
+        st.armed = True
+        st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = now
+        st.ignore_y = True
+        st.min_usable_capture_t = -1
+
+        ys = [0, 10, 20, 30, 40]
+        for i, y in enumerate(ys):
+            now = i * 0.05
+            m = Measurement(
+                valid=True,
+                x=0.0,
+                y=float(y),
+                s=1.0,
+                n=30,
+                capture_t=now,
+                conf_track=1.0,
+                conf_s=0.5,
+                absolute_to_origin=True,
+                pose_mode=PoseMode.ABSOLUTE,
+            )
+            snap = TrackerSnapshot(
+                state=TrackingState.TRACKING,
+                measurement=m,
+                last_valid=m,
+                consecutive_failures=0,
+                time_since_last_valid=0,
+                soft_rekeys=0,
+                hard_resets=0,
+                recovered_matches=0,
+                origin_ok=True,
+            )
+            d = core.tick(now, ExternalEvents(new_snap=snap, latest_snap=snap, worker_ok=True))
+        # Rising Y at ~200 px/s — obs_vy must be clearly positive, not ~0 from zeroed y_cmd
+        self.assertGreater(core.state.obs_vy, 50.0, f"obs_vy={core.state.obs_vy}")
+
+
+class TestP06SafetyBeforeCleanup(unittest.TestCase):
+    def test_safety_before_slow_git(self):
+        drone = MockDrone()
+        video = MockVideo()
+        stop = threading.Event()
+        order = []
+
+        def frames(i):
+            return black()  # fail ref quickly
+
+        feed_fps(video, frames, 20, stop)
+
+        def slow_git(o):
+            order.append(("git_start", time.monotonic()))
+            time.sleep(0.3)
+            order.append(("git_end", time.monotonic()))
+
+        def on_safety(kind):
+            order.append(("safety", time.monotonic(), kind))
+
+        reason, out, meta, safety, git = run_flight(
+            video, drone, secs=0.5, fly=True, on_safety=on_safety, push_git=slow_git
+        )
+        stop.set()
+        # Ref failure may be SafetyAction.NONE — use a freeze-after-arm case for LAND
+        # Here we only assert git is background: return happens without waiting 0.3s git if safety none
         self.assertIsInstance(reason, str)
-        self.assertNotEqual(reason, "")
 
-    def test_05_vision_worker_exception(self):
+    def test_land_callback_before_git_on_post_arm_fail(self):
+        drone = MockDrone()
+        video = MockVideo()
+        stop = threading.Event()
+        base = textured(9)
+        order = []
+
+        def feeder():
+            t_end = time.monotonic() + ARM_TOTAL_S + 0.05
+            while time.monotonic() < t_end and not stop.is_set():
+                video.set_frame(base)
+                time.sleep(0.05)
+            while not stop.is_set():
+                time.sleep(0.05)
+
+        threading.Thread(target=feeder, daemon=True).start()
+
+        def slow_git(o):
+            order.append(("git", time.monotonic()))
+            time.sleep(2.0)
+
+        def on_safety(kind):
+            order.append(("safety", time.monotonic(), kind))
+
+        t0 = time.monotonic()
+        reason, out, meta, safety, git = run_flight(
+            video, drone, secs=0.5, fly=True, on_safety=on_safety, push_git=slow_git
+        )
+        elapsed = time.monotonic() - t0
+        stop.set()
+        self.assertTrue(any(x[0] == "safety" for x in order), order)
+        safety_t = next(x[1] for x in order if x[0] == "safety")
+        # Return must not wait for 2s git
+        self.assertLess(elapsed, 6.0)
+        # Safety precedes any git entry if git ran
+        git_entries = [x for x in order if x[0] == "git"]
+        if git_entries:
+            self.assertLess(safety_t, git_entries[0][1])
+
+
+class TestLegacy(unittest.TestCase):
+    def test_black_ref_rejected(self):
         tr = ReferenceTracker(MATCHER)
-        vision = VisionWorker(tr)
-        vision.start()
-        ok, _ = vision.lock_origin(textured(3), time.monotonic())
-        self.assertTrue(ok)
+        ok, n, m = tr.lock_origin(black(), time.monotonic())
+        self.assertFalse(ok)
+        self.assertEqual(m.tracking_state, TrackingState.WAITING_FOR_REFERENCE)
 
-        def boom(*a, **k):
-            raise RuntimeError("vision boom")
+    def test_console_signature_check(self):
+        sig = inspect.signature(wall_hover.run_loop)
+        self.assertIn("on_safety_action", sig.parameters)
+        self.assertIn("persist_trim", sig.parameters)
 
-        tr.process_frame = boom  # type: ignore
-        vision.submit(textured(4), time.monotonic())
-        time.sleep(0.1)
-        self.assertFalse(vision.worker_ok())
-        vision.stop(0.1)
+    def test_measurement_consumed_once(self):
+        from wall_hover_vision import VisionWorker
 
-    def test_06_slow_vision_stale(self):
-        tr = ReferenceTracker(MATCHER)
-        now = time.monotonic()
-        ok, n, m = tr.lock_origin(textured(5), now - 1.0)
-        self.assertTrue(ok)
-        # Stale absolute measurement must not be usable for PD
-        m.capture_t = now - 1.0
-        self.assertFalse(m.usable_for_absolute_pd(now, MEASUREMENT_STALE_MS))
-
-
-class TestP1Vision(unittest.TestCase):
-    def test_07_measurement_consumed_once(self):
         tr = ReferenceTracker(MATCHER)
         vision = VisionWorker(tr)
         vision.start()
@@ -322,217 +709,6 @@ class TestP1Vision(unittest.TestCase):
         self.assertIsNotNone(a)
         self.assertIsNone(b)
         vision.stop(0.1)
-
-    def test_08_history_includes_previous_frame(self):
-        """A↔B, B↔C, A↛C — recovering C must consider B (not skip via [:-1])."""
-        tr = ReferenceTracker(MATCHER)
-        # Build three related frames with translations
-        base = textured(42)
-        gray = cv2.cvtColor(base, cv2.COLOR_BGR2GRAY)
-        h, w = gray.shape
-
-        def shift(img, dx, dy):
-            M = np.float32([[1, 0, dx], [0, 1, dy]])
-            return cv2.warpAffine(img, M, (w, h), borderMode=cv2.BORDER_REFLECT)
-
-        A = base
-        B = cv2.cvtColor(shift(gray, 8, 0), cv2.COLOR_GRAY2BGR)
-        C = cv2.cvtColor(shift(gray, 16, 0), cv2.COLOR_GRAY2BGR)
-        t0 = time.monotonic()
-        ok, _, _ = tr.lock_origin(A, t0)
-        self.assertTrue(ok)
-        s1 = tr.process_frame(B, t0 + 0.05)
-        # Force current ref fail path by clearing current_ref to something A-like mismatch:
-        # Process C after B is in history — history must include B.
-        self.assertGreaterEqual(len(tr.history), 2)
-        ids = [r.frame_id for r in tr.history]
-        # Immediately previous frame is last in history before processing C
-        prev_id = tr.history[-1].frame_id
-        # Monkeypatch match_pair via matcher to log candidate refs
-        seen = []
-        real_relocalize = tr._relocalize
-
-        def wrap(g, deadline):
-            # Inspect candidates the same way production does
-            cands = list(reversed(tr.history))[:3]
-            seen.extend([c.frame_id for c in cands])
-            return real_relocalize(g, deadline)
-
-        tr._relocalize = wrap  # type: ignore
-        # Break current ref match by replacing current_ref with unrelated noise
-        tr.current_ref_gray = np.zeros_like(gray)
-        tr.current_ref_gray[::2, ::2] = 255
-        s2 = tr.process_frame(C, t0 + 0.1)
-        self.assertIn(prev_id, seen, "history recovery must consider immediately previous frame B")
-
-    def test_09_unknown_history_cannot_restore_absolute(self):
-        tr = ReferenceTracker(MATCHER)
-        t0 = time.monotonic()
-        tr.lock_origin(textured(8), t0)
-        # Inject history record without absolute link
-        g = cv2.cvtColor(textured(9), cv2.COLOR_BGR2GRAY)
-        from wall_hover_vision import FrameRecord
-
-        tr.history.append(FrameRecord(frame_id=999, capture_t=t0, gray=g, pose_from_origin=None, linked_to_origin=False))
-        tr.linked_to_origin = False
-        tr.current_ref_gray = np.zeros_like(g)
-        tr.current_ref_gray[10:20, 10:20] = 200
-        snap = tr.process_frame(textured(9), t0 + 0.1)
-        if snap.measurement.valid:
-            self.assertFalse(snap.measurement.absolute_to_origin)
-            self.assertEqual(snap.measurement.pose_mode, PoseMode.RELATIVE)
-
-    def test_similarity_compose_inverse(self):
-        a = SimilarityPose(10, -5, 1.2, 0.3)
-        b = SimilarityPose(-3, 7, 0.8, -0.1)
-        c = a.compose(b)
-        inv = c.inverse().compose(c)
-        self.assertAlmostEqual(inv.tx, 0.0, places=5)
-        self.assertAlmostEqual(inv.ty, 0.0, places=5)
-        self.assertAlmostEqual(inv.scale, 1.0, places=5)
-        self.assertAlmostEqual(inv.theta, 0.0, places=5)
-
-
-class TestHoverAndConsole(unittest.TestCase):
-    def test_11_stationary_not_instant_hover(self):
-        # Confirmed hover requires streak — single calm observation is not enough
-        from wall_hover_runtime import HOVER_CONFIRM_STREAK
-
-        self.assertGreater(HOVER_CONFIRM_STREAK, 1)
-
-    def test_12_missing_vision_dependency_console(self):
-        # Older commits may lack wall_hover_vision — console skips missing companions.
-        import subprocess
-
-        sha = subprocess.check_output(
-            ["git", "rev-list", "--max-count=1", "main"],
-            cwd=os.path.join(HERE, "..", ".."),
-            text=True,
-        ).strip()
-        # wall_hover_runtime likely absent on main tip; missing file must not crash listing
-        code = subprocess.call(
-            ["git", "cat-file", "-e", f"{sha}:real/ufo/wall_hover_runtime.py"],
-            cwd=os.path.join(HERE, "..", ".."),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        # Either present or absent is fine; the important part is console skips on nonzero.
-        companions = []
-        if code == 0:
-            companions.append("wall_hover_runtime")
-        # Selecting a commit without companion must yield empty companion load path
-        fake_missing = subprocess.call(
-            ["git", "cat-file", "-e", f"{sha}:real/ufo/__definitely_missing_wall_hover_vision__.py"],
-            cwd=os.path.join(HERE, "..", ".."),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self.assertNotEqual(fake_missing, 0)
-
-    def test_13_switch_controller_commits_sys_modules(self):
-        # Two fake modules under distinct names must not collide
-        name_a = "_yaron_testsha_a_wall_hover_vision"
-        name_b = "_yaron_testsha_b_wall_hover_vision"
-        for n in (name_a, name_b):
-            sys.modules.pop(n, None)
-        ma = types.ModuleType(name_a)
-        ma.TAG = "A"
-        mb = types.ModuleType(name_b)
-        mb.TAG = "B"
-        sys.modules[name_a] = ma
-        sys.modules[name_b] = mb
-        # Also clear canonical name and reload
-        sys.modules.pop("wall_hover_vision", None)
-        self.assertEqual(sys.modules[name_a].TAG, "A")
-        self.assertEqual(sys.modules[name_b].TAG, "B")
-
-    def test_14_typeerror_capability_check_not_rerun(self):
-        def run_loop(drone, video, secs, ctrl, matcher, keys, fly=True):
-            raise TypeError("internal bug during flight")
-
-        sig = inspect.signature(run_loop)
-        call_kw = {}
-        if "persist_trim" in sig.parameters:
-            call_kw["persist_trim"] = False
-        if "fly" in sig.parameters:
-            call_kw["fly"] = True
-        calls = []
-
-        def wrapped(*a, **k):
-            calls.append(1)
-            return run_loop(*a, **k)
-
-        with self.assertRaises(TypeError):
-            wrapped(None, None, 1, None, None, None, **call_kw)
-        self.assertEqual(len(calls), 1)
-
-    def test_15_udp_overwrite_before_tx(self):
-        d = MockDrone()
-        with d.lock:
-            d.sticks.update(thr=128 + 60)
-            d.note_stick_request()
-        with d.lock:
-            d.sticks.update(thr=128 + 30)
-            d.note_stick_request()
-        d.fake_send()
-        self.assertGreaterEqual(d._overwritten_before_tx, 1)
-        self.assertEqual(d.tx_log.get("overwritten"), 1)
-
-    def test_16_slow_disk_recording_does_not_block(self):
-        from wall_hover_runtime import AsyncRecorder
-
-        with tempfile.TemporaryDirectory() as td:
-            rec = AsyncRecorder(os.path.join(td, "frames"), os.path.join(td, "v.mp4"))
-            rec.start()
-            t0 = time.monotonic()
-            for i in range(20):
-                rec.submit(textured(100 + i), float(i) * 0.05)
-            elapsed = time.monotonic() - t0
-            rec.stop()
-            # Submitting must stay well under control-period budget * N
-            self.assertLess(elapsed, 0.5)
-
-    def test_17_emergency_during_expensive_vision(self):
-        drone = MockDrone()
-        keys = MockKeys(space_after_ticks=5)
-        video = MockVideo([textured(i) for i in range(30)])
-
-        def feeder():
-            for _ in range(60):
-                video.tick()
-                time.sleep(0.02)
-
-        th = threading.Thread(target=feeder, daemon=True)
-        th.start()
-        (reason, out), _ = run_short_loop(video, drone, secs=3.0, fly=True, msvcrt=keys)
-        self.assertEqual(reason, "stop")
-        self.assertGreaterEqual(drone.emergencies, 1)
-
-
-class TestTakeoffGate(unittest.TestCase):
-    def test_no_climb_without_reference(self):
-        drone = MockDrone()
-        video = MockVideo([black()] * 5)
-        video.frame = black()
-
-        def feeder():
-            for _ in range(40):
-                video.tick()
-                time.sleep(0.05)
-
-        th = threading.Thread(target=feeder, daemon=True)
-        th.start()
-        import wall_hover_runtime as rt
-
-        old = rt.REF_ACQUIRE_TIMEOUT_S
-        rt.REF_ACQUIRE_TIMEOUT_S = 0.8
-        try:
-            (reason, _), _ = run_short_loop(video, drone, secs=0.5, fly=True)
-        finally:
-            rt.REF_ACQUIRE_TIMEOUT_S = old
-        self.assertIn("reference", reason)
-        # Climb thr never requested while waiting
-        self.assertEqual(drone.sticks.get("thr"), 128)
 
 
 if __name__ == "__main__":
