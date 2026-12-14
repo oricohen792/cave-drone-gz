@@ -485,5 +485,21 @@
   "csv": "20261214/20261214-090830-wallhover.csv",
   "reference": "20261214/20261214-090830-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-090830-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-091254-wallhover",
+  "when": "2026-12-14 09:12:53",
+  "program": "e3e40ba",
+  "commit": "e3e40ba",
+  "label": "e3e40ba | ירון | 14/12 09:10 | Restore stop-climb: after 1s of upward vy, cut throttle to -20.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "slid sideways -105 px",
+  "held": "13.8s/120s",
+  "airtime": 24.2,
+  "video": "20261214/20261214-091254-wallhover.mp4",
+  "csv": "20261214/20261214-091254-wallhover.csv",
+  "reference": "20261214/20261214-091254-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-091254-wallhover-flow.mp4"
  }
 ]
