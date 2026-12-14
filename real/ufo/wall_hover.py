@@ -4,10 +4,9 @@ Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| 
 lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active (no forced
-pitch 0). On y-move: brief cut to STOP_CLIMB_THR (-20) for STOP_CLIMB_AFTER_S to kill the rise,
-then restore FLOAT_THR (~+10) so +pitch can still push toward the wall (tilt needs gas).
-Stay on FLOAT_THR until altitude lock; then thr = hover_thr + PD. Every frame is saved/pushed.
+Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active.
+DIAGNOSTIC: on first picture-y move (>= Y_CLIMB_PX), zero sticks and land immediately
+(no coast / float / alt lock). Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
 Signs (front camera, same as vision_hold / rise10):
@@ -591,28 +590,16 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             y_cue = y_live if y_cue is None else max(y_cue, y_live)
         if armed and not lifted and y_cue is not None:
             if climb_t is None and y_cue >= Y_CLIMB_PX:
+                # Diagnostic: first picture-y move -> zero sticks and land (no coast/float/hold).
                 climb_t = now
-                # Drop gas immediately — coast at +40 was thrusting into the wall.
-                ramp = STOP_CLIMB_THR
                 src = "t0" if (y_t0 is not None and y_t0 >= Y_CLIMB_PX) else "live"
-                note(
-                    f"wall_hover: climb seen at t={t_rel:.2f}s "
-                    f"(y={y_cue:+.1f} px via {src}) -> cut thr {CLIMB_THR:+d}->{STOP_CLIMB_THR:+d} "
-                    f"for {STOP_CLIMB_AFTER_S:.1f}s, then FLOAT_THR {FLOAT_THR:+d}"
+                roll = pitch = thr = 0
+                phase = "y_abort"
+                reason = (
+                    f"y-move abort at t={t_rel:.2f}s "
+                    f"(y={y_cue:+.1f} px via {src}; land)"
                 )
-            if (
-                y_cue >= LIFT_PX
-                and climb_t is not None
-                and now >= climb_t + STOP_CLIMB_AFTER_S
-            ):
-                lifted = True
-                lift_t = now
-                stopping = True
-                hover_thr = FLOAT_THR
-                note(
-                    f"wall_hover: liftoff at t={t_rel:.2f}s (y={y_cue:+.1f} px, "
-                    f"hover_thr={hover_thr:+d})"
-                )
+                note(f"wall_hover: {reason}")
 
         # Enable y only after climb is stopped and vertical rate is nearly zero (not on a timer).
         if (
