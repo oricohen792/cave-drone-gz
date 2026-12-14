@@ -297,5 +297,19 @@
   "csv": "20261214/20261214-084600-wallhover.csv",
   "reference": "20261214/20261214-084600-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-084600-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-084634-refhover",
+  "when": "2026-12-14 08:46:32",
+  "program": "ref",
+  "commit": "23350d4",
+  "label": "23350d4 | שלנו: ייחוס קבוע (של אורי) + תיקון סיבוב | המראה של הרחפן",
+  "secs": 20.0,
+  "trim": -30,
+  "result": "picture lost for 1 s",
+  "held": "3.8 s of 20",
+  "airtime": 13.0,
+  "video": "20261214/20261214-084634-refhover.mp4",
+  "csv": "20261214/20261214-084634-refhover.csv"
  }
 ]
