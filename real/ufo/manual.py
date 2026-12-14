@@ -7,8 +7,9 @@
 4. "hover" for `hover` seconds: the camera looks down; the code keeps the lock point in the middle of the picture.
    Point right of center (x > 0) -> roll right; point below center (y > 0, the drone went past it) -> pitch back:
        roll  = roll  + kx * (x + D * vx)        pitch = pitch - ky * (y + D * vy)      (vx / vy = pixels per second)
-   each correction at most +-MAX_CORR; throttle 128+hthr; yaw as on the page. A frame without the lock keeps the last
-   correction; lock lost for LOST_S -> landing.
+   each correction at most +-MAX_CORR; throttle 128+hthr; yaw as on the page. A frame without the point keeps the last
+   correction; point lost for RELOCK_S -> a new lock on the next sharp frame (the goal is a steady hover, not that exact
+   spot); no valid point at all for LOST_S -> landing.
    kx / ky come from the page: a negative value flips that direction if the drone corrects the wrong way.
 5. Landing (no land flag): the same roll / pitch / yaw, throttle to `dthr` over 0.5 s, held `down` seconds, motors off.
 With hover = 0 it is the old fixed-values flight (the lock is still watched and drawn, it moves no stick).
@@ -28,10 +29,11 @@ DOWN_S = 3.0           # default: how long it holds the slow-descent throttle be
 DESC_THR = -30         # default slow-descent throttle (offset from center); lower = sinks faster
 RAMP_S = 0.5           # from the throttle in use to the descent throttle
 LOCK_WAIT_S = 2.0      # how long to wait for a sharp picture after the fixed seconds
-LOST_S = 0.5           # lock lost this long while hovering -> land
+RELOCK_S = 0.2         # point not found this long while hovering -> lock on a new point (as soon as the picture is sharp)
+LOST_S = 1.0           # no valid point at all this long while hovering -> land
 MAX_CORR = 40          # biggest roll / pitch correction from the picture
-D_S = 0.6              # damping: seconds of the point's speed added to its position (0.3 overshot at 18:50: video ~0.5 s late)
-DEFAULTS = dict(secs=1.5, hover=0.0, hthr=0, kx=0.15, ky=0.15, down=DOWN_S, dthr=DESC_THR)
+D_S = 1.0              # damping: seconds of the point's speed added to its position (0.3 / 0.6 overshot: video ~0.5 s late)
+DEFAULTS = dict(secs=1.0, hover=0.0, hthr=0, kx=0.15, ky=0.15, down=DOWN_S, dthr=DESC_THR)
 # No limits of our own (Ori): only the channel's own range (byte 0..255 = offset -128..127) and a positive time
 LIMITS = dict(thr=(-128, 127), roll=(-128, 127), pitch=(-128, 127), yaw=(-128, 127), secs=(0.05, 1e9), hover=(0.0, 1e9),
               hthr=(-128, 127), kx=(-5.0, 5.0), ky=(-5.0, 5.0), down=(0.0, 1e9), dthr=(-128, 127))
@@ -76,7 +78,7 @@ def fly(drone, video, msvcrt, params):
     st = dict(phase="", ph_t=t0, thr=0, roll=128, pitch=128, yaw=128)
     lock, watch = None, carpetlock.CarpetLock()      # lock = the one that steers (from the lock phase); watch = before it
     ref_id, last, frame_i, reason, end = "", None, 0, None, None
-    prev_ok, vx, vy, lost_since = None, 0.0, 0.0, None
+    prev_ok, vx, vy, lost_since, relocks = None, 0.0, 0.0, None, 0
     land = {}
 
     def go(phase, **sticks):
@@ -155,9 +157,15 @@ def fly(drone, video, msvcrt, params):
                 cv2.drawMarker(ref, (160, 120), (0, 255, 0), cv2.MARKER_CROSS, 36, 2)
                 cv2.circle(ref, (160, 120), 18, (0, 255, 0), 2)
                 cv2.imwrite(os.path.join(out, "reference.jpg"), ref)
-                note(f"manual: locked on the carpet at t={t:.2f}s (sharpness {r['sharp']:.0f}, {r['n']} features)"
-                     + ("" if lock is not None else " - watching only"))
-                prev_ok, vx, vy, lost_since = None, 0.0, 0.0, None
+                if relocks == 0 or lock is None:
+                    note(f"manual: locked on the carpet at t={t:.2f}s (sharpness {r['sharp']:.0f}, {r['n']} features)"
+                         + ("" if lock is not None else " - watching only"))
+                else:
+                    note(f"manual: re-locked on a new point at t={t:.2f}s (#{relocks}, sharpness {r['sharp']:.0f})")
+                    cv2.imwrite(os.path.join(out, f"reference_{relocks}.jpg"), ref)
+                prev_ok, lost_since = None, None
+                if relocks == 0 or lock is None:
+                    vx, vy = 0.0, 0.0           # a re-lock keeps the speed it had: the drone did not stop
                 if lock is not None and ph == "lock":
                     go("hover", thr=128 + p["hthr"], **base)
             # speed of the point (pixels per second), smoothed
@@ -180,7 +188,10 @@ def fly(drone, video, msvcrt, params):
                 with drone.lock:
                     drone.sticks.update(roll=st["roll"], pitch=st["pitch"])
                 if lost_since is not None and t - lost_since >= LOST_S:
-                    start_landing(f"lock lost for {LOST_S:g}s")
+                    start_landing(f"no point for {LOST_S:g}s ({relocks} re-locks)")
+                elif lost_since is not None and t - lost_since >= RELOCK_S and lock.ref is not None:
+                    relocks += 1
+                    lock = carpetlock.CarpetLock()      # waits for the next sharp frame, then that is the new point
             proc = (time.time() - tp0) * 1000
             vw.write(carpetlock.draw(small.copy(), r))
             f1 = lambda v, d=1: "" if v is None else f"{v:.{d}f}"
