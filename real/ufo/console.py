@@ -587,9 +587,8 @@ function drawMix(r,p,t,y){
  const mot=(k,name,x,yy)=>'<div class="mot" style="left:'+x+'px;top:'+yy+'px;background:'+col(M[k])+'">'+name+'<span>'+(M[k]>0?'+':'')+Math.round(M[k])+'</span></div>';
  const yawTxt=y?('<div class="body" title="סיבוב">'+(y>0?'↻':'↺')+'</div>'):'<div class="body">·</div>';
  const bar=(name,v,txt)=>{const w=Math.min(50,Math.abs(v)/127*50); return '<span>'+name+'</span><div class="sbar"><i style="background:'+(v>=0?'#3ccf5a':'#f25757')+';'+(v>=0?'left:50%':'right:50%')+';width:'+w+'%"></i></div><span style="direction:ltr">'+(v>0?'+':'')+Math.round(v)+' '+txt+'</span>';};
- el.innerHTML='<div class="quad"><div class="nose">▲ קדימה</div>'+mot('FL','שמאל-קדימה',0,14)+mot('FR','ימין-קדימה',148,14)+mot('RL','שמאל-אחורה',0,106)+mot('RR','ימין-אחורה',148,106)+yawTxt+'</div>'
-  +'<div class="sticks">'+bar('גז',t,t>0?'למעלה':(t<0?'למטה':''))+bar('עלרוד',p,p<0?'אחורה':(p>0?'קדימה':''))+bar('גלגול',r,r>0?'ימינה':(r<0?'שמאלה':''))+bar('סיבוב',y,y>0?'ימינה':(y<0?'שמאלה':''))+'</div>'
-  +'<div class="mixnote">המספרים במנועים הם הערכה: ערבוב X רגיל של הפקודות שהקוד שלח (סטייה מ-128). הבקר של הרחפן מערבב בעצמו ומוסיף ייצוב, ומהירות המנועים בפועל לא נמדדת.</div>';
+ el.innerHTML='<div class="sticks">'+bar('גז',t,t>0?'למעלה':(t<0?'למטה':''))+bar('עלרוד',p,p<0?'אחורה':(p>0?'קדימה':''))+bar('גלגול',r,r>0?'ימינה':(r<0?'שמאלה':''))+bar('סיבוב',y,y>0?'ימינה':(y<0?'שמאלה':''))+'</div>'
+  +'<div class="mixnote">מה שהקוד שלח לשלט בתמונה הזו: סטייה מ-128 בכל מקל (מהקופסה השחורה).</div>';
 }
 const kv=o=>Object.entries(o).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('');
 let runsT=0, PROGS=[], openP=null, userPicked=false;
