@@ -4,7 +4,7 @@ Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| 
 lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active.
+Takeoff: ARM, hold thr CLIMB_THR (+20) until picture-y moves; PD pitch/roll active.
 DIAGNOSTIC: on first picture-y move (>= Y_CLIMB_PX), motors off immediately (same as SPACE;
 no coast / float / land sequence). Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
@@ -336,7 +336,7 @@ def fence(m, min_ok):
 
 # Armed: hardcode thr until picture-y moves, brief stop cut, then float for wall pitch.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_THR = 40  # hold this until y moves (positive = above stick center)
+CLIMB_THR = 20  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
 LIFT_PX = 20  # stronger y move => definitely left the floor
