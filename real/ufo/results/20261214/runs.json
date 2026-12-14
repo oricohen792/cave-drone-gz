@@ -613,5 +613,21 @@
   "csv": "20261214/20261214-094202-wallhover.csv",
   "reference": "20261214/20261214-094202-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-094202-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-094700-wallhover",
+  "when": "2026-12-14 09:46:59",
+  "program": "2fa71ea",
+  "commit": "2fa71ea",
+  "label": "2fa71ea | 14/12 09:45 | ירון | Trial: flip wall pitch sign (closing -> +pitch / bias +30).",
+  "secs": 120.0,
+  "trim": 30,
+  "result": "no y-change liftoff in 18s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 26.1,
+  "video": "20261214/20261214-094700-wallhover.mp4",
+  "csv": "20261214/20261214-094700-wallhover.csv",
+  "reference": "20261214/20261214-094700-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-094700-wallhover-flow.mp4"
  }
 ]
