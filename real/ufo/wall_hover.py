@@ -4,7 +4,8 @@ Reference at t=0. For the first ALT_RELOCK_S seconds ignore image-y (altitude) s
 fought; then lock a fresh reference and enable full x/y/s hold. On match failure (during takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: if drone.armed (console ARM), ramp throttle until climb; else press TAKEOFF.
+Takeoff: ARM motors (throttle 0/255/0) if not already armed, then ramp thr until the wall picture
+moves down by LIFT_PX (climb). No TAKEOFF flag — console no longer ARMs for us.
 Default pitch-trim -30 (lean back). If the picture grows (closing), ramp extra pitch-back until s settles.
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
@@ -351,24 +352,32 @@ CLOSE_STEP_S = 0.15
 CLOSE_MAX_EXTRA = 50  # cap on top of PD + pitch_bias
 
 
+def arm_motors(drone, msvcrt):
+    """Throttle gesture that starts motors without the takeoff program (same as ref_hover): 0, 255, 0.
+    -> False if a key stopped it (motors are then cut)."""
+    note("wall_hover: ARM by the code (throttle 0, 255, 0)")
+    for thr_arm, secs_arm in ((0, 1.0), (255, 0.5), (0, 1.5)):
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr_arm)
+        t = time.time()
+        while time.time() - t < secs_arm:
+            if msvcrt is not None and msvcrt.kbhit():
+                msvcrt.getch()
+                drone.emergency()
+                time.sleep(1.6)
+                return False
+            time.sleep(0.02)
+    return True
+
+
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
     """Lock wall ref at first frame; ignore y until after liftoff+ALT_RELOCK_S; re-lock; hold.
 
     `settle` is kept as CLI compatibility but ignored.
-    If drone.armed (console), TAKEOFF is not used; throttle ramps until climb is seen.
+    Fly path: ARM if needed, then ramp thr until wall picture y shows climb (LIFT_PX). No TAKEOFF flag.
     """
-    from ufo_fly import TAKEOFF, TAKEOFF_S
-
     del settle  # altitude re-lock timing is ALT_RELOCK_S; argument retained for callers
-    armed = bool(getattr(drone, "armed", False))
-    anchor, rise = make_anchor(matcher_path)
-    note(
-        f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
-        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0, ignore y until "
-        f"{ALT_RELOCK_S:.1f}s after liftoff then re-lock; match-fail -> new ref; "
-        f"close ramp if s>={CLOSE_START:.2f}; "
-        f"{'thr ramp until lift' if armed else 'TAKEOFF flag'}"
-    )
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
@@ -386,8 +395,24 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     os.makedirs(frames_dir, exist_ok=True)
     frame_i = 0
 
-    if fly and not armed:
-        drone.press(TAKEOFF, TAKEOFF_S)
+    armed = bool(getattr(drone, "armed", False))
+    if fly:
+        if not armed:
+            if not arm_motors(drone, msvcrt):
+                vw.release()
+                return "stop", out
+            drone.armed = True
+            armed = True
+    else:
+        armed = False  # dry run: never thr-ramp
+
+    anchor, rise = make_anchor(matcher_path)
+    note(
+        f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
+        f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0, ignore y until "
+        f"{ALT_RELOCK_S:.1f}s after liftoff then re-lock; match-fail -> new ref; "
+        f"close ramp if s>={CLOSE_START:.2f}; thr ramp until picture y>={LIFT_PX}px"
+    )
     t0 = time.time()
 
     last, last_t, reason = None, time.time(), None
@@ -400,7 +425,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     ramp = 0
     hover_thr = 0
     hard_rekeys = 0  # match-fail hard re-anchors (separate from Anchor soft rekeys)
-    lifted = not armed  # TAKEOFF path: treat as lifting under the drone's program
+    lifted = not armed  # dry / already-up: skip climb wait
     lift_t = t0 if not armed else None
     lift_ref = None  # frozen t0 gray for liftoff cue (survives hard re-anchors)
     close_since = None  # when s first exceeded CLOSE_START (for pitch-back ramp)
