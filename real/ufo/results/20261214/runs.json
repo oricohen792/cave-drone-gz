@@ -821,5 +821,21 @@
   "csv": "20261214/20261214-104411-wallhover.csv",
   "reference": "20261214/20261214-104411-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-104411-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-104818-wallhover",
+  "when": "2026-12-14 10:48:17",
+  "program": "bdf0ad5",
+  "commit": "bdf0ad5",
+  "label": "bdf0ad5 | 14/12 10:42 | ירון | Disable DEBUG_ROLL_ZERO; restore normal roll commands.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "slid sideways -100 px",
+  "held": "4.1s/120s",
+  "airtime": 15.1,
+  "video": "20261214/20261214-104818-wallhover.mp4",
+  "csv": "20261214/20261214-104818-wallhover.csv",
+  "reference": "20261214/20261214-104818-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-104818-wallhover-flow.mp4"
  }
 ]
