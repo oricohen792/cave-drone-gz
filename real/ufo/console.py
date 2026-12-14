@@ -259,12 +259,36 @@ def code_default(src, flag, fallback):
     return float(m.group(1)) if m else fallback
 
 
+CONSOLE_MODULES = {"console", "ufo_fly", "rise10", "ref_hover", "wall_flow_v3", "vision_hold", "flowcode", "flowlogic",
+                   "replaydata", "flowvideo", "chancheck", "lift", "hop", "manual"}
+
+
 def load_commit(sha):
     """-> (module, source). Imported from the commit's own file, unchanged."""
     code, src = sh(["git", "show", f"{sha}:real/ufo/wall_hover.py"], cwd=REPO)
     if code != 0:
         raise RuntimeError("cannot read wall_hover.py at " + sha)
-    path = os.path.join(HERE, f"_yaron_{sha}.py")
+    # his commit can bring its own helper modules (7f94b990: wall_hover_vision.py): take every .py of real/ufo at
+    # that commit into _yaron/<sha>/ and import from there; modules the console already uses stay the console's
+    import sys
+    folder = os.path.join(HERE, "_yaron", sha)
+    os.makedirs(folder, exist_ok=True)
+    code, names = sh(["git", "ls-tree", "--name-only", sha, "real/ufo/"], cwd=REPO)
+    for rel in [n.strip() for n in names.splitlines() if n.strip().endswith(".py")]:
+        base = os.path.basename(rel)
+        if base == "console.py":
+            continue
+        c2, body = sh(["git", "show", f"{sha}:{rel}"], cwd=REPO)
+        if c2 == 0:
+            with open(os.path.join(folder, base), "w", encoding="utf-8", newline="\n") as f:
+                f.write(body)
+    sys.path[:] = [x for x in sys.path if os.path.join(HERE, "_yaron") not in x]
+    sys.path.insert(0, folder)
+    for base in os.listdir(folder):                     # drop helper modules of an earlier commit
+        name = base[:-3]
+        if base.endswith(".py") and name in sys.modules and name not in CONSOLE_MODULES:
+            del sys.modules[name]
+    path = os.path.join(folder, "wall_hover.py")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(src)
     spec = importlib.util.spec_from_file_location(f"_yaron_{sha}", path)
@@ -417,8 +441,14 @@ def _run_code(program, entry, mod, src, secs, trim):
             import manual
             reason, out_dir = manual.fly(drone, video, keys, entry.get("params") or {})
         else:                                    # as in its main(): controller, matcher, run_loop, then its landing
-            ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
+            # the trim is the code's choice: newer versions say it (default_flight_trim / persist_trim), older ones
+            # load trim.json as their main() does (Yaron's console change on his branch, 7f94b990)
+            trim_vec = mod.default_flight_trim(False) if hasattr(mod, "default_flight_trim") else mod.load_trim()
+            ctrl = mod.WallHoverControl(pitch_bias=trim, trim=trim_vec)
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
+            import inspect
+            if "persist_trim" in inspect.signature(mod.run_loop).parameters:
+                kw["persist_trim"] = False
             reason, out_dir = mod.run_loop(drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys, fly=True, **kw)
             if reason != "stop":
                 land_like_code()
