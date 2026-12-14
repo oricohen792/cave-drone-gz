@@ -47,6 +47,24 @@ def log_lines(start_epoch, end_epoch):
     return out
 
 
+def timing(out_dir):
+    """How often the code decided and how old / slow its picture was, from its own black box (when it records it)."""
+    import statistics as st
+    rows = list(csv.DictReader(open(os.path.join(out_dir, "log.csv"), encoding="utf-8", errors="replace")))
+    ts = [float(r["t"]) for r in rows if r.get("t") not in (None, "")]
+    if len(ts) < 3:
+        return None
+    gaps = sorted(b - a for a, b in zip(ts, ts[1:]) if b > a)
+    pct = lambda v, q: v[min(len(v) - 1, int(q * (len(v) - 1)))]
+    out = dict(decisions=len(ts), per_s=round(len(ts) / max(ts[-1] - ts[0], 0.1), 1),
+               gap_med_ms=round(st.median(gaps) * 1000), gap_p90_ms=round(pct(gaps, 0.9) * 1000))
+    for col, key in (("processing_duration_ms", "proc"), ("measurement_age_ms", "age")):
+        v = sorted(float(r[col]) for r in rows if r.get(col) not in (None, "", "nan"))
+        if v:
+            out[key + "_med_ms"] = round(st.median(v)); out[key + "_p95_ms"] = round(pct(v, 0.95))
+    return out
+
+
 def add(entry, out_dir, dst, name, start_epoch, end_epoch):
     """Write <name>-refs/... and <name>-log.json next to the flight's video, and note them in the entry."""
     day = name[:8]
@@ -57,6 +75,12 @@ def add(entry, out_dir, dst, name, start_epoch, end_epoch):
         refs.append([round(t, 2), f"{day}/{fn}"])
     if refs:
         entry["refs"] = refs
+    try:
+        tm = timing(out_dir)
+        if tm:
+            entry["timing"] = tm
+    except Exception:
+        pass
     lines = log_lines(start_epoch, end_epoch)
     if lines:
         json.dump(lines, open(os.path.join(dst, name + "-log.json"), "w", encoding="utf-8"), ensure_ascii=False)
@@ -70,6 +94,16 @@ def backfill():
     for i, e in enumerate(runs):
         fid = e.get("id") or ""
         d = os.path.join(HERE, "flights", fid)
+        if not os.path.isfile(os.path.join(d, "log.csv")):
+            alt = glob.glob(os.path.join(HERE, "_yaron", "*", "flights", fid, "log.csv")) if fid else []
+            d = os.path.dirname(alt[0]) if alt else d
+        if fid and os.path.isfile(os.path.join(d, "log.csv")) and not e.get("timing"):
+            try:
+                tm = timing(d)
+                if tm:
+                    e["timing"] = tm
+            except Exception:
+                pass
         if not fid or not os.path.isfile(os.path.join(d, "log.csv")) or (e.get("refs") and e.get("log") and not FORCE):
             continue
         start = time.mktime(time.strptime(e["when"], "%Y-%m-%d %H:%M:%S")) + 1.0   # the code starts 1 s after (camera only)

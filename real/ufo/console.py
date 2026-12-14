@@ -523,6 +523,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .sticks{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;font-size:13px;align-items:center}
  .sbar{height:10px;background:#14171c;border-radius:5px;position:relative}.sbar i{position:absolute;top:0;height:10px;border-radius:5px}
  .mixnote{font-size:11px;color:#8b93a3;margin-top:4px}
+ table.dt{font-size:12px;font-family:Consolas,monospace;width:100%}table.dt td,table.dt th{padding:1px 4px;text-align:right}table.dt tr.now td{background:#2f3d24}
+ td.slow{color:#f25757;font-weight:700}
  .mrow{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px}.mrow input{width:80px;direction:ltr}
  table.pt tr.pr{cursor:pointer}table.pt tr.pr:hover{background:#232c3d}table.pt tr.sel{background:#1f3a2a !important}
  table.pt tr.rr td{background:#161b22;font-size:13px}table.pt tr.rr{cursor:pointer}table.pt tr.rr:hover td{background:#232c3d}
@@ -574,6 +576,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
   <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
+  <div id="decs" style="display:none"><h2 style="margin-top:10px">ההחלטות האחרונות של הקוד</h2><div id="decsum" class="mixnote"></div>
+   <table class="dt" dir="ltr"><thead><tr><th>t (s)</th><th>gap ms</th><th>phase</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>proc ms</th><th>age ms</th></tr></thead><tbody id="decrows"></tbody></table></div>
   <div id="log"></div></div>
 </div>
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
@@ -627,7 +631,7 @@ function runStop(){
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
 let recLog=[], lastRef='', lastLogN=-1;
-function live(){ stopSteps(); mode='live'; rec=null; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
+function live(){ stopSteps(); mode='live'; rec=null; $('decs').style.display='none'; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
 // replay controls: the video is 20 frames a second, one frame = 0.05 s
 const FRAME=0.05;
 function seek(sec){ const v=$('rv'); v.currentTime=Math.max(0,Math.min((v.duration||0),v.currentTime+sec)); }
@@ -684,6 +688,21 @@ function drawArrows(t){
  const txt='x '+x.toFixed(1)+'  y '+y.toFixed(1)+'  s '+sc.toFixed(3)+'  ('+(t.phase||'')+')';
  g.strokeText(txt,10,22); g.fillText(txt,10,22);
 }
+function drawDecisions(){
+ // every black-box row is one decision of the code: when, what it sent, how long the picture took, how old it was
+ const box=$('decs'); if(!rec||!recRows.length){ box.style.display='none'; return; } box.style.display='block';
+ const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)), H=recHead, col=k=>H.indexOf(k);
+ const tm=rec.timing; $('decsum').textContent=tm?('כל הריצה: '+tm.decisions+' החלטות, '+tm.per_s+' בשנייה, מרווח חציוני '+tm.gap_med_ms+' ms (p90 '+tm.gap_p90_ms+')'
+   +(tm.proc_med_ms!==undefined?' | עיבוד תמונה חציוני '+tm.proc_med_ms+' ms (p95 '+tm.proc_p95_ms+')':'')+(tm.age_med_ms!==undefined?' | גיל מדידה חציוני '+tm.age_med_ms+' ms (p95 '+tm.age_p95_ms+')':'')):'';
+ const g=(r,k)=>{ const c=col(k); return c<0||r[c]===undefined?'':r[c]; };
+ let h=''; for(let j=Math.max(0,i-9);j<=i;j++){ const r=recRows[j], p=recRows[j-1];
+  const gap=p?Math.round((parseFloat(g(r,'t'))-parseFloat(g(p,'t')))*1000):'';
+  const pr=g(r,'processing_duration_ms'), ag=g(r,'measurement_age_ms');
+  const pv=pr===''?'':Math.round(+pr), av=ag===''?'':Math.round(+ag);
+  h+='<tr'+(j===i?' class="now"':'')+'><td>'+esc(g(r,'t'))+'</td><td>'+gap+'</td><td>'+esc(String(g(r,'phase')).slice(0,10))+'</td><td>'+esc(g(r,'roll'))+'</td><td>'+esc(g(r,'pitch'))+'</td><td>'+esc(g(r,'thr'))+'</td><td>'+esc(g(r,'yaw'))+'</td>'
+   +'<td'+(pv!==''&&pv>100?' class="slow"':'')+'>'+pv+'</td><td'+(av!==''&&av>300?' class="slow"':'')+'>'+av+'</td></tr>'; }
+ $('decrows').innerHTML=h;
+}
 function showRec(){
  const x=rec; if(!x) return;
  { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); drawArrows(t); }
@@ -695,7 +714,9 @@ function showRec(){
      $('log').textContent=L.map(l=>'+'+l[0].toFixed(1)+'s  '+l[1]).join('\\n'); $('log').scrollTop=1e9; } }
  $('cur').innerHTML=kv({'קומיט':x.commit||x.program,'מה רץ':x.label,'מתי':x.when,'שניות (קוד)':x.secs,'נטייה (קוד)':x.trim,'איך נגמר':x.result,'החזיק':x.held});
  const t=recRow()||{};
- const pick={'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,'סיבוב':t.yaw,'גלגול':t.roll,'עלרוד':t.pitch,'גז':t.thr};
+ const pick={'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,'סיבוב':t.yaw,'גלגול':t.roll,'עלרוד':t.pitch,'גז':t.thr,
+   'עיבוד התמונה (ms)':t.processing_duration_ms,'גיל המדידה (ms)':t.measurement_age_ms};
+ drawDecisions();
  Object.keys(pick).forEach(k=>{ if(pick[k]===undefined||pick[k]==='') delete pick[k]; });
  $('tele').innerHTML=Object.keys(pick).length?kv(pick):'<b>אין קופסה שחורה לריצה הזו</b><span></span>';
  const v=$('rv'); $('status').textContent='צפייה בריצה '+x.when+' | '+v.currentTime.toFixed(1)+' / '+(isFinite(v.duration)?v.duration.toFixed(1):'?')+' שניות'; $('status').style.color='#7fb0ff';
@@ -726,7 +747,8 @@ async function runs(){
 const held=x=>parseFloat(String(x.held||'0'))||0;
 function runRow(x,i){
  const pv=x.params?' <span class="num" style="color:#7fb0ff">['+esc('thr '+x.params.thr+' roll '+x.params.roll+' pitch '+x.params.pitch+' yaw '+x.params.yaw+' '+x.params.secs+'s'+(x.params.dthr!==undefined?' descent '+x.params.dthr+' for '+x.params.down+'s':(x.params.down!==undefined?' down '+x.params.down+'s':'')))+']</span>':'';
- return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
+ const tm=x.timing, tv=tm?' <span class="num" style="color:#aab">['+tm.per_s+'/s'+(tm.proc_med_ms!==undefined?' proc '+tm.proc_med_ms+'ms':'')+(tm.age_med_ms!==undefined?' age '+tm.age_med_ms+'ms':'')+']</span>':'';
+ return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+tv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
   (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
