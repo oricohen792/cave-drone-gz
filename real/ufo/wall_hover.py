@@ -353,10 +353,16 @@ CLOSE_MAX_EXTRA = 50  # cap on top of PD + pitch_bias
 
 
 def arm_motors(drone, msvcrt):
-    """Throttle gesture that starts motors without the takeoff program (same as ref_hover): 0, 255, 0.
-    -> False if a key stopped it (motors are then cut)."""
-    note("wall_hover: ARM by the code (throttle 0, 255, 0)")
-    for thr_arm, secs_arm in ((0, 1.0), (255, 0.5), (0, 1.5)):
+    """Throttle gesture that starts motors without the takeoff program.
+
+    Same idea as ref_hover (0 → full-up blip → settle), but we finish at thr=128 (stick
+    center), not thr=0. Leaving absolute 0 (= −128 from center) for 1.5 s after a +127
+    spike looked like it could trip throttle protection and then refuse to climb.
+    -> False if a key stopped it (motors are then cut).
+    """
+    note("wall_hover: ARM by the code (throttle 0, 255, 128)")
+    # absolute stick bytes 0..255 (center 128). Not the ±127 offsets used after liftoff.
+    for thr_arm, secs_arm in ((0, 1.0), (255, 0.35), (128, 1.0)):
         with drone.lock:
             drone.active = True
             drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr_arm)
@@ -550,6 +556,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 note(f"wall_hover: thr ramp {ramp:+d} -> {new_ramp:+d} at t={t_rel:.2f}s")
             ramp = new_ramp
             thr = ramp
+            # No lean-back while still on the floor — pitch_bias fights the climb.
+            roll, pitch = 0, 0
             if t_rel >= CLIMB_GIVE_UP:
                 reason = f"no liftoff in {CLIMB_GIVE_UP:.0f}s (throttle reached {ramp:+d})"
         elif armed and lifted and not alt_locked:
