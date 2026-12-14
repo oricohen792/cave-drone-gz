@@ -344,7 +344,7 @@ CLIMB_GIVE_UP = 15.0  # stay at max stick this long if still not up
 LIFT_PX = 20  # picture-down vs t0 ref this far => left the floor (avoid false lift)
 HOVER_BELOW = 10  # hover_thr = liftoff_ramp - HOVER_BELOW
 VY_CLIMB_PX_S = 40.0  # first climb = frame-to-frame vy above this
-STOP_CLIMB_AFTER_S = 1.0  # after first climb, wait this long then cut throttle
+STOP_CLIMB_AFTER_S = 0.5  # after first climb, wait this long then cut throttle
 STOP_CLIMB_THR = -20  # stick offset to stop gaining altitude
 VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
 VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
