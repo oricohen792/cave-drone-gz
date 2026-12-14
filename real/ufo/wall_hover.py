@@ -712,7 +712,11 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     f"s={s_now:.3f} at t={t_rel:.2f}s"
                 )
 
-        if armed and not lifted:
+        if reason is not None and str(reason).startswith("y-move abort"):
+            # Keep sticks dead after diagnostic abort (skip coast/float/close overrides).
+            roll = pitch = thr = 0
+            phase = "y_abort"
+        elif armed and not lifted:
             # Hardcoded CLIMB_THR until y moves; coast; then stop-climb.
             if climb_t is None:
                 ramp = CLIMB_THR
