@@ -5,7 +5,7 @@ lock a fresh altitude reference and enable full x/y/s hold. On match failure (ta
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
 Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active (no forced
-pitch 0). On y-move: brief cut to STOP_CLIMB_THR (-40) for STOP_CLIMB_AFTER_S to kill the rise,
+pitch 0). On y-move: brief cut to STOP_CLIMB_THR (-20) for STOP_CLIMB_AFTER_S to kill the rise,
 then restore FLOAT_THR (~+10) so +pitch can still push toward the wall (tilt needs gas).
 Stay on FLOAT_THR until altitude lock; then thr = hover_thr + PD. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
@@ -342,7 +342,7 @@ CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
 LIFT_PX = 20  # stronger y move => definitely left the floor
 STOP_CLIMB_AFTER_S = 0.5  # how long to hold the thr cut after y-change
-STOP_CLIMB_THR = -40  # brief cut only — kill rise; do not stay here (starves wall pitch)
+STOP_CLIMB_THR = -20  # brief cut only — kill rise; -40 was too hard (far drift + rekeys in cut)
 FLOAT_THR = 10  # after cut: enough gas for +pitch to push toward wall without full climb
 VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
 VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
