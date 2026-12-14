@@ -645,5 +645,21 @@
   "csv": "20261214/20261214-095119-wallhover.csv",
   "reference": "20261214/20261214-095119-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-095119-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-100428-wallhover",
+  "when": "2026-12-14 10:04:27",
+  "program": "17f41cb",
+  "commit": "17f41cb",
+  "label": "17f41cb | 14/12 10:01 | ירון | Stop thr ramp on live/t0 y-move and while wall-closing; coast 0.5s then ease.",
+  "secs": 120.0,
+  "trim": -60,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 12.7,
+  "video": "20261214/20261214-100428-wallhover.mp4",
+  "csv": "20261214/20261214-100428-wallhover.csv",
+  "reference": "20261214/20261214-100428-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-100428-wallhover-flow.mp4"
  }
 ]
