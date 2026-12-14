@@ -8546,5 +8546,32 @@
   ],
   "log": "20261214/20261214-135514-wallhover-log.json",
   "flow_video": "20261214/20261214-135514-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-135659-wallhover",
+  "when": "2026-12-14 13:56:58",
+  "program": "f9b35c2a",
+  "commit": "f9b35c2a",
+  "label": "f9b35c2a | 14/12 13:56 | ירון | Fix CLI --pitch-trim default to 0 (was still 30).",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "stop",
+  "held": "0.0s/120s",
+  "airtime": 5.5,
+  "video": "20261214/20261214-135659-wallhover.mp4",
+  "csv": "20261214/20261214-135659-wallhover.csv",
+  "reference": "20261214/20261214-135659-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-135659-wallhover-ref00.jpg"
+   ],
+   [
+    1.24,
+    "20261214/20261214-135659-wallhover-ref01.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-135659-wallhover-log.json",
+  "flow_video": "20261214/20261214-135659-wallhover-refnow.mp4"
  }
 ]
