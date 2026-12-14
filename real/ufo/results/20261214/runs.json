@@ -741,5 +741,21 @@
   "csv": "20261214/20261214-102811-wallhover.csv",
   "reference": "20261214/20261214-102811-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-102811-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-103131-wallhover",
+  "when": "2026-12-14 10:31:30",
+  "program": "ccecb1d",
+  "commit": "ccecb1d",
+  "label": "ccecb1d | 14/12 10:31 | ירון | Pulse takeoff thr negative: -5, 0, -10, 0, -15… until picture-y moves.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no y-change liftoff after pulse thr=-55",
+  "held": "0.0s/120s",
+  "airtime": 24.2,
+  "video": "20261214/20261214-103131-wallhover.mp4",
+  "csv": "20261214/20261214-103131-wallhover.csv",
+  "reference": "20261214/20261214-103131-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-103131-wallhover-flow.mp4"
  }
 ]
