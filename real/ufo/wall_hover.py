@@ -699,9 +699,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                             f"wall_hover: close push {prev_extra} -> {close_extra} "
                             f"at t={t_rel:.2f}s (awaiting scale relief, s={s_now:.3f})"
                         )
-            # Only apply pitch-back once off the floor — on the ground it scoots into the wall.
-            if climb_t is not None or lifted:
-                pitch = int(max(-90, pitch - close_extra))
+            pitch = int(max(-90, pitch - close_extra))
         else:
             if close_since is not None:
                 note(
@@ -716,8 +714,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             thr_hold_wall_noted = False
 
         closing_hard = close_since is not None and not close_relieved
-        if closing_hard and (climb_t is not None or lifted):
-            # Pitch-back owns wall distance; big roll was sliding us along/into the wall.
+        if closing_hard:
+            # Cap roll while closing so pitch can own wall distance (incl. takeoff).
             prev_roll = roll
             roll = int(max(-CLOSE_ROLL_LIMIT, min(CLOSE_ROLL_LIMIT, roll)))
             if abs(prev_roll) > CLOSE_ROLL_LIMIT and abs(prev_roll - roll) >= 5:
@@ -769,10 +767,6 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
 
         if DEBUG_ROLL_ZERO:
             roll = 0
-        # Level pitch until picture-y shows liftoff — bias/PD lean-back on the floor
-        # pushes into the wall instead of backing away.
-        if armed and climb_t is None and not lifted:
-            pitch = 0
 
         log.writerow(
             [
