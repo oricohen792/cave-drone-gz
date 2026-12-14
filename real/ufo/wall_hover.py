@@ -6,20 +6,20 @@ the current frame becomes the new reference (hard re-anchor) and control continu
 
 Takeoff: ARM motors if needed, then slowly ramp thr until picture-y moves (Y_CLIMB_PX);
 coast briefly, ease to hover_thr=ramp-HOVER_BELOW; lock y only when |vy| is calm.
-Default pitch-trim +30 (SIGN FLIP trial: lean forward). If the picture grows (closing), keep
-raising pitch-forward until scale backs off, then hold; clear when s is calm.
+Default pitch-trim -30 (lean back). If the picture grows (closing), keep raising pitch-back
+until scale actually backs off (drop from peak / negative vs), then hold; clear when s is calm.
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
 Signs (front camera, same as vision_hold / rise10):
   picture right (x > 0)  -> drone drifted left  -> roll right  (+)
   picture down  (y > 0)  -> drone climbed       -> throttle down (-)
-  picture grows (s > 1)  -> drone came closer   -> pitch forward (+)  # SIGN FLIP trial
+  picture grows (s > 1)  -> drone came closer   -> pitch back    (-)
 
   python wall_hover.py --selftest
   python wall_hover.py --dry 20                 # motors off; live corrections from the camera
-  python wall_hover.py --fly 120 --pitch-trim +30
-  python ufo_session.py wall_hover.py --fly 120 --pitch-trim +30
+  python wall_hover.py --fly 120 --pitch-trim -30
+  python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
 
 Trim (learned lean against constant drift) is loaded/saved in trim.json.
 SPACE = motors off at once; any other key = land.
@@ -62,7 +62,7 @@ class WallHoverControl:
         limit=30,
         thr_limit=40,
         trim_limit=30,
-        pitch_bias=30.0,  # SIGN FLIP trial: lean forward (was -30 lean back)
+        pitch_bias=-30.0,  # lean back against forward creep
         trim=(0.0, 0.0, 0.0),
         roll_limit_max=70,
         roll_push_rate=35.0,
@@ -115,8 +115,7 @@ class WallHoverControl:
 
         if dt > 0:
             # Integrate residual image velocity into trim (same idea as vision_hold front camera).
-            # Pitch trim: +vs when closing (SIGN FLIP trial; was -20*vs).
-            self.trim += self.ki * np.array([vx, 20.0 * vs, -vy]) * dt
+            self.trim += self.ki * np.array([vx, -20.0 * vs, -vy]) * dt
             self.trim = np.clip(self.trim, -self.trim_limit, self.trim_limit)
 
             # Lateral slide still getting worse -> ramp extra restoring roll until vx flips.
@@ -135,9 +134,8 @@ class WallHoverControl:
             raw_roll += math.copysign(self.roll_push, ex)
         roll = clamp(raw_roll, self.limit + self.roll_push)
         thr = clamp(-(self.kp_y * ey + self.kv_y * vy) + self.trim[2], self.thr_limit)
-        # SIGN FLIP trial: closing (es>0) -> positive pitch (was minus).
         pitch = clamp(
-            self.pitch_bias + (self.ks * es + self.kvs * vs) + self.trim[1],
+            self.pitch_bias - (self.ks * es + self.kvs * vs) + self.trim[1],
             max(self.limit, 90),
         )
         return (roll, pitch, thr), dict(
@@ -351,19 +349,19 @@ STOP_CLIMB_AFTER_S = 0.5  # after y-change seen, hold ramp this long then ease o
 VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
 VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
 ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock y
-# Closing on the wall (s grows): escalate pitch-forward (SIGN FLIP trial) until scale backs off
+# Closing on the wall (s grows): escalate pitch-back until scale really moves away
 # (same idea as thr until y moves / roll_push until vx flips) — not a soft time cap only.
-CLOSE_START = 1.05  # begin push once picture is ~5% larger than ref
-CLOSE_STEP = 4  # extra pitch-forward units per step (positive pitch = lean forward)
+CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
+CLOSE_STEP = 4  # extra pitch-back units per step (negative pitch = lean back)
 CLOSE_STEP_S = 0.12
-CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias +30
-CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push working
+CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias -30
+CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push-back working
 CLOSE_VS_RELIEF = -0.08  # or scale rate clearly shrinking
 # During takeoff (ignore_y): fight wall/side drift harder — y is owned by the thr ramp.
 TAKEOFF_ROLL_GAIN = 2.0  # multiply PD roll (x channel)
 TAKEOFF_PITCH_GAIN = 2.0  # multiply PD pitch correction beyond pitch_bias (s channel)
 TAKEOFF_ROLL_LIMIT = 70
-TAKEOFF_CLOSE_STEP = 8  # faster pitch-forward steps while still ignoring y
+TAKEOFF_CLOSE_STEP = 8  # faster pitch-back steps while still ignoring y
 
 
 def frame_to_frame_shift(rise, prev_gray, frame):
@@ -670,8 +668,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         elif armed and alt_locked:
             thr = int(max(-127, min(127, hover_thr + thr)))
 
-        # Closing on the wall: keep raising pitch-forward (SIGN FLIP) until scale backs off.
-        # Also during takeoff. (Was pitch-back / subtract close_extra.)
+        # Closing on the wall: keep raising pitch-back until scale actually backs off
+        # (like thr until y moves / roll_push until vx flips). Also during takeoff.
         s_now = float(m.get("s", 1.0))
         vs_now = float(info.get("vs", 0.0))
         if m.get("ok") and s_now >= CLOSE_START:
@@ -683,7 +681,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 close_last_step_t = now
                 note(
                     f"wall_hover: closing s={s_now:.3f} at t={t_rel:.2f}s "
-                    f"(ignore_y={int(ignore_y)}) -> escalate pitch-forward until scale relief"
+                    f"(ignore_y={int(ignore_y)}) -> escalate pitch-back until scale relief"
                 )
             if s_now > close_peak_s:
                 close_peak_s = s_now
@@ -691,7 +689,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     close_relieved = False
                     note(
                         f"wall_hover: closing again s={s_now:.3f} at t={t_rel:.2f}s "
-                        f"-> resume pitch-forward escalate (extra={close_extra})"
+                        f"-> resume pitch-back escalate (extra={close_extra})"
                     )
             if not close_relieved:
                 relieved = (
@@ -715,7 +713,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                             f"wall_hover: close push {prev_extra} -> {close_extra} "
                             f"at t={t_rel:.2f}s (awaiting scale relief, s={s_now:.3f})"
                         )
-            pitch = int(min(90, pitch + close_extra))
+            pitch = int(max(-90, pitch - close_extra))
         else:
             if close_since is not None:
                 note(
@@ -788,8 +786,8 @@ def selftest():
         ("pic left (drone right)", -20, 0, 1.0, lambda r, p, t: r < -2),
         ("pic down (climbed)", 0, 20, 1.0, lambda r, p, t: t < -2),
         ("pic up (descended)", 0, -20, 1.0, lambda r, p, t: t > 2),
-        ("pic grew (closer)", 0, 0, 1.08, lambda r, p, t: p > 2),  # SIGN FLIP: +pitch
-        ("pic shrank (farther)", 0, 0, 0.92, lambda r, p, t: p < -2),
+        ("pic grew (closer)", 0, 0, 1.08, lambda r, p, t: p < -2),
+        ("pic shrank (farther)", 0, 0, 0.92, lambda r, p, t: p > 2),
     ]
     ok = True
     for name, x, y, s, check in cases:
@@ -863,7 +861,7 @@ def main():
             except ValueError:
                 pass
 
-    pitch_bias = arg("--pitch-trim", 30.0, float)  # SIGN FLIP trial (was -30)
+    pitch_bias = arg("--pitch-trim", -30.0, float)
     settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
