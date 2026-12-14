@@ -8673,5 +8673,36 @@
   ],
   "log": "20261214/20261214-140842-lift-log.json",
   "flow_video": "20261214/20261214-140842-lift-refnow.mp4"
+ },
+ {
+  "id": "20261214-140914-chancheck",
+  "when": "2026-12-14 14:09:13",
+  "program": "dir",
+  "commit": "e3d8fa84",
+  "label": "e3d8fa84 | 14/12 14:08 | בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr",
+  "secs": 0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "",
+  "airtime": 11.3,
+  "video": "20261214/20261214-140914-chancheck.mp4",
+  "csv": "20261214/20261214-140914-chancheck.csv",
+  "reference": "20261214/20261214-140914-chancheck-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-140914-chancheck-ref00.jpg"
+   ],
+   [
+    4.6,
+    "20261214/20261214-140914-chancheck-ref01.jpg"
+   ],
+   [
+    5.51,
+    "20261214/20261214-140914-chancheck-ref02.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-140914-chancheck-log.json",
+  "flow_video": "20261214/20261214-140914-chancheck-refnow.mp4"
  }
 ]
