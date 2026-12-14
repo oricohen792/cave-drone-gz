@@ -42,9 +42,6 @@ def plan():
     return steps
 
 
-# "lift": the same as lifting the drone by hand over the rug (14/12 14:05): takeoff flag, then every channel at
-# center (the drone's own altitude hold), film, land. No correction at all.
-LIFT_PLAN = [("climb", {}, CLIMB_WAIT_S), ("hold", {}, 8.0)]   # like the hand lift of 14:10: ~8 s up, then down
 
 
 def fly(drone, video, msvcrt, steps=None, tag="chancheck"):
