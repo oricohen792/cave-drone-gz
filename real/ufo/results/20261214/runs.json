@@ -565,5 +565,21 @@
   "csv": "20261214/20261214-093151-wallhover.csv",
   "reference": "20261214/20261214-093151-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-093151-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-093500-wallhover",
+  "when": "2026-12-14 09:34:59",
+  "program": "f19d474",
+  "commit": "f19d474",
+  "label": "f19d474 | ירון | 14/12 09:33 | Fight wall harder during takeoff: keep -30, boost x/s, close-ramp early.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no y-change liftoff in 18s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 25.6,
+  "video": "20261214/20261214-093500-wallhover.mp4",
+  "csv": "20261214/20261214-093500-wallhover.csv",
+  "reference": "20261214/20261214-093500-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-093500-wallhover-flow.mp4"
  }
 ]
