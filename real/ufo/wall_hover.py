@@ -353,6 +353,11 @@ CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
 CLOSE_STEP = 3  # extra pitch-back units per step (negative pitch = lean back)
 CLOSE_STEP_S = 0.15
 CLOSE_MAX_EXTRA = 50  # cap on top of PD + pitch_bias
+# During takeoff (ignore_y): fight wall/side drift harder — y is owned by the thr ramp.
+TAKEOFF_ROLL_GAIN = 2.0  # multiply PD roll (x channel)
+TAKEOFF_PITCH_GAIN = 2.0  # multiply PD pitch correction beyond pitch_bias (s channel)
+TAKEOFF_ROLL_LIMIT = 70
+TAKEOFF_CLOSE_STEP = 5  # faster pitch-back ramp while still ignoring y
 
 
 def frame_to_frame_shift(rise, prev_gray, frame):
@@ -522,6 +527,12 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             else:
                 x_cmd, y_cmd, s_cmd = m["x"], (0.0 if ignore_y else m["y"]), m["s"]
                 (roll, pitch, thr), info = ctrl.step(x_cmd, y_cmd, s_cmd, dt)
+                if ignore_y:
+                    # More aggressive x/s while altitude is left to the thr climb/stop path.
+                    bias = int(ctrl.pitch_bias)
+                    pitch_corr = pitch - bias
+                    roll = int(max(-TAKEOFF_ROLL_LIMIT, min(TAKEOFF_ROLL_LIMIT, roll * TAKEOFF_ROLL_GAIN)))
+                    pitch = int(max(-90, min(90, bias + pitch_corr * TAKEOFF_PITCH_GAIN)))
                 if alt_locked:
                     reason = fence(
                         dict(ok=True, x=m["x"], y=m["y"], s=m["s"], n=m["n"]),
@@ -649,19 +660,23 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         elif armed and alt_locked:
             thr = int(max(-127, min(127, hover_thr + thr)))
 
-        # Closing on the wall: ramp extra pitch-back (more negative) until s drops below CLOSE_START.
+        # Closing on the wall: ramp extra pitch-back (also during takeoff — used to wait for alt lock).
         close_extra = 0
-        if alt_locked and m.get("ok") and float(m.get("s", 1.0)) >= CLOSE_START:
+        if m.get("ok") and float(m.get("s", 1.0)) >= CLOSE_START:
             if close_since is None:
                 close_since = now
-                note(f"wall_hover: closing s={m['s']:.3f} at t={t_rel:.2f}s -> pitch-back ramp")
+                note(
+                    f"wall_hover: closing s={m['s']:.3f} at t={t_rel:.2f}s "
+                    f"(ignore_y={int(ignore_y)}) -> pitch-back ramp"
+                )
+            step = TAKEOFF_CLOSE_STEP if ignore_y else CLOSE_STEP
             close_extra = min(
                 CLOSE_MAX_EXTRA,
-                int((now - close_since) / CLOSE_STEP_S) * CLOSE_STEP,
+                int((now - close_since) / CLOSE_STEP_S) * step,
             )
             pitch = int(max(-90, pitch - close_extra))
         else:
-            if close_since is not None and alt_locked:
+            if close_since is not None:
                 note(f"wall_hover: close cleared at t={t_rel:.2f}s (s={m.get('s', 1):.3f})")
             close_since = None
 
