@@ -896,7 +896,7 @@ def main():
             except ValueError:
                 pass
 
-    pitch_bias = arg("--pitch-trim", 30.0, float)
+    pitch_bias = arg("--pitch-trim", 0.0, float)
     settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
