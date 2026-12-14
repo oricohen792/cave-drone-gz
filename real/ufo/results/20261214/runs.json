@@ -16272,18 +16272,6 @@
   "flow_video": "20261214/20261214-190932-manual-refnow.mp4"
  },
  {
-  "id": "20261214-191150-takeoffcal",
-  "when": "2026-12-14 19:11:48",
-  "program": "693c638a",
-  "commit": "693c638a",
-  "label": "693c638a | 14/12 19:10 | ירון | Fix takeoff-calibration P0/P1 safety and route wall_hover run_loop through it.",
-  "secs": 120.0,
-  "trim": 0,
-  "result": "absolute tracking lost after motion",
-  "held": "",
-  "airtime": 16.0
- },
- {
   "id": "20261214-191725-manual",
   "when": "2026-12-14 19:17:24",
   "program": "manual",
@@ -16480,5 +16468,36 @@
   },
   "log": "20261214/20261214-191725-manual-log.json",
   "flow_video": "20261214/20261214-191725-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-191150-takeoffcal",
+  "when": "2026-12-14 19:11:48",
+  "program": "693c638a",
+  "commit": "693c638a",
+  "label": "693c638a | 14/12 19:10 | ירון | Fix takeoff-calibration P0/P1 safety and route wall_hover run_loop through it.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "absolute tracking lost after motion",
+  "held": "",
+  "airtime": 16.0,
+  "video": "20261214/20261214-191150-takeoffcal.mp4",
+  "csv": "20261214/20261214-191150-takeoffcal.csv",
+  "reference": "20261214/20261214-191150-takeoffcal-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-191150-takeoffcal-ref00.jpg"
+   ]
+  ],
+  "timing": {
+   "decisions": 47,
+   "per_s": 18.1,
+   "gap_med_ms": 50,
+   "gap_p90_ms": 70,
+   "age_med_ms": 0,
+   "age_p95_ms": 0
+  },
+  "log": "20261214/20261214-191150-takeoffcal-log.json",
+  "flow_video": "20261214/20261214-191150-takeoffcal-refnow.mp4"
  }
 ]
