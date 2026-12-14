@@ -469,5 +469,21 @@
   "csv": "20261214/20261214-090526-wallhover.csv",
   "reference": "20261214/20261214-090526-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-090526-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-090830-wallhover",
+  "when": "2026-12-14 09:08:29",
+  "program": "1e5ecfa",
+  "commit": "1e5ecfa",
+  "label": "1e5ecfa | ירון | 14/12 09:07 | Soften ARM end to thr 128 and hold pitch level until liftoff.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no liftoff in 15s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 22.6,
+  "video": "20261214/20261214-090830-wallhover.mp4",
+  "csv": "20261214/20261214-090830-wallhover.csv",
+  "reference": "20261214/20261214-090830-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-090830-wallhover-flow.mp4"
  }
 ]
