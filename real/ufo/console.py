@@ -466,7 +466,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div class="note" id="note"></div>
 <div class="live">
- <div><img id="cam" alt="וידאו חי מהרחפן"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
+ <div><img id="cam" alt="וידאו חי מהרחפן"><div id="rvbox" style="position:relative"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
+ <canvas id="rvo" style="display:none;position:absolute;left:0;top:0;pointer-events:none"></canvas></div>
  <div id="rref" style="display:none;margin-top:6px"><div class="mixnote">תמונת הייחוס שהתוכנית השתמשה בה ברגע הזה (מהתמונות שהיא שמרה): <span id="rreft"></span></div>
   <img id="refimg" style="width:50%;border-radius:8px;border:2px solid #3ccf5a"></div>
  <div id="rctl" class="rctl" style="display:none" dir="ltr">
@@ -514,7 +515,7 @@ function runStop(){
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
 let RUNS=[], mode='live', rec=null, recRows=[], recHead=[];
 let recLog=[], lastRef='', lastLogN=-1;
-function live(){ mode='live'; rec=null; $('rref').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
+function live(){ mode='live'; rec=null; $('rref').style.display='none'; $('rvo').style.display='none'; lastLogN=-1; const v=$('rv'); v.pause(); v.style.display='none'; $('rctl').style.display='none'; $('cam').style.display='block'; }
 // replay controls: the video is 20 frames a second, one frame = 0.05 s
 const FRAME=0.05;
 function seek(sec){ const v=$('rv'); v.currentTime=Math.max(0,Math.min((v.duration||0),v.currentTime+sec)); }
@@ -531,7 +532,7 @@ document.addEventListener('keydown',e=>{ if(mode!=='replay'||['INPUT','SELECT'].
 async function openRun(i){
  const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
  if(isRunning) return;                                   // never while something flies
- mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex';
+ mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex'; $('rvo').style.display='block';
  v.src=API+'/media/'+x.video;                      // the flight's own video (nothing computed again)
  recLog=[]; if(x.log){ try{ recLog=await (await fetch(API+'/media/'+x.log)).json(); }catch(e){} }
  $('rref').style.display=x.refs&&x.refs.length?'block':'none'; v.currentTime=0;
@@ -540,9 +541,27 @@ async function openRun(i){
  showRec(); window.scrollTo({top:0,behavior:'smooth'});
 }
 function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
+function drawArrows(t){
+ // only the program's own numbers for this frame: x / y = shift of the picture vs its reference (pixels of its
+ // 320x240 frame), s = size vs the reference. Red arrow = the shift (x3), ring = the size change.
+ const v=$('rv'), c=$('rvo'); const W=v.clientWidth, H=v.clientHeight; if(!W||!H) return;
+ if(c.width!==W||c.height!==H){ c.width=W; c.height=H; }
+ const g=c.getContext('2d'); g.clearRect(0,0,W,H);
+ if(!t||t.x===undefined||t.x==='') return;
+ const k=W/320, x=+t.x, y=+t.y, sc=+t.s||1, cx=W/2, cy=H/2, ex=cx+x*k*3, ey=cy+y*k*3;
+ g.lineWidth=4; g.strokeStyle='#ff3030'; g.fillStyle='#ff3030';
+ g.beginPath(); g.moveTo(cx,cy); g.lineTo(ex,ey); g.stroke();
+ const a=Math.atan2(ey-cy,ex-cx), L=14; if(Math.hypot(ex-cx,ey-cy)>3){ g.beginPath(); g.moveTo(ex,ey);
+  g.lineTo(ex-L*Math.cos(a-0.4),ey-L*Math.sin(a-0.4)); g.lineTo(ex-L*Math.cos(a+0.4),ey-L*Math.sin(a+0.4)); g.closePath(); g.fill(); }
+ const r0=H*0.18; g.lineWidth=2; g.strokeStyle='rgba(255,255,255,0.7)'; g.beginPath(); g.arc(cx,cy,r0,0,7); g.stroke();
+ g.strokeStyle=sc>1?'#ffb020':'#40c0ff'; g.lineWidth=3; g.beginPath(); g.arc(cx,cy,r0*sc,0,7); g.stroke();
+ g.font='bold 15px Consolas,monospace'; g.fillStyle='#fff'; g.strokeStyle='#000'; g.lineWidth=3;
+ const txt='x '+x.toFixed(1)+'  y '+y.toFixed(1)+'  s '+sc.toFixed(3)+'  ('+(t.phase||'')+')';
+ g.strokeText(txt,10,22); g.fillText(txt,10,22);
+}
 function showRec(){
  const x=rec; if(!x) return;
- { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); }
+ { const t=recRow()||{}; drawMix(t.roll, t.pitch, t.thr, t.yaw); drawArrows(t); }
  { const ft=parseFloat((recRow()||{}).t||$('rv').currentTime);       // the program's own time of this frame
    const r=(x.refs||[]).filter(r=>r[0]<=ft+0.001).pop()||(x.refs||[])[0];
    if(r&&r[1]!==lastRef){ lastRef=r[1]; $('refimg').src=API+'/media/'+r[1]; $('rreft').textContent='(נלקחה ב-'+r[0].toFixed(2)+' שניות)'; }
