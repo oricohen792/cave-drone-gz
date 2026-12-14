@@ -5,8 +5,8 @@ lock a fresh altitude reference and enable full x/y/s hold. On match failure (ta
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
 Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active.
-DIAGNOSTIC: on first picture-y move (>= Y_CLIMB_PX), zero sticks and land immediately
-(no coast / float / alt lock). Every frame is saved/pushed.
+DIAGNOSTIC: on first picture-y move (>= Y_CLIMB_PX), motors off immediately (same as SPACE;
+no coast / float / land sequence). Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
 Signs (front camera, same as vision_hold / rise10):
@@ -590,16 +590,20 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             y_cue = y_live if y_cue is None else max(y_cue, y_live)
         if armed and not lifted and y_cue is not None:
             if climb_t is None and y_cue >= Y_CLIMB_PX:
-                # Diagnostic: first picture-y move -> zero sticks and land (no coast/float/hold).
+                # Diagnostic: first picture-y move -> motors off now (not delayed land/git).
                 climb_t = now
                 src = "t0" if (y_t0 is not None and y_t0 >= Y_CLIMB_PX) else "live"
                 roll = pitch = thr = 0
                 phase = "y_abort"
-                reason = (
-                    f"y-move abort at t={t_rel:.2f}s "
-                    f"(y={y_cue:+.1f} px via {src}; land)"
+                note(
+                    f"wall_hover: y-move at t={t_rel:.2f}s "
+                    f"(y={y_cue:+.1f} px via {src}) -> motors off"
                 )
-                note(f"wall_hover: {reason}")
+                if fly:
+                    drone.emergency()
+                time.sleep(1.6)
+                reason = "stop"
+                break
 
         # Enable y only after climb is stopped and vertical rate is nearly zero (not on a timer).
         if (
@@ -712,11 +716,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     f"s={s_now:.3f} at t={t_rel:.2f}s"
                 )
 
-        if reason is not None and str(reason).startswith("y-move abort"):
-            # Keep sticks dead after diagnostic abort (skip coast/float/close overrides).
-            roll = pitch = thr = 0
-            phase = "y_abort"
-        elif armed and not lifted:
+        if armed and not lifted:
             # Hardcoded CLIMB_THR until y moves; coast; then stop-climb.
             if climb_t is None:
                 ramp = CLIMB_THR
