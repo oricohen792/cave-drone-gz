@@ -8,9 +8,9 @@ control loop uses a monotonic clock and the latest measurement with an explicit 
 Image scale is monocular and may track distant scenery — see conf_s / documentation in
 wall_hover_vision.py. Persistent tracking loss triggers a safe land (not a false hover).
 
-Takeoff: ARM, hold thr CLIMB_THR (+60) until |picture-y| moves; PD pitch/roll active.
-On y-move: brief cut to STOP_CLIMB_THR (-20) for STOP_CLIMB_AFTER_S, then FLOAT_THR (+10).
-Stay on FLOAT_THR until altitude lock; then thr = hover_thr + PD. Every frame is saved/pushed.
+Default console entry: supervised takeoff-throttle staircase calibration.
+Classic HOLD (--stabilize): ARM, hold thr CLIMB_THR (+30) until |picture-y| moves; PD pitch/roll active.
+Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
 Signs (front camera, same as vision_hold / rise10):
@@ -75,7 +75,7 @@ class WallHoverControl:
         limit=30,
         thr_limit=40,
         trim_limit=30,
-        pitch_bias=0.0,  # no constant lean-back (was -30; caused drift away from wall)
+        pitch_bias=0.0,  # diagnostic y-abort: no constant lean
         trim=(0.0, 0.0, 0.0),
         roll_limit_max=70,
         roll_push_rate=35.0,
@@ -361,7 +361,7 @@ def fence(m, min_ok):
 
 # Armed: hardcode thr until picture-y moves, brief stop cut, then float for wall pitch.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_THR = 60  # hold this until y moves (positive = above stick center)
+CLIMB_THR = 30  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # |picture-y| vs t0/live this far => climb started (sign can flip)
 LIFT_PX = 20  # stronger |y| move => definitely left the floor
