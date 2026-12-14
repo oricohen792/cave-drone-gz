@@ -9,12 +9,13 @@ Run options (the combo):
   orb    rise10.py     picture locked in the air 2 s after takeoff, ORB + anchor frames           (ours)
   <sha>  wall_hover.py at that commit of origin/wall-hover-pd-trim (Yaron), newest first
 
-Around a commit's logic, without touching it: its file is written to _yaron_<sha>.py and imported from there, its
-git push is switched off (the console shares the run after landing), every black-box row is flushed so the page
-can show it live, and the landing keeps the lean-back. STOP (or the space bar on the page) cuts the motors.
-The flight log is flights/console_runs.json; a copy goes to results/<day>/runs.json in the repo.
+Around a commit's logic, without touching it: wall_hover.py is written to _yaron_<sha>.py and imported from
+there; companion modules from the same commit (e.g. wall_hover_vision.py) are loaded into sys.modules first so
+imports work. Its git push is switched off (the console shares the run after landing), every black-box row is
+flushed so the page can show it live, and the landing keeps the lean-back. STOP (or the space bar on the page)
+cuts the motors. The flight log is flights/console_runs.json; a copy goes to results/<day>/runs.json in the repo.
 """
-import importlib.util, json, os, shutil, subprocess, threading, time, traceback
+import importlib.util, json, os, shutil, subprocess, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -216,15 +217,40 @@ def code_default(src, flag, fallback):
 
 
 def load_commit(sha):
-    """-> (module, source). Imported from the commit's own file, unchanged."""
+    """-> (module, source). Imported from the commit's own file, unchanged.
+
+    wall_hover may import companions (wall_hover_vision). Those are materialised from the
+    *same* commit into sys.modules before wall_hover runs, so _yaron_<sha>.py imports work.
+    """
     code, src = sh(["git", "show", f"{sha}:real/ufo/wall_hover.py"], cwd=REPO)
     if code != 0:
         raise RuntimeError("cannot read wall_hover.py at " + sha)
+
+    # Companions first (import name must match wall_hover's `from wall_hover_vision import ...`).
+    for companion in ("wall_hover_vision.py",):
+        c_code, c_src = sh(["git", "show", f"{sha}:real/ufo/{companion}"], cwd=REPO)
+        if c_code != 0:
+            continue
+        mod_name = companion[:-3]  # wall_hover_vision
+        c_path = os.path.join(HERE, f"_yaron_{sha}_{mod_name}.py")
+        with open(c_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(c_src)
+        # Drop a stale working-tree module so the commit's copy is used.
+        sys.modules.pop(mod_name, None)
+        c_spec = importlib.util.spec_from_file_location(mod_name, c_path)
+        c_mod = importlib.util.module_from_spec(c_spec)
+        sys.modules[mod_name] = c_mod
+        c_spec.loader.exec_module(c_mod)
+
     path = os.path.join(HERE, f"_yaron_{sha}.py")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(src)
+    # Fresh load of this sha's wall_hover (avoid cached _yaron_* from a prior run).
+    sys.modules.pop(f"_yaron_{sha}", None)
     spec = importlib.util.spec_from_file_location(f"_yaron_{sha}", path)
-    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"_yaron_{sha}"] = mod
+    spec.loader.exec_module(mod)
     for name in ("push_flight_artifacts_to_git", "push_reference_to_git"):        # never git-push in the air
         if hasattr(mod, name):
             setattr(mod, name, lambda out_dir: None)
