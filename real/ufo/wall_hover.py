@@ -4,8 +4,8 @@ Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| 
 lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
-Takeoff: ARM, pulse thr 5→0→10→0→15… until picture-y moves; freeze thr while wall-closing;
-coast 0.5s after y-move, then cut thr to STOP_CLIMB_THR (-20) like earlier flights.
+Takeoff: ARM, pulse thr -5→0→-10→0→-15… until picture-y moves; freeze thr while wall-closing;
+coast 0.5s after y-move, then cut thr to STOP_CLIMB_THR (-20).
 Default pitch-trim -30 (lean back). If the picture grows (closing), keep raising pitch-back
 until scale backs off; while closing hard, hold thr and cap roll (pitch owns the wall).
 When armed, after stop-climb thr stays at STOP_CLIMB_THR (-20). Every frame is saved/pushed.
@@ -336,11 +336,11 @@ def fence(m, min_ok):
     return None
 
 
-# Armed: pulse thr (try N, if no y go to 0, try N+step) — step impulses beat a slow creep.
+# Armed: pulse thr more negative each try (-5→0→-10→0…) — positive pulses never lifted; try neg.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_PULSE_START = 5  # first try
-CLIMB_PULSE_STEP = 5  # 5 → 10 → 15 → …
-CLIMB_PULSE_MAX = 55  # give up after a failed hold at this level
+CLIMB_PULSE_START = -5  # first try (below stick center)
+CLIMB_PULSE_STEP = -5  # -5 → -10 → -15 → …
+CLIMB_PULSE_LIMIT = -55  # give up after a failed hold at this level (most negative)
 CLIMB_PULSE_HOLD_S = 1.0  # hold each try looking for picture-y
 CLIMB_PULSE_ZERO_S = 0.5  # settle at thr=0 between tries
 CLIMB_GIVE_UP = 45.0  # wall-clock budget for the whole pulse sequence
@@ -447,7 +447,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     note(
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
-        f"thr pulses {CLIMB_PULSE_START}+{CLIMB_PULSE_STEP} until y>={Y_CLIMB_PX:.0f}px "
+        f"thr pulses {CLIMB_PULSE_START},{CLIMB_PULSE_START+CLIMB_PULSE_STEP},… "
+        f"until y>={Y_CLIMB_PX:.0f}px "
         f"(hold thr while wall-closing), coast {STOP_CLIMB_AFTER_S:.1f}s then "
         f"then thr {STOP_CLIMB_THR:+d}; "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
@@ -755,7 +756,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                             f"wall_hover: pulse thr={pulse_level:+d} no y in "
                             f"{CLIMB_PULSE_HOLD_S:.1f}s at t={t_rel:.2f}s -> thr 0"
                         )
-                        if pulse_level >= CLIMB_PULSE_MAX:
+                        if pulse_level <= CLIMB_PULSE_LIMIT:
                             reason = (
                                 f"no y-change liftoff after pulse thr={pulse_level:+d}"
                             )
@@ -767,8 +768,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                     thr = 0
                     phase = "takeoff_zero"
                     if now - pulse_phase_t >= CLIMB_PULSE_ZERO_S:
-                        pulse_level = min(
-                            CLIMB_PULSE_MAX, pulse_level + CLIMB_PULSE_STEP
+                        pulse_level = max(
+                            CLIMB_PULSE_LIMIT, pulse_level + CLIMB_PULSE_STEP
                         )
                         pulse_phase = "hold"
                         pulse_phase_t = now
