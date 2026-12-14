@@ -5,8 +5,9 @@ lock a fresh altitude reference and enable full x/y/s hold. On match failure (ta
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
 Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; PD pitch/roll active (no forced
-pitch 0). On y-move: cut thr to STOP_CLIMB_THR immediately (no coast at +40), then stop-climb.
-When armed, after stop-climb thr stays at STOP_CLIMB_THR (-40). Every frame is saved/pushed.
+pitch 0). On y-move: brief cut to STOP_CLIMB_THR (-40) for STOP_CLIMB_AFTER_S to kill the rise,
+then restore FLOAT_THR (~+10) so +pitch can still push toward the wall (tilt needs gas).
+Stay on FLOAT_THR until altitude lock; then thr = hover_thr + PD. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
 Signs (front camera, same as vision_hold / rise10):
@@ -334,14 +335,15 @@ def fence(m, min_ok):
     return None
 
 
-# Armed: hardcode thr until picture-y moves, then coast / stop-climb.
+# Armed: hardcode thr until picture-y moves, brief stop cut, then float for wall pitch.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
 CLIMB_THR = 40  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
 LIFT_PX = 20  # stronger y move => definitely left the floor
-STOP_CLIMB_AFTER_S = 0.5  # after y-change, hold the *cut* thr this long then mark stop_climb
-STOP_CLIMB_THR = -40  # stronger cut (was -20; 124759 still climbed with ignore_y)
+STOP_CLIMB_AFTER_S = 0.5  # how long to hold the thr cut after y-change
+STOP_CLIMB_THR = -40  # brief cut only — kill rise; do not stay here (starves wall pitch)
+FLOAT_THR = 10  # after cut: enough gas for +pitch to push toward wall without full climb
 VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
 VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
 ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock y
@@ -405,8 +407,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     """Lock wall ref at first frame; ignore y until stop-climb and |vy| calm; re-lock; hold.
 
     `settle` is kept as CLI compatibility but ignored.
-    Fly: ARM, hold CLIMB_THR until picture y moves; coast STOP_CLIMB_AFTER_S then
-    STOP_CLIMB_THR; lock y when |vy_ema| calm.
+    Fly: ARM, hold CLIMB_THR until picture y moves; cut STOP_CLIMB_THR for
+    STOP_CLIMB_AFTER_S, then FLOAT_THR until alt lock; lock y when |vy_ema| calm.
     """
     del settle  # altitude lock is vy-calm based; argument retained for callers
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
@@ -442,7 +444,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
         f"thr {CLIMB_THR:+d} until y>={Y_CLIMB_PX:.0f}px (PD pitch on), "
-        f"then cut thr {STOP_CLIMB_THR:+d} immediately (coast {STOP_CLIMB_AFTER_S:.1f}s); "
+        f"cut thr {STOP_CLIMB_THR:+d} for {STOP_CLIMB_AFTER_S:.1f}s, then FLOAT_THR {FLOAT_THR:+d}; "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
         f"close escalate if s>={CLOSE_START:.2f} until scale relief"
         f"{'; DEBUG roll=0' if DEBUG_ROLL_ZERO else ''}"
@@ -456,7 +458,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     ctrl.reset_motion()
 
     ramp = 0
-    hover_thr = 0
+    hover_thr = None  # set after climb cut → FLOAT_THR; None until then
     hard_rekeys = 0  # match-fail hard re-anchors (separate from Anchor soft rekeys)
     lifted = not armed  # dry / already-up: skip climb wait
     lift_t = t0 if not armed else None
@@ -590,14 +592,13 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         if armed and not lifted and y_cue is not None:
             if climb_t is None and y_cue >= Y_CLIMB_PX:
                 climb_t = now
-                # Solution A: drop gas immediately — coast at +40 was thrusting into the wall.
+                # Drop gas immediately — coast at +40 was thrusting into the wall.
                 ramp = STOP_CLIMB_THR
-                hover_thr = STOP_CLIMB_THR
                 src = "t0" if (y_t0 is not None and y_t0 >= Y_CLIMB_PX) else "live"
                 note(
                     f"wall_hover: climb seen at t={t_rel:.2f}s "
-                    f"(y={y_cue:+.1f} px via {src}) -> cut thr {CLIMB_THR:+d}->{STOP_CLIMB_THR:+d}, "
-                    f"coast {STOP_CLIMB_AFTER_S:.1f}s"
+                    f"(y={y_cue:+.1f} px via {src}) -> cut thr {CLIMB_THR:+d}->{STOP_CLIMB_THR:+d} "
+                    f"for {STOP_CLIMB_AFTER_S:.1f}s, then FLOAT_THR {FLOAT_THR:+d}"
                 )
             if (
                 y_cue >= LIFT_PX
@@ -607,7 +608,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 lifted = True
                 lift_t = now
                 stopping = True
-                hover_thr = STOP_CLIMB_THR
+                hover_thr = FLOAT_THR
                 note(
                     f"wall_hover: liftoff at t={t_rel:.2f}s (y={y_cue:+.1f} px, "
                     f"hover_thr={hover_thr:+d})"
@@ -631,8 +632,8 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 alt_locked = True
                 alt_lock_t = now
                 end = alt_lock_t + secs
-                if armed and hover_thr == 0:
-                    hover_thr = STOP_CLIMB_THR
+                if armed and hover_thr is None:
+                    hover_thr = FLOAT_THR
                 save_reference_frame(fr, out)
                 note(
                     f"wall_hover: altitude reference at t={t_rel:.2f}s on {n1} points "
@@ -744,14 +745,15 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         f"(thr held at {CLIMB_THR:+d})"
                     )
             elif now < climb_t + STOP_CLIMB_AFTER_S:
-                thr = ramp  # already cut to STOP_CLIMB_THR when climb was seen
+                thr = ramp  # STOP_CLIMB_THR — brief cut only
                 phase = "coast_climb"
             else:
-                hover_thr = STOP_CLIMB_THR
+                hover_thr = FLOAT_THR
                 if not stopping:
                     note(
                         f"wall_hover: stop-climb at t={t_rel:.2f}s "
-                        f"({STOP_CLIMB_AFTER_S:.1f}s after y-change; thr {STOP_CLIMB_THR:+d})"
+                        f"({STOP_CLIMB_AFTER_S:.1f}s cut done -> FLOAT_THR {FLOAT_THR:+d} "
+                        f"for wall pitch)"
                     )
                 stopping = True
                 thr = hover_thr
@@ -759,11 +761,11 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 lift_t = now
                 phase = "stop_climb"
         elif armed and lifted and not alt_locked:
-            thr = hover_thr if hover_thr else STOP_CLIMB_THR
+            thr = FLOAT_THR if hover_thr is None else hover_thr
             if stopping:
                 phase = "stop_climb"
         elif armed and alt_locked:
-            thr = int(max(-127, min(127, hover_thr + thr)))
+            thr = int(max(-127, min(127, (hover_thr if hover_thr is not None else FLOAT_THR) + thr)))
 
         if DEBUG_ROLL_ZERO:
             roll = 0
@@ -783,7 +785,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 f"{info.get('vs', 0):.3f}",
                 int(ignore_y),
                 int(armed),
-                hover_thr if armed else "",
+                ("" if hover_thr is None else hover_thr) if armed else "",
                 close_extra,
                 roll,
                 pitch,
