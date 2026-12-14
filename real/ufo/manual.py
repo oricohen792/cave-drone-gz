@@ -2,7 +2,8 @@
 
 1. ARM by the throttle gesture that works (throttle 0 for 1 s, 255 for 0.35 s, 128 for 1 s).
 2. For `secs` seconds: throttle 128+thr, roll 128+roll, pitch 128+pitch, yaw 128+yaw (fixed, set on the page).
-3. Throttle 0 for 1.5 s (down), every other channel at center, then motors off.
+3. Throttle 0 for 1.5 s (down), keeping the page's roll / pitch / yaw (the drift correction stays while it comes
+   down; without it the natural drift returns at once), then motors off.
 Video filmed only; the black box has what was sent. SPACE = motors off at any moment. Its own file = its own commit.
 """
 import csv, os, time
@@ -45,7 +46,7 @@ def fly(drone, video, msvcrt, params):
     durs = [d for _, _, d in ARM]
     steps.append(("fixed", dict(thr=128 + p["thr"], roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"])))
     durs.append(p["secs"])
-    steps.append(("down", dict(thr=0)))
+    steps.append(("down", dict(thr=0, roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"])))
     durs.append(DOWN_S)
     note(f"manual: ARM, then fixed {label(p)}, then throttle 0 for {DOWN_S}s, motors off. No picture analysis.")
     t0, last, frame_i, reason = time.time(), None, 0, None
@@ -77,10 +78,12 @@ def fly(drone, video, msvcrt, params):
             time.sleep(0.01)
         if reason:
             break
-    with drone.lock:
-        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+    with drone.lock:                                     # still the correction until the motors are off
+        drone.sticks.update(roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"], thr=0)
     time.sleep(0.5)
     drone.emergency(); time.sleep(1.6)
+    with drone.lock:
+        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
     vw.release()
     end = reason or "done"
     note(f"manual end: {end} | {label(p)} | black box: {out}")
