@@ -869,8 +869,29 @@ def watch():
         time.sleep(0.1)
 
 
+def ensure_drone_tx_observability(d):
+    """Console always uses live ufo_fly.Drone; guarantee TX snapshot API for loaded commits."""
+    if not hasattr(d, "tx_lock"):
+        d.tx_lock = threading.Lock()
+    if not hasattr(d, "tx_log"):
+        d.tx_log = dict(seq=0, t_mono=0.0, ok=False, roll=0, pitch=0, thr=0, yaw=0)
+    if not hasattr(d, "tx_seq"):
+        d.tx_seq = 0
+    if not hasattr(d, "note_stick_request"):
+        def _note():
+            with d.tx_lock:
+                d.tx_log = dict(d.tx_log, req_t_mono=time.time())
+        d.note_stick_request = _note
+    if not hasattr(d, "get_tx_snapshot"):
+        def _snap():
+            with d.tx_lock:
+                return dict(d.tx_log)
+        d.get_tx_snapshot = _snap
+    return d
+
+
 if __name__ == "__main__":
-    drone, video = ufo_fly.Drone(), ufo_fly.Video()
+    drone, video = ensure_drone_tx_observability(ufo_fly.Drone()), ufo_fly.Video()
     refresh_ours()                                        # our commit numbers are local: show them from the start
     for target in (watch, telemetry, refresh_commits):
         threading.Thread(target=target, daemon=True).start()

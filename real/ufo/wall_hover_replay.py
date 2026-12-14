@@ -37,7 +37,7 @@ import wall_hover
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MATCHER = os.path.join(HERE, "wall_flow_v3.py")
 RESULTS = os.path.join(HERE, "results", "20261214")
-DEFAULT_FLIGHTS = ["101247", "130440", "133103", "133138", "153420"]
+DEFAULT_FLIGHTS = ["101247", "130440", "133103", "133138", "153420", "180637"]
 FRAME_RE = re.compile(r"_t(\d+\.\d+)\.jpg$")
 
 # Historical console flights start after arming (recording clock begins at flight start).
@@ -581,6 +581,7 @@ def run_deterministic_controller(
         t_alt_lock=na(st.t_alt_lock),
         t_hover=na(st.t_hover),
         t_track_loss=na(st.t_track_loss),
+        t_safe_abort=na(st.t_safe_abort),
         t_land_decision=na(st.t_land_decision),
         t_mock_land_initiation=na(land_initiation_t),
         termination=st.reason or "end_of_recording",
@@ -589,6 +590,8 @@ def run_deterministic_controller(
         false_hover_declarations="N/A",
         physical_hover_confirmation="N/A",
         lifted=int(st.lifted),
+        soft_rekeys=int(tracker.soft_rekeys),
+        recovered_absolute=int(tracker.recovered_matches),
         config_overrides="hold_secs=30 only",
         mock_tx_samples=len(mock_tx),
     )

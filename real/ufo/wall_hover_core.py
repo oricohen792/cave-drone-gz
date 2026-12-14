@@ -105,6 +105,10 @@ class FlightConfig:
     arm_steps: Tuple[Tuple[int, float], ...] = ARM_STEPS
     hover_confirm_streak: int = HOVER_CONFIRM_STREAK
     lift_evidence_streak: int = LIFT_EVIDENCE_STREAK
+    # Early LAND while climb/coast unconfirmed and vision is unreliable (before full 1s abs watchdog).
+    # Evaluated on 180637: degradation began ~3.2s, float@3.59, abs loss@3.61, land@4.43.
+    # 0.35s after first bad/degraded observation aborts before impact sequence (~4.0s+).
+    unconfirmed_takeoff_abort_s: float = 0.35
 
 
 @dataclass
@@ -166,6 +170,8 @@ class FlightState:
     climb_lift_streak: int = 0
     climb_sign: float = 0.0  # sign of first climb cue; inconsistent signs reset evidence
     t_lift_evidence: Optional[float] = None
+    # Unconfirmed takeoff visual-degradation timer (None = healthy / not yet degrading)
+    unconfirmed_degrade_t: Optional[float] = None
     meas_kind: MeasEventKind = MeasEventKind.NONE
     # Camera arrival time in the same clock domain as `now` (receipt / virtual frame time;
     # production typically has no separate sensor-exposure timestamp).
@@ -182,6 +188,7 @@ class FlightState:
     t_hover: Optional[float] = None
     t_track_loss: Optional[float] = None
     t_land_decision: Optional[float] = None
+    t_safe_abort: Optional[float] = None
 
 
 @dataclass
@@ -531,6 +538,38 @@ class FlightCore:
                     SafetyAction.LAND,
                 )
                 return self._decision(st, now)
+
+        # Unconfirmed takeoff: early safe-abort when visual feedback is unreliable.
+        # Relative-only / invalid / stale / DEGRADED must not be treated as healthy hover.
+        if st.armed and st.post_arm_ok and not st.lifted:
+            degrade = False
+            if new_invalid or stale:
+                degrade = True
+            elif new_valid and snap is not None and snap.state in (
+                TrackingState.DEGRADED,
+                TrackingState.LOST,
+                TrackingState.RELOCALIZING,
+            ):
+                degrade = True
+            elif new_valid and meas is not None and not getattr(meas, "absolute_to_origin", False):
+                # Relative-only must never refresh absolute health during takeoff.
+                degrade = True
+            if degrade:
+                if st.unconfirmed_degrade_t is None:
+                    st.unconfirmed_degrade_t = now
+                    note = (note or "") + "; unconfirmed takeoff visual degrade"
+                elif (now - st.unconfirmed_degrade_t) >= cfg.unconfirmed_takeoff_abort_s:
+                    st.t_safe_abort = now - st.t0
+                    self._terminate(
+                        st,
+                        now,
+                        f"unconfirmed takeoff abort after {cfg.unconfirmed_takeoff_abort_s:.2f}s "
+                        f"unreliable vision",
+                        SafetyAction.LAND,
+                    )
+                    return self._decision(st, now, note=note)
+            elif new_valid and snap is not None and snap.state == TrackingState.TRACKING:
+                st.unconfirmed_degrade_t = None
 
         # Climb / liftoff: only NEW independent absolute observations count as evidence.
         # A historical peak or cached NO_NEW_BUT_FRESH sample cannot alone confirm liftoff.

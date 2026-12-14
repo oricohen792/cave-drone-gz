@@ -106,6 +106,11 @@ class Drone:
             self._req_seq += 1
             self._req_t_mono = time.monotonic()
 
+    def get_tx_snapshot(self):
+        """Latest successful/attempted UDP stick send (not aircraft ACK / physical confirmation)."""
+        with self.tx_lock:
+            return dict(self.tx_log)
+
     def press(self, flag, secs):
         with self.lock:
             now, lead = time.time(), 0.0

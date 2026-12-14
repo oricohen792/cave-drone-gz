@@ -171,8 +171,10 @@ def run_control_loop(
             "reference_id match_method inlier_count "
             "requested_roll requested_pitch requested_throttle "
             "last_transmitted_roll last_transmitted_pitch last_transmitted_throttle "
-            "command_transmission_timestamp tx_seq "
-            "absolute_to_origin hover_confirm_streak confirmed_hover obs_vy"
+            "command_transmission_timestamp tx_seq tx_ok "
+            "absolute_to_origin hover_confirm_streak confirmed_hover obs_vy "
+            "theta_deg dtheta_deg spatial_coverage reprojection_error "
+            "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
         ).split()
     )
 
@@ -404,18 +406,32 @@ def run_control_loop(
     return end_reason, out
 
 
-def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
-    drone_tx = {}
+def _tx_snapshot(drone) -> dict:
+    """Requested vs last UDP send. Does not imply confirmed physical response."""
+    if hasattr(drone, "get_tx_snapshot"):
+        try:
+            return dict(drone.get_tx_snapshot() or {})
+        except Exception:
+            pass
     if hasattr(drone, "tx_lock") and hasattr(drone, "tx_log"):
-        with drone.tx_lock:
-            tl = dict(drone.tx_log)
-        drone_tx = {
-            "roll": tl.get("roll", ""),
-            "pitch": tl.get("pitch", ""),
-            "thr": tl.get("thr", ""),
-            "t": f"{tl.get('t_mono', 0):.4f}" if tl.get("t_mono") else "",
-            "seq": tl.get("seq", ""),
-        }
+        try:
+            with drone.tx_lock:
+                return dict(drone.tx_log)
+        except Exception:
+            pass
+    return {}
+
+
+def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
+    tl = _tx_snapshot(drone)
+    drone_tx = {
+        "roll": tl.get("roll", ""),
+        "pitch": tl.get("pitch", ""),
+        "thr": tl.get("thr", ""),
+        "t": f"{tl.get('t_mono', 0):.4f}" if tl.get("t_mono") else "",
+        "seq": tl.get("seq", ""),
+        "ok": int(bool(tl.get("ok"))) if "ok" in tl else "",
+    }
     meas = snap.measurement if snap else None
     info = decision.info
     log.writerow(
@@ -463,9 +479,18 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             drone_tx.get("thr", ""),
             drone_tx.get("t", ""),
             drone_tx.get("seq", ""),
+            drone_tx.get("ok", ""),
             int(meas.absolute_to_origin) if meas else 0,
             decision.hover_streak,
             int(decision.confirmed_hover),
             f"{decision.obs.get('vy', 0):.2f}",
+            f"{getattr(meas, 'theta_deg', 0.0):.2f}" if meas else "",
+            f"{getattr(meas, 'dtheta_deg', 0.0):.2f}" if meas else "",
+            f"{getattr(meas, 'spatial_coverage', 0.0):.4f}" if meas else "",
+            f"{getattr(meas, 'reprojection_error', float('nan')):.3f}" if meas else "",
+            getattr(meas, "chain_depth", "") if meas else "",
+            f"{getattr(meas, 'chain_uncertainty', 0.0):.3f}" if meas else "",
+            getattr(meas, "suppress_reasons", "") if meas else "",
+            int(bool(getattr(meas, "budget_exhausted", False))) if meas else "",
         ]
     )

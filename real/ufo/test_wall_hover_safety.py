@@ -1272,5 +1272,93 @@ class TestP16DeterministicReplayRepeat(unittest.TestCase):
             self.assertEqual(a.get(k), b.get(k), k)
 
 
+class TestUnconfirmedTakeoffAbort(unittest.TestCase):
+    def test_abort_before_full_watchdog_when_tracking_lost(self):
+        core = FlightCore(
+            make_ctrl(),
+            FlightConfig(want_fly=True, unconfirmed_takeoff_abort_s=0.35, track_lost_s=1.0),
+        )
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = st.armed = st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = 0.0
+        st.min_usable_capture_t = -1.0
+        st.last_usable_capture_t = 0.0
+        st.last_frame_mono = 0.0
+        s = _abs_snap(0, 15, 1.0, 0.0, 1)
+        core.tick(0.0, ExternalEvents(new_snap=s, latest_snap=s, worker_ok=True, new_frame=True, frame_capture_t=0.0))
+        self.assertFalse(core.state.lifted)
+        aborted = False
+        for i in range(1, 40):
+            t = i * CONTROL_PERIOD_S
+            inv = _invalid_snap(t, i + 1)
+            d = core.tick(
+                t,
+                ExternalEvents(new_snap=inv, latest_snap=inv, worker_ok=True, new_frame=True, frame_capture_t=t),
+            )
+            if d.reason:
+                aborted = True
+                self.assertIn("unconfirmed takeoff abort", d.reason)
+                self.assertLess(t, 1.0)
+                self.assertIsNotNone(core.state.t_safe_abort)
+                break
+        self.assertTrue(aborted)
+
+    def test_relative_does_not_clear_degrade_timer(self):
+        core = FlightCore(make_ctrl(), FlightConfig(want_fly=True, unconfirmed_takeoff_abort_s=0.35))
+        core.begin(0.0)
+        st = core.state
+        st.origin_locked = st.armed = st.post_arm_ok = True
+        st.phase = Phase.TAKEOFF
+        st.takeoff_t0 = 0.0
+        st.min_usable_capture_t = -1.0
+        st.last_usable_capture_t = 0.0
+        inv = _invalid_snap(0.0, 1)
+        core.tick(0.0, ExternalEvents(new_snap=inv, latest_snap=inv, worker_ok=True))
+        self.assertIsNotNone(core.state.unconfirmed_degrade_t)
+        rel = _rel_snap(0, 0, 1.0, 0.1, 2)
+        core.tick(0.1, ExternalEvents(new_snap=rel, latest_snap=rel, worker_ok=True))
+        self.assertIsNotNone(core.state.unconfirmed_degrade_t)
+
+
+class TestAbsoluteQualityReject(unittest.TestCase):
+    def test_sparse_coverage_rejected_as_absolute(self):
+        from wall_hover_vision import ReferenceTracker
+
+        tr = ReferenceTracker(MATCHER, offline_ignore_match_budget=True)
+        hit = dict(n=8, coverage=0.045, reproj=2.0, conf_track=0.5, wide=False)
+        ok, why = tr._absolute_quality_ok(hit, 0.0)
+        self.assertFalse(ok)
+        self.assertTrue("inliers" in why or "coverage" in why)
+        hit2 = dict(n=20, coverage=0.045, reproj=2.0, conf_track=0.5, wide=False)
+        ok2, why2 = tr._absolute_quality_ok(hit2, 0.0)
+        self.assertFalse(ok2)
+        self.assertIn("coverage", why2)
+
+
+class TestFlight180637Fixture(unittest.TestCase):
+    def test_replay_reports_safe_abort_or_track_loss(self):
+        from wall_hover_replay import load_frames, run_deterministic_controller, run_perception
+
+        frames = load_frames("180637")
+        if len(frames) < 10:
+            self.skipTest("180637 recording missing")
+        perc = run_perception(frames, MATCHER)
+        det = run_deterministic_controller(
+            frames,
+            MATCHER,
+            flight_id="180637",
+            start_mode="post-arm",
+            processing_model="fixed",
+            fixed_proc_s=0.04,
+        )
+        self.assertGreater(perc.get("absolute_pct", 0), 0.0)
+        self.assertTrue(det.get("termination"))
+        # Must not claim hover confirmation on this crash flight
+        self.assertEqual(det.get("hover_declarations", 0), 0)
+        self.assertEqual(det.get("lifted", 0), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

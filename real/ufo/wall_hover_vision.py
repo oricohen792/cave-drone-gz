@@ -34,8 +34,14 @@ class PoseMode(str, Enum):
 # Timing / quality knobs (do not weaken by raising stale threshold elsewhere).
 MIN_ORIGIN_FEATURES = 15
 MATCH_BUDGET_MS = 80.0
-HISTORY_FALLBACK_MAX = 3
+HISTORY_FALLBACK_MAX = 4
 HISTORY_ALLOW_WIDE = False
+# Absolute chain quality — reject sparse local locks (e.g. 8 inliers / 4.5% coverage).
+MIN_ABS_INLIERS = 12
+MIN_ABS_COVERAGE = 0.08
+MAX_ABS_REPROJ_PX = 6.0
+MAX_CHAIN_UNCERTAINTY = 3.5
+DETERIORATE_INLIERS = 20  # below this, try linked history before expensive wide
 
 
 @dataclass
@@ -100,6 +106,16 @@ class Measurement:
     tracking_state: TrackingState = TrackingState.LOST
     match_attempts: int = 0
     latency_breakdown_ms: Dict[str, float] = field(default_factory=dict)
+    # Image-plane rotation diagnostics (radians / degrees). Not a pitch command.
+    theta_rad: float = 0.0
+    theta_deg: float = 0.0
+    dtheta_deg: float = 0.0
+    chain_depth: int = 0
+    chain_uncertainty: float = 0.0
+    candidate_log: List[Dict[str, Any]] = field(default_factory=list)
+    budget_exhausted: bool = False
+    selected_ref_id: int = -1
+    suppress_reasons: str = ""
 
     @property
     def processing_duration_ms(self) -> float:
@@ -319,6 +335,10 @@ class ReferenceTracker:
         self.ref_change_reason = ""
         self._frame_i = 0
         self._meas_i = 0
+        self.chain_depth = 0
+        self.chain_uncertainty = 0.0
+        self._prev_theta_rad: Optional[float] = None
+        self.last_candidate_log: List[Dict[str, Any]] = []
 
     def has_origin(self) -> bool:
         with self._lock:
@@ -369,6 +389,9 @@ class ReferenceTracker:
             self.pose_to_origin = SimilarityPose()
             self.linked_to_origin = True
             self.current_ref_linked = True
+            self.chain_depth = 0
+            self.chain_uncertainty = 0.0
+            self._prev_theta_rad = None
             self.state = TrackingState.TRACKING
             self.state_reason = "origin_lock"
             self.ref_change_reason = "lock_origin"
@@ -424,6 +447,116 @@ class ReferenceTracker:
         with self._lock:
             return self._process_frame_locked(frame, capture_t)
 
+    def _log_attempt(
+        self,
+        cand_log: List[Dict[str, Any]],
+        *,
+        ref_id: int,
+        method: str,
+        dt_ms: float,
+        budget_left_ms: float,
+        hit: Optional[Dict[str, Any]],
+        decision: str,
+    ) -> None:
+        entry = {
+            "ref_id": ref_id,
+            "method": method,
+            "dt_ms": round(dt_ms, 2),
+            "budget_left_ms": round(budget_left_ms, 2),
+            "decision": decision,
+        }
+        if hit is not None:
+            entry.update(
+                n=int(hit["n"]),
+                coverage=round(float(hit["coverage"]), 4),
+                reproj=round(float(hit["reproj"]), 3),
+                conf=round(float(hit["conf_track"]), 3),
+                wide=bool(hit.get("wide")),
+                theta_deg=round(float(np.degrees(hit["pose"].theta)), 2),
+            )
+        cand_log.append(entry)
+
+    def _budget_left_ms(self, deadline: float) -> float:
+        if self.offline_ignore_match_budget or deadline == float("inf"):
+            return float("inf")
+        return max(0.0, 1000.0 * (deadline - time.monotonic()))
+
+    def _hit_usable(self, hit: Optional[Dict[str, Any]], *, min_n: Optional[int] = None, min_conf: float = 0.20) -> bool:
+        if hit is None:
+            return False
+        nmin = self.min_ok if min_n is None else min_n
+        return hit["n"] >= nmin and hit["conf_track"] >= min_conf
+
+    def _absolute_quality_ok(self, hit: Dict[str, Any], chain_u: float) -> Tuple[bool, str]:
+        """Reject sparse / high-error absolute candidates (frame 43→44 style)."""
+        if int(hit["n"]) < MIN_ABS_INLIERS:
+            return False, f"reject_abs_inliers={hit['n']}<{MIN_ABS_INLIERS}"
+        if float(hit["coverage"]) < MIN_ABS_COVERAGE:
+            return False, f"reject_abs_coverage={hit['coverage']:.3f}<{MIN_ABS_COVERAGE}"
+        if float(hit["reproj"]) > MAX_ABS_REPROJ_PX:
+            return False, f"reject_abs_reproj={hit['reproj']:.2f}>{MAX_ABS_REPROJ_PX}"
+        if chain_u > MAX_CHAIN_UNCERTAINTY:
+            return False, f"reject_abs_chain_u={chain_u:.2f}>{MAX_CHAIN_UNCERTAINTY}"
+        if hit.get("wide") and float(hit["coverage"]) < 0.12:
+            return False, "reject_wide_low_coverage"
+        return True, "accept_abs"
+
+    def _uncertainty_step(self, hit: Dict[str, Any]) -> float:
+        n = max(1, int(hit["n"]))
+        cov = max(1e-3, float(hit["coverage"]))
+        reproj = float(hit["reproj"])
+        return (1.0 / n) * 8.0 + (0.08 / cov) + max(0.0, (reproj - 2.0) / 10.0)
+
+    def _try_match(
+        self,
+        ref_gray: np.ndarray,
+        cur_gray: np.ndarray,
+        *,
+        allow_wide: bool,
+        ref_id: int,
+        method: str,
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+        breakdown_key: str,
+    ) -> Tuple[Optional[Dict[str, Any]], int]:
+        if not self._budget_remaining(budget_deadline):
+            self._log_attempt(
+                cand_log,
+                ref_id=ref_id,
+                method=method,
+                dt_ms=0.0,
+                budget_left_ms=0.0,
+                hit=None,
+                decision="skipped_budget",
+            )
+            return None, 0
+        t0 = time.monotonic()
+        hit = match_pair(self.matcher, ref_gray, cur_gray, allow_wide=allow_wide)
+        dt = 1000.0 * (time.monotonic() - t0)
+        breakdown[breakdown_key] = breakdown.get(breakdown_key, 0.0) + dt
+        left = self._budget_left_ms(budget_deadline)
+        if hit is None:
+            decision = "no_match"
+        elif not self._hit_usable(hit):
+            decision = "reject_weak"
+        else:
+            decision = "candidate"
+        self._log_attempt(
+            cand_log,
+            ref_id=ref_id,
+            method=method,
+            dt_ms=dt,
+            budget_left_ms=left,
+            hit=hit,
+            decision=decision,
+        )
+        return hit, 1
+
+    def _linked_history_candidates(self) -> List[FrameRecord]:
+        recent = list(reversed(self.history))[:HISTORY_FALLBACK_MAX]
+        return [r for r in recent if r.linked_to_origin and r.pose_from_origin is not None]
+
     def _process_frame_locked(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
         t_proc0 = time.monotonic()
         budget_deadline = (
@@ -439,6 +572,8 @@ class ReferenceTracker:
         self.ref_change_reason = ""
         attempts = 0
         breakdown: Dict[str, float] = {}
+        cand_log: List[Dict[str, Any]] = []
+        budget_exhausted = False
 
         if not self.origin_ok or self.current_ref_gray is None:
             self._set_state(TrackingState.WAITING_FOR_REFERENCE, "no_origin")
@@ -452,41 +587,127 @@ class ReferenceTracker:
                 reason="no_reference",
                 tracking_state=self.state,
                 pose_mode=PoseMode.UNKNOWN,
+                candidate_log=cand_log,
             )
             return self._snap(m)
 
-        # 1) Current ref, LK first (no wide)
-        t1 = time.monotonic()
-        hit = match_pair(self.matcher, self.current_ref_gray, g, allow_wide=False)
-        attempts += 1
-        breakdown["current_lk_ms"] = 1000.0 * (time.monotonic() - t1)
+        # --- 1) Current reference LK (cheap) ---
+        hit, a = self._try_match(
+            self.current_ref_gray,
+            g,
+            allow_wide=False,
+            ref_id=self.current_ref_id,
+            method="current_lk",
+            budget_deadline=budget_deadline,
+            cand_log=cand_log,
+            breakdown=breakdown,
+            breakdown_key="current_lk_ms",
+        )
+        attempts += a
         method = "current_ref"
         recovered = False
         relative_only = False
+        selected_ref = self.current_ref_id
+        pose_base = self.pose_to_origin
+        ref_linked = self.current_ref_linked
 
-        if hit is None or hit["n"] < self.min_ok or hit["conf_track"] < 0.20:
-            # 2) One wide attempt on current ref if budget allows
+        current_weak = (not self._hit_usable(hit)) or (
+            hit is not None
+            and (
+                hit["n"] < DETERIORATE_INLIERS
+                or float(hit["coverage"]) < MIN_ABS_COVERAGE
+                or float(hit["conf_track"]) < self.degraded_conf
+            )
+        )
+
+        # --- 2) Before expensive wide: try recent absolutely-linked history LK ---
+        if current_weak:
+            for rec in self._linked_history_candidates():
+                if rec.frame_id == self.current_ref_id:
+                    continue  # equivalent to current ref
+                h2, a2 = self._try_match(
+                    rec.gray,
+                    g,
+                    allow_wide=False,
+                    ref_id=rec.frame_id,
+                    method="history_lk",
+                    budget_deadline=budget_deadline,
+                    cand_log=cand_log,
+                    breakdown=breakdown,
+                    breakdown_key="history_lk_ms",
+                )
+                attempts += a2
+                if not self._hit_usable(h2, min_conf=0.25):
+                    continue
+                ok_q, why = self._absolute_quality_ok(h2, self.chain_uncertainty + self._uncertainty_step(h2))
+                cand_log[-1]["decision"] = why
+                if not ok_q:
+                    continue
+                # Prefer history if stronger than current or current unusable.
+                if (not self._hit_usable(hit)) or (
+                    h2["n"] > (hit["n"] if hit else 0) + 2
+                    or float(h2["coverage"]) > (float(hit["coverage"]) if hit else 0) + 0.02
+                ):
+                    hit = h2
+                    method = "history_lk"
+                    recovered = True
+                    selected_ref = rec.frame_id
+                    pose_base = rec.pose_from_origin
+                    ref_linked = True
+                    # Proactive rekey onto this linked frame before adopting current image.
+                    self.current_ref_gray = rec.gray.copy()
+                    self.current_ref_id = rec.frame_id
+                    self.current_ref_t = rec.capture_t
+                    self.pose_to_origin = rec.pose_from_origin
+                    self.current_ref_linked = True
+                    self.soft_rekeys += 1
+                    self.ref_change_reason = f"proactive_rekey_frame_{rec.frame_id}"
+                    break
+
+        # --- 3) Expensive wide on current ref only if still failing and budget remains ---
+        if not self._hit_usable(hit):
             if self._budget_remaining(budget_deadline):
-                t2 = time.monotonic()
-                hit_w = match_pair(self.matcher, self.current_ref_gray, g, allow_wide=True)
-                attempts += 1
-                breakdown["current_wide_ms"] = 1000.0 * (time.monotonic() - t2)
-                if hit_w is not None and hit_w["n"] >= self.min_ok and hit_w["conf_track"] >= 0.20:
-                    hit = hit_w
+                h_w, a_w = self._try_match(
+                    self.current_ref_gray,
+                    g,
+                    allow_wide=True,
+                    ref_id=self.current_ref_id,
+                    method="current_wide",
+                    budget_deadline=budget_deadline,
+                    cand_log=cand_log,
+                    breakdown=breakdown,
+                    breakdown_key="current_wide_ms",
+                )
+                attempts += a_w
+                if self._hit_usable(h_w):
+                    hit = h_w
+                    method = "current_wide"
+                    selected_ref = self.current_ref_id
+                    pose_base = self.pose_to_origin
+                    ref_linked = self.current_ref_linked
+            else:
+                budget_exhausted = True
 
-        if hit is None or hit["n"] < self.min_ok or hit["conf_track"] < 0.20:
+        # --- 4) Origin / history relocalize (prefer cheap LK; skip duplicate origin) ---
+        if not self._hit_usable(hit):
             self._set_state(TrackingState.RELOCALIZING, "current_ref_fail")
             t3 = time.monotonic()
-            hit, method, relative_only = self._relocalize(g, budget_deadline)
-            attempts += 1
-            breakdown["history_ms"] = 1000.0 * (time.monotonic() - t3)
-            recovered = hit is not None
-            # Count only absolute restorations as genuine recoveries.
-            if recovered and not relative_only:
+            hit, method, relative_only, a_r, selected_ref, pose_base = self._relocalize(
+                g, budget_deadline, cand_log, breakdown
+            )
+            attempts += a_r
+            breakdown["history_ms"] = breakdown.get("history_ms", 0.0) + 1000.0 * (time.monotonic() - t3)
+            recovered = hit is not None and not relative_only
+            if recovered:
                 self.recovered_matches += 1
+                ref_linked = True
+            if not self._budget_remaining(budget_deadline):
+                budget_exhausted = True
 
         t_proc1 = time.monotonic()
         breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+        breakdown["budget_left_ms"] = self._budget_left_ms(budget_deadline)
+        self.last_candidate_log = list(cand_log)
 
         if hit is None:
             self.consecutive_failures += 1
@@ -505,39 +726,74 @@ class ReferenceTracker:
                 reference_id=self.current_ref_id,
                 reference_age_ms=1000.0 * max(0.0, capture_t - self.current_ref_t),
                 match_method=method,
-                reason="match_failed",
+                reason="match_failed_budget" if budget_exhausted else "match_failed",
                 tracking_state=self.state,
                 pose_mode=PoseMode.UNKNOWN,
                 absolute_to_origin=False,
                 match_attempts=attempts,
                 latency_breakdown_ms=breakdown,
+                candidate_log=cand_log,
+                budget_exhausted=budget_exhausted,
+                selected_ref_id=selected_ref,
+                chain_depth=self.chain_depth,
+                chain_uncertainty=self.chain_uncertainty,
             )
             self.history.append(FrameRecord(frame_id=fid, capture_t=capture_t, gray=g.copy()))
             return self._snap(m)
 
         local_pose: SimilarityPose = hit["pose"]
-        if relative_only or not self.current_ref_linked:
-            # Relative-only: report local delta; not absolute PD
+        step_u = self._uncertainty_step(hit)
+        if relative_only or not ref_linked:
             x_out, y_out, s_out = local_pose.as_xy_s()
             pose_mode = PoseMode.RELATIVE
             absolute = False
             composed = None
             self.linked_to_origin = False
+            abs_reason = "relative_only"
         else:
-            # Rematching an absolutely-anchored current ref restores the chain.
-            self.linked_to_origin = True
-            composed = self.pose_to_origin.compose(local_pose)
-            x_out, y_out, s_out = composed.as_xy_s()
-            pose_mode = PoseMode.ABSOLUTE
-            absolute = True
+            composed = pose_base.compose(local_pose)
+            ok_q, abs_reason = self._absolute_quality_ok(hit, self.chain_uncertainty + step_u)
+            if not ok_q:
+                # Downgrade — do not claim absolute on sparse geometry.
+                x_out, y_out, s_out = local_pose.as_xy_s()
+                pose_mode = PoseMode.RELATIVE
+                absolute = False
+                composed = None
+                self.linked_to_origin = False
+                relative_only = True
+                cand_log.append({"ref_id": selected_ref, "method": method, "decision": abs_reason})
+            else:
+                self.linked_to_origin = True
+                x_out, y_out, s_out = composed.as_xy_s()
+                pose_mode = PoseMode.ABSOLUTE
+                absolute = True
 
         conf_track = float(hit["conf_track"])
-        if conf_track < self.degraded_conf:
+        if not absolute:
+            self._set_state(TrackingState.DEGRADED, abs_reason)
+        elif conf_track < self.degraded_conf:
             self._set_state(TrackingState.DEGRADED, "low_confidence")
         else:
             self._set_state(TrackingState.TRACKING, "match_ok")
 
+        theta = float(local_pose.theta)
+        dtheta = 0.0
+        if self._prev_theta_rad is not None:
+            dtheta = float(np.degrees(theta - self._prev_theta_rad))
+        self._prev_theta_rad = theta
+
+        # Correction-channel suppress notes (diagnostic only; no speculative pitch from rotation).
+        suppress = []
+        if absolute and abs(float(np.degrees(composed.theta if composed else theta))) > 8.0:
+            suppress.append("large_image_rotation_may_mimic_translation")
+        if abs(s_out - 1.0) < 0.01 and abs(y_out) > 15:
+            suppress.append("y_motion_with_stable_scale_ambiguous_altitude")
+
         self.consecutive_failures = 0
+        # Decay uncertainty on strong absolute LK locks; only grow on rekeys (below).
+        if absolute and not hit.get("wide") and hit["n"] >= self.soft_rekey_below:
+            self.chain_uncertainty = max(0.0, self.chain_uncertainty * 0.85 - 0.05)
+
         m = Measurement(
             valid=True,
             x=float(x_out),
@@ -549,9 +805,9 @@ class ReferenceTracker:
             process_end=t_proc1,
             frame_id=fid,
             measurement_id=mid,
-            reference_id=self.current_ref_id,
+            reference_id=selected_ref,
             reference_age_ms=1000.0 * max(0.0, capture_t - self.current_ref_t),
-            match_method=hit["method"] + (f"+{method}" if recovered else ""),
+            match_method=hit["method"] + (f"+{method}" if recovered or method not in ("current_ref", "current_wide") else ""),
             inlier_count=int(hit["n"]),
             spatial_coverage=float(hit["coverage"]),
             reprojection_error=float(hit["reproj"]),
@@ -561,18 +817,26 @@ class ReferenceTracker:
             conf_track=conf_track,
             absolute_to_origin=absolute,
             pose_mode=pose_mode,
-            reason="recovered_relative" if relative_only else ("recovered" if recovered else "ok"),
+            reason=("recovered_relative" if relative_only else ("recovered" if recovered else "ok")),
             tracking_state=self.state,
             match_attempts=attempts,
             latency_breakdown_ms=breakdown,
+            theta_rad=theta,
+            theta_deg=float(np.degrees(theta)),
+            dtheta_deg=dtheta,
+            chain_depth=self.chain_depth,
+            chain_uncertainty=self.chain_uncertainty,
+            candidate_log=cand_log,
+            budget_exhausted=budget_exhausted,
+            selected_ref_id=selected_ref,
+            suppress_reasons=",".join(suppress),
         )
         if absolute:
             self.last_valid = m
             self.last_valid_t = capture_t
 
-        # Soft rekey: advance current ref when thin inliers OR large local motion,
-        # keeping an absolute chain without forcing a match back to a distant origin.
-        # Never soft-rekey onto a wide-only match (high false-lock risk).
+        # Soft rekey onto current frame when LK absolute is healthy but thinning / moving.
+        # Never soft-rekey onto wide-only matches.
         large_motion = abs(local_pose.tx) > 25.0 or abs(local_pose.ty) > 25.0
         if (
             absolute
@@ -586,6 +850,8 @@ class ReferenceTracker:
             self.current_ref_id = fid
             self.current_ref_t = capture_t
             self.current_ref_linked = True
+            self.chain_depth += 1
+            self.chain_uncertainty = min(MAX_CHAIN_UNCERTAINTY, self.chain_uncertainty + step_u)
             self.soft_rekeys += 1
             self.ref_change_reason = (
                 "soft_rekey_thin_inliers" if hit["n"] < self.soft_rekey_below else "soft_rekey_large_motion"
@@ -603,16 +869,34 @@ class ReferenceTracker:
         return self._snap(m)
 
     def _relocalize(
-        self, g: np.ndarray, budget_deadline: float
-    ) -> Tuple[Optional[Dict[str, Any]], str, bool]:
-        """Try origin, then recent history (including immediately previous frame).
-
-        Returns (hit, method, relative_only). Prefer absolute restoration; never
-        promote an unlinked history match to absolute.
-        """
-        # 0) Rematch original reference while budget remains (restores ABSOLUTE).
-        if self.origin_gray is not None and self._budget_remaining(budget_deadline):
-            hit = match_pair(self.matcher, self.origin_gray, g, allow_wide=False)
+        self,
+        g: np.ndarray,
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+    ) -> Tuple[Optional[Dict[str, Any]], str, bool, int, int, SimilarityPose]:
+        """Origin then linked history. Returns hit, method, relative_only, attempts, ref_id, pose_base."""
+        attempts = 0
+        pose_base = self.pose_to_origin
+        # Origin rematch — skip if origin image is identical to current reference.
+        origin_is_current = (
+            self.origin_gray is not None
+            and self.current_ref_gray is not None
+            and self.origin_id == self.current_ref_id
+        )
+        if self.origin_gray is not None and not origin_is_current:
+            hit, a = self._try_match(
+                self.origin_gray,
+                g,
+                allow_wide=False,
+                ref_id=self.origin_id,
+                method="origin_lk",
+                budget_deadline=budget_deadline,
+                cand_log=cand_log,
+                breakdown=breakdown,
+                breakdown_key="origin_lk_ms",
+            )
+            attempts += a
             if (
                 hit is not None
                 and hit["n"] >= self.min_ok
@@ -621,32 +905,60 @@ class ReferenceTracker:
                 and abs(hit["y"]) <= 120
                 and 0.5 <= hit["s"] <= 2.0
             ):
-                self.current_ref_gray = self.origin_gray.copy()
-                self.current_ref_id = self.origin_id
-                self.current_ref_t = self.origin_t
-                self.pose_to_origin = SimilarityPose()
-                self.linked_to_origin = True
-                self.current_ref_linked = True
-                self.ref_change_reason = "relocalize_via_origin"
-                return hit, "origin_relocalize", False
+                ok_q, why = self._absolute_quality_ok(hit, 0.0)
+                cand_log[-1]["decision"] = why
+                if ok_q:
+                    self.current_ref_gray = self.origin_gray.copy()
+                    self.current_ref_id = self.origin_id
+                    self.current_ref_t = self.origin_t
+                    self.pose_to_origin = SimilarityPose()
+                    self.linked_to_origin = True
+                    self.current_ref_linked = True
+                    self.chain_depth = 0
+                    self.chain_uncertainty = 0.0
+                    self.ref_change_reason = "relocalize_via_origin"
+                    return hit, "origin_relocalize", False, attempts, self.origin_id, SimilarityPose()
+        elif origin_is_current:
+            self._log_attempt(
+                cand_log,
+                ref_id=self.origin_id,
+                method="origin_lk",
+                dt_ms=0.0,
+                budget_left_ms=self._budget_left_ms(budget_deadline),
+                hit=None,
+                decision="skipped_origin_eq_current",
+            )
 
-        # Current frame NOT yet in history — newest-first (fixes former [:-1] bug).
         recent = list(reversed(self.history))[:HISTORY_FALLBACK_MAX]
-        # Prefer absolutely-linked candidates before unknown ones.
         candidates = [r for r in recent if r.linked_to_origin] + [
             r for r in recent if not r.linked_to_origin
         ]
         for rec in candidates:
-            if not self._budget_remaining(budget_deadline):
-                break
-            hit = match_pair(
-                self.matcher, rec.gray, g, allow_wide=HISTORY_ALLOW_WIDE
+            if rec.frame_id == self.current_ref_id:
+                continue
+            hit, a = self._try_match(
+                rec.gray,
+                g,
+                allow_wide=HISTORY_ALLOW_WIDE,
+                ref_id=rec.frame_id,
+                method="history_reloc_lk",
+                budget_deadline=budget_deadline,
+                cand_log=cand_log,
+                breakdown=breakdown,
+                breakdown_key="history_reloc_ms",
             )
+            attempts += a
             if hit is None or hit["n"] < self.min_ok or hit["conf_track"] < 0.30:
                 continue
             if abs(hit["x"]) > 120 or abs(hit["y"]) > 120 or hit["s"] < 0.5 or hit["s"] > 2.0:
                 continue
             if rec.linked_to_origin and rec.pose_from_origin is not None:
+                ok_q, why = self._absolute_quality_ok(
+                    hit, self.chain_uncertainty + self._uncertainty_step(hit)
+                )
+                cand_log[-1]["decision"] = why
+                if not ok_q:
+                    continue
                 self.current_ref_gray = rec.gray.copy()
                 self.current_ref_id = rec.frame_id
                 self.current_ref_t = rec.capture_t
@@ -654,12 +966,11 @@ class ReferenceTracker:
                 self.linked_to_origin = True
                 self.current_ref_linked = True
                 self.ref_change_reason = f"relocalize_via_frame_{rec.frame_id}"
-                return hit, "history_relocalize", False
-            # Unlinked history: one-shot RELATIVE measurement only.
-            # Do NOT adopt as current_ref — that would permanently demote ABSOLUTE.
+                return hit, "history_relocalize", False, attempts, rec.frame_id, rec.pose_from_origin
             self.ref_change_reason = f"relative_only_via_frame_{rec.frame_id}"
-            return hit, "history_relative_only", True
-        return None, "relocalize_failed", True
+            cand_log[-1]["decision"] = "accept_relative_only"
+            return hit, "history_relative_only", True, attempts, rec.frame_id, pose_base
+        return None, "relocalize_failed", True, attempts, self.current_ref_id, pose_base
 
     def clear_origin(self) -> None:
         with self._lock:
