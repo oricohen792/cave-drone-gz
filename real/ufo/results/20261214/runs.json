@@ -8750,5 +8750,117 @@
   ],
   "log": "20261214/20261214-142647-hop-log.json",
   "flow_video": "20261214/20261214-142647-hop-refnow.mp4"
+ },
+ {
+  "id": "20261214-143326-manual",
+  "when": "2026-12-14 14:33:25",
+  "program": "manual",
+  "commit": "a657a1e4",
+  "label": "a657a1e4 | 14/12 14:28 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה | thr +40  roll -15  pitch -25  yaw +0  1 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "שגיאה בקוד: FileExistsError(17, 'Cannot create a file when that file already exists')",
+  "held": "",
+  "params": {
+   "thr": 40,
+   "roll": -15,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 1.0
+  },
+  "airtime": 5.1,
+  "csv": "20261214/20261214-143326-manual.csv",
+  "reference": "20261214/20261214-143326-manual-reference.jpg",
+  "log": "20261214/20261214-143326-manual-log.json"
+ },
+ {
+  "id": "20261214-143326-manual",
+  "when": "2026-12-14 14:33:25",
+  "program": "manual",
+  "commit": "a657a1e4",
+  "label": "a657a1e4 | 14/12 14:28 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה | thr +40  roll -15  pitch -25  yaw +0  1 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "",
+  "params": {
+   "thr": 40,
+   "roll": -15,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 1.0
+  },
+  "airtime": 6.9,
+  "video": "20261214/20261214-143326-manual.mp4",
+  "csv": "20261214/20261214-143326-manual.csv",
+  "reference": "20261214/20261214-143326-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-143326-manual-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-143326-manual-log.json",
+  "flow_video": "20261214/20261214-143326-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-143401-manual",
+  "when": "2026-12-14 14:34:00",
+  "program": "manual",
+  "commit": "a657a1e4",
+  "label": "a657a1e4 | 14/12 14:28 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה | thr +120  roll -15  pitch -25  yaw +0  1 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "",
+  "params": {
+   "thr": 120,
+   "roll": -15,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 1.0
+  },
+  "airtime": 7.0,
+  "video": "20261214/20261214-143401-manual.mp4",
+  "csv": "20261214/20261214-143401-manual.csv",
+  "reference": "20261214/20261214-143401-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-143401-manual-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-143401-manual-log.json",
+  "flow_video": "20261214/20261214-143401-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-143413-manual",
+  "when": "2026-12-14 14:34:12",
+  "program": "manual",
+  "commit": "a657a1e4",
+  "label": "a657a1e4 | 14/12 14:28 | ערכים קבועים מהדף: ARM, ואז thr / roll / pitch / yaw קבועים כל הטיסה, גז 0, כיבוי. בלי ניתוח תמונה | thr +120  roll -15  pitch -25  yaw +0  1 s",
+  "secs": 0,
+  "trim": 0,
+  "result": "done",
+  "held": "",
+  "params": {
+   "thr": 120,
+   "roll": -15,
+   "pitch": -25,
+   "yaw": 0,
+   "secs": 1.0
+  },
+  "airtime": 7.0,
+  "video": "20261214/20261214-143413-manual.mp4",
+  "csv": "20261214/20261214-143413-manual.csv",
+  "reference": "20261214/20261214-143413-manual-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-143413-manual-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-143413-manual-log.json",
+  "flow_video": "20261214/20261214-143413-manual-refnow.mp4"
  }
 ]
