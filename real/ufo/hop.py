@@ -1,14 +1,67 @@
-"""Run option "hop": up for a second and down.
+"""Run option "hop": fixed motors, one second up, then down. No picture analysis at all, no takeoff program.
 
-Takeoff with the drone's takeoff flag (it climbs by itself, ~2.8-4.5 s after the flag), then HOP_HOLD_S seconds in the
-air with every channel at center, then land flag, throttle 0, motors off. Filmed, with the picture motion added up
-frame to frame and the sharpness in the black box (same recording as "lift"). Its own file = its own commit.
+1. ARM by the throttle gesture that works (Yaron's, 14/12): throttle 0 for 1 s, 255 for 0.35 s, 128 for 1 s.
+2. Throttle fixed at 128 + HOP_THR for HOP_S seconds, every other channel at center (up).
+3. Throttle 0 for DOWN_S seconds (down), then motors off.
+The video is only filmed, and the black box has only what was sent (t, phase, roll, pitch, thr, yaw).
+SPACE = motors off at any moment. Its own file = its own commit.
 """
-import chancheck
+import csv, os, time
 
-HOP_HOLD_S = 1.0
-PLAN = [("climb", {}, chancheck.CLIMB_WAIT_S), ("hold", {}, HOP_HOLD_S)]
+import cv2
+
+from rise10 import note
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARM = [("arm_low", 0, 1.0), ("arm_high", 255, 0.35), ("arm_center", 128, 1.0)]   # absolute throttle bytes
+HOP_THR = 40          # +40 over center lifted it in Yaron's flights today
+HOP_S = 1.0
+DOWN_S = 1.5
 
 
 def fly(drone, video, msvcrt):
-    return chancheck.fly(drone, video, msvcrt, steps=PLAN, tag="lift")
+    out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-hop")
+    os.makedirs(os.path.join(out, "frames"))
+    log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
+    log.writerow("t phase ok x y s n rekeys roll pitch thr yaw".split())
+    vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
+    steps = ARM + [("up", 128 + HOP_THR, HOP_S), ("down", 0, DOWN_S)]
+    note(f"hop: ARM (throttle 0, 255, 128), then throttle +{HOP_THR} for {HOP_S}s, then throttle 0 for {DOWN_S}s, "
+         f"motors off. No picture analysis.")
+    t0, last, frame_i, reason = time.time(), None, 0, None
+    for name, thr, dur in steps:
+        with drone.lock:
+            drone.active = True
+            drone.sticks.update(roll=128, pitch=128, yaw=128, thr=thr)
+        note(f"hop: {name} thr={thr} at t={time.time() - t0:.2f}s")
+        ts = time.time()
+        while time.time() - ts < dur:
+            if msvcrt is not None and msvcrt.kbhit():
+                if msvcrt.getch() == b" ":
+                    drone.emergency(); note("SPACE: motors off"); time.sleep(1.6); vw.release()
+                    return "stop", out
+                reason = "key: land"
+            fr = video.frame
+            if fr is not None and fr is not last:
+                last = fr
+                small = cv2.resize(fr, (320, 240))
+                vw.write(small)
+                frame_i += 1
+                t = time.time() - t0
+                cv2.imwrite(os.path.join(out, "frames", f"{frame_i:05d}_t{t:07.2f}.jpg"), small)
+                if frame_i == 1:
+                    cv2.imwrite(os.path.join(out, "reference.jpg"), small)
+                log.writerow([f"{t:.2f}", name, "", "", "", "", "", "", 0, 0, thr - 128, 0])
+            time.sleep(0.01)
+            if reason:
+                break
+        if reason:
+            break
+    with drone.lock:
+        drone.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+    time.sleep(0.5)
+    drone.emergency(); time.sleep(1.6)
+    vw.release()
+    end = reason or "hop done"
+    note(f"hop end: {end} | black box: {out}")
+    return end, out
