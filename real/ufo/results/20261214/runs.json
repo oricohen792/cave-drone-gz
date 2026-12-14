@@ -709,5 +709,21 @@
   "csv": "20261214/20261214-101838-wallhover.csv",
   "reference": "20261214/20261214-101838-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-101838-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-102139-wallhover",
+  "when": "2026-12-14 10:21:38",
+  "program": "2ff606e",
+  "commit": "2ff606e",
+  "label": "2ff606e | 14/12 10:21 | ירון | Restore default pitch-trim lean-back to -30.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 13.7,
+  "video": "20261214/20261214-102139-wallhover.mp4",
+  "csv": "20261214/20261214-102139-wallhover.csv",
+  "reference": "20261214/20261214-102139-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-102139-wallhover-flow.mp4"
  }
 ]
