@@ -15,7 +15,8 @@ from rise10 import note
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARM = [("arm_low", 0, 1.0), ("arm_high", 255, 0.35), ("arm_center", 128, 1.0)]   # absolute throttle bytes
 DOWN_S = 1.5
-LIMITS = dict(thr=(-127, 127), roll=(-60, 60), pitch=(-60, 60), yaw=(-60, 60), secs=(0.2, 5.0))
+# No limits of our own (Ori): only the channel's own range (byte 0..255 = offset -128..127) and a positive time
+LIMITS = dict(thr=(-128, 127), roll=(-128, 127), pitch=(-128, 127), yaw=(-128, 127), secs=(0.05, 1e9))
 
 
 def clean(params):
