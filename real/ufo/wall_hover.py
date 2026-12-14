@@ -338,11 +338,11 @@ def fence(m, min_ok):
 
 # Armed: slow thr ramp until picture-y moves (left the floor); coast briefly, then ease to hover.
 # Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
-CLIMB_START = 25  # gentler than 40 — was overshooting on +55
-CLIMB_STEP = 2  # +2 every step (was +3)
-CLIMB_STEP_S = 0.25  # slower than 0.15 s
-CLIMB_GIVE_UP = 18.0  # more time to find lift at a soft ramp
-Y_CLIMB_PX = 10  # picture-down vs t0 this far => climb started (change in y)
+CLIMB_START = 8  # minimum useful thr; 25 was still shoving into the wall
+CLIMB_STEP = 1  # +1 per step — creep up until picture-y moves
+CLIMB_STEP_S = 0.40  # slower than 0.25 s
+CLIMB_GIVE_UP = 35.0  # soft ramp needs more wall-clock/ramp-time to find lift
+Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
 LIFT_PX = 20  # stronger y move => definitely left the floor
 HOVER_BELOW = 8  # hover_thr = liftoff_ramp - HOVER_BELOW (mild cut, not a slam)
 STOP_CLIMB_AFTER_S = 0.5  # after y-change seen, hold ramp this long then ease off
