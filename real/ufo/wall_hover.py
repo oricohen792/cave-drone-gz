@@ -361,7 +361,7 @@ TAKEOFF_PITCH_GAIN = 2.0  # multiply PD pitch correction beyond pitch_bias (s ch
 TAKEOFF_ROLL_LIMIT = 35  # was 70
 CLOSE_ROLL_LIMIT = 12  # while closing hard: almost no roll — pitch owns the wall fight
 TAKEOFF_CLOSE_STEP = 8  # faster pitch-back steps while still ignoring y
-DEBUG_ROLL_ZERO = True  # debug: force roll stick to 0 always (ignore PD / takeoff / close caps)
+DEBUG_ROLL_ZERO = False  # debug: set True to force roll stick to 0 always
 
 
 def frame_to_frame_shift(rise, prev_gray, frame):
