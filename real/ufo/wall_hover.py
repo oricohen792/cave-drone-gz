@@ -623,7 +623,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 if t_rel >= CLIMB_GIVE_UP:
                     reason = f"no liftoff in {CLIMB_GIVE_UP:.0f}s (throttle reached {ramp:+d})"
             elif now < climb_t + STOP_CLIMB_AFTER_S:
-                thr = ramp  # hold last climb thr for 1 s of going up
+                thr = ramp  # hold last climb thr for STOP_CLIMB_AFTER_S
                 phase = "coast_climb"
             else:
                 if not stopping:
