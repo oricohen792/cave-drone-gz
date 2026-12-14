@@ -33,7 +33,8 @@ OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סי�
 
         "orb": "שלנו: נעילה באוויר, ORB (rise10)",
         "dir": "בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr",
-        "lift": "כמו ההרמה ביד: המראה, 8 שניות במקום בלי שום תיקון (כל הערוצים באמצע), נחיתה. מודד תזוזה מתמונה לתמונה"}
+        "lift": "כמו ההרמה ביד: המראה, 8 שניות במקום בלי שום תיקון (כל הערוצים באמצע), נחיתה. מודד תזוזה מתמונה לתמונה",
+        "hop": "קפיצה: המראה, שנייה אחת באוויר בלי תיקון, נחיתה"}
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
@@ -156,7 +157,7 @@ def auto_refresh():
                 pass
 
 
-OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "lift.py"}
+OUR_FILES = {"ref": "ref_hover.py", "refy": "ref_hover.py", "refa": "ref_hover.py", "refya": "ref_hover.py", "orb": "rise10.py", "dir": "chancheck.py", "lift": "lift.py", "hop": "hop.py"}
 our_sha, our_time = {}, {}
 
 
@@ -354,7 +355,7 @@ def run_flight(program):
         secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
     elif program == "orb":
         secs, trim = rise10.HOVER_DEFAULT_S, 0                  # rise10 main(): --hover, --pitch-trim 0
-    elif program in ("dir", "lift"):
+    elif program in ("dir", "lift", "hop"):
         secs, trim = 0, 0                                       # chancheck: fixed plan
     else:
         mod, src = load_commit(program)
@@ -392,6 +393,9 @@ def _run_code(program, entry, mod, src, secs, trim):
         elif program == "lift":
             import lift
             reason, out_dir = lift.fly(drone, video, keys)
+        elif program == "hop":
+            import hop
+            reason, out_dir = hop.fly(drone, video, keys)
         else:                                    # as in its main(): controller, matcher, run_loop, then its landing
             ctrl = mod.WallHoverControl(pitch_bias=trim, trim=mod.load_trim())
             kw = {"settle": code_default(src, "--settle", 2.0)} if "--settle" in src else {}
@@ -642,22 +646,32 @@ function runRow(x,i){
 }
 function pickProg(k){                                    // choose the program to run, and open / close its runs
  if(isRunning) return;
- const sel=$('prog'); if([...sel.options].some(o=>o.value===k)){ sel.value=k; userPicked=true; }
+ const sel=$('prog'); const p=PROGS.find(p=>progKey(p)===k||p.key===k);
+ if(p&&[...sel.options].some(o=>o.value===p.key)){ sel.value=p.key; userPicked=true; }
  openP=(openP===k)?null:k; if(mode==='replay') live(); drawProgs();
 }
+// a run belongs to the exact version it ran on: program + commit (one commit = one program)
+const OURS_KEYS=()=>new Set(PROGS.filter(p=>p.who==='שלנו').map(p=>p.key));
+const pCommit=p=>String(p.sha||'').split(' ')[0];
+const ours=x=>OURS_KEYS().has(x.program)||/^[a-z]+$/.test(x.program);
+const sameC=(a,b)=>{ a=String(a||'').replace('+',''); b=String(b||'').replace('+',''); return !!a&&!!b&&(a.startsWith(b)||b.startsWith(a)); };
+const belongs=(x,p)=>x.program===p.key&&(p.who!=='שלנו'||sameC(x.commit,pCommit(p)));   // commit numbers grow longer over time
+const runKey=x=>ours(x)?x.program+'@'+String(x.commit||'').replace('+','').slice(0,7):x.program;
+const progKey=p=>p.who==='שלנו'?p.key+'@'+pCommit(p).replace('+','').slice(0,7):p.key;
 function drawProgs(){
- const rows=PROGS.slice(), known=new Set(rows.map(p=>p.key));
- RUNS.forEach(x=>{ if(!known.has(x.program)){ known.add(x.program); rows.push({key:x.program,sha:x.commit||x.program,time:'',epoch:0,who:'',desc:x.label,old:true}); } });
+ const rows=PROGS.map(p=>Object.assign({},p,{rk:progKey(p)})), known=new Set(rows.map(p=>p.rk));
+ RUNS.forEach(x=>{ const k=runKey(x); if(!rows.some(p=>!p.old&&belongs(x,p))&&!known.has(k)){ known.add(k);
+   rows.push({key:x.program,rk:k,sha:x.commit||x.program,time:(x.when||'').slice(5,16).replace('-','/'),epoch:0,who:'',desc:x.label,old:true}); } });
  const sel=$('prog').value;
  $('selp').textContent=(()=>{ const p=rows.find(p=>p.key===sel); return p?('נבחרה: '+p.sha+' | '+p.time+' | '+p.who+' | '+p.desc):''; })();
  let h='';
  rows.forEach(p=>{
-  const rr=RUNS.map((x,i)=>[x,i]).filter(([x])=>x.program===p.key);
+  const rr=RUNS.map((x,i)=>[x,i]).filter(([x])=>p.old?runKey(x)===p.rk&&!PROGS.some(q=>belongs(x,q)):belongs(x,p));
   const best=rr.length?Math.max(...rr.map(([x])=>held(x))):0, last=rr.length?rr[rr.length-1][0]:null;
   const canRun=!p.old;
-  h+='<tr class="pr'+(p.key===sel&&canRun?' sel':'')+'" data-k="'+esc(p.key)+'" onclick="pickProg(this.dataset.k)"><td class="num">'+(openP===p.key?'▾ ':'▸ ')+esc(p.sha)+'</td><td class="num">'+esc(p.time)+'</td><td>'+esc(p.who)+'</td><td>'+esc(p.desc)+(p.old?' <span class="mixnote">(גרסה ישנה, להיסטוריה)</span>':'')+'</td>'+
+  h+='<tr class="pr'+(p.key===sel&&canRun?' sel':'')+'" data-k="'+esc(p.rk)+'" onclick="pickProg(this.dataset.k)"><td class="num">'+(openP===p.rk?'▾ ':'▸ ')+esc(p.sha)+'</td><td class="num">'+esc(p.time)+'</td><td>'+esc(p.who)+'</td><td>'+esc(p.desc)+(p.old?' <span class="mixnote">(גרסה ישנה, להיסטוריה)</span>':'')+'</td>'+
      '<td class="num">'+rr.length+'</td><td class="num">'+(rr.length?best.toFixed(1)+'s':'')+'</td><td>'+(last?esc(last.result):'')+'</td></tr>';
-  if(openP===p.key){
+  if(openP===p.rk){
    h+= rr.length?'<tr class="rh"><td></td><td>מתי</td><td>איך נגמר</td><td>החזיק</td><td colspan="3">קבצים</td></tr>'+rr.slice().reverse().map(([x,i])=>runRow(x,i)).join('')
               :'<tr class="rh"><td></td><td colspan="6">עוד לא הורצה</td></tr>';
   }
