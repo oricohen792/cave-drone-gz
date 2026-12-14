@@ -16685,5 +16685,36 @@
   },
   "log": "20261214/20261214-191903-manual-log.json",
   "flow_video": "20261214/20261214-191903-manual-refnow.mp4"
+ },
+ {
+  "id": "20261214-193954-takeoffcal",
+  "when": "2026-12-14 19:39:53",
+  "program": "78a89787",
+  "commit": "78a89787",
+  "label": "78a89787 | 14/12 19:32 | ירון | Replace takeoff calibration binary search with ascending +20..+60 staircase.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "landed:observe window 3.0s complete (probe=+20)",
+  "held": "",
+  "airtime": 16.5,
+  "video": "20261214/20261214-193954-takeoffcal.mp4",
+  "csv": "20261214/20261214-193954-takeoffcal.csv",
+  "reference": "20261214/20261214-193954-takeoffcal-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-193954-takeoffcal-ref00.jpg"
+   ]
+  ],
+  "timing": {
+   "decisions": 56,
+   "per_s": 17.8,
+   "gap_med_ms": 60,
+   "gap_p90_ms": 80,
+   "age_med_ms": 0,
+   "age_p95_ms": 0
+  },
+  "log": "20261214/20261214-193954-takeoffcal-log.json",
+  "flow_video": "20261214/20261214-193954-takeoffcal-refnow.mp4"
  }
 ]
