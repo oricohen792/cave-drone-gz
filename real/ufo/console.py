@@ -560,8 +560,6 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 <div class="live">
  <div><img id="cam" alt="וידאו חי מהרחפן"><div id="rvbox" style="position:relative"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
  <canvas id="rvo" style="display:none;position:absolute;left:0;top:0;pointer-events:none"></canvas></div>
- <div id="rref" style="display:none;margin-top:6px"><div class="mixnote">תמונת הייחוס שהתוכנית השתמשה בה ברגע הזה (מהתמונות שהיא שמרה): <span id="rreft"></span></div>
-  <img id="refimg" style="width:50%;border-radius:8px;border:2px solid #3ccf5a"></div>
  <div id="rctl" class="rctl" style="display:none" dir="ltr">
   <button class="sec" onclick="seek(-1)" title="שנייה אחורה (Shift+←)">⏪ 1s</button>
   <button class="fr" onclick="step(-1)" title="תמונה אחורה (←)">◀ frame</button>
@@ -571,13 +569,17 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <select id="rspd" onchange="setSpeed(this.value)" title="מהירות"><option value="f1">תמונה בשנייה</option><option value="f2">2 תמונות בשנייה</option><option value="f5">5 תמונות בשנייה</option><option value="0.1">x0.1</option><option value="0.25">x0.25</option><option value="0.5">x0.5</option><option value="1" selected>x1</option><option value="2">x2</option></select>
   <input id="rpos" type="range" min="0" max="1000" value="0" style="flex:1;width:auto" oninput="const v=$('rv'); if(isFinite(v.duration)) v.currentTime=this.value/1000*v.duration">
   <span id="rtime" class="num" style="min-width:90px"></span>
- </div></div>
+ </div>
+  <div id="decs" style="display:none"><h2 style="margin-top:8px;font-size:15px">ההחלטות האחרונות של הקוד</h2><div id="decsum" class="mixnote"></div>
+   <table class="dt" dir="ltr"><thead><tr><th>t (s)</th><th>gap ms</th><th>phase</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>proc ms</th><th>age ms</th></tr></thead><tbody id="decrows"></tbody></table></div>
+ <div id="rref" style="display:none;margin-top:6px"><div class="mixnote">תמונת הייחוס שהתוכנית השתמשה בה ברגע הזה (מהתמונות שהיא שמרה): <span id="rreft"></span></div>
+  <img id="refimg" style="width:50%;border-radius:8px;border:2px solid #3ccf5a"></div>
+</div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
   <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
-  <div id="decs" style="display:none"><h2 style="margin-top:10px">ההחלטות האחרונות של הקוד</h2><div id="decsum" class="mixnote"></div>
-   <table class="dt" dir="ltr"><thead><tr><th>t (s)</th><th>gap ms</th><th>phase</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>proc ms</th><th>age ms</th></tr></thead><tbody id="decrows"></tbody></table></div>
+
   <div id="log"></div></div>
 </div>
 <div class="card" id="mancard" style="margin-top:10px"><h2>הטסה בערכים קבועים</h2>
