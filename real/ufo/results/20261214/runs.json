@@ -533,5 +533,21 @@
   "csv": "20261214/20261214-091521-wallhover.csv",
   "reference": "20261214/20261214-091521-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-091521-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-092535-wallhover",
+  "when": "2026-12-14 09:25:34",
+  "program": "0a98265",
+  "commit": "0a98265",
+  "label": "0a98265 | ירון | 14/12 09:24 | Cut climb 0.5s after upward vy is seen (was 1s).",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "key: land",
+  "held": "4.8s/120s",
+  "airtime": 18.2,
+  "video": "20261214/20261214-092535-wallhover.mp4",
+  "csv": "20261214/20261214-092535-wallhover.csv",
+  "reference": "20261214/20261214-092535-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-092535-wallhover-flow.mp4"
  }
 ]
