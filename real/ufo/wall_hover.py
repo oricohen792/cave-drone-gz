@@ -7,7 +7,7 @@ the current frame becomes the new reference (hard re-anchor) and control continu
 Takeoff: ARM, ramp thr until picture-y moves (Y_CLIMB_PX from t0 or live match); freeze thr
 while still closing on the wall; coast 0.5s after y-move, then ease hover_thr=ramp-HOVER_BELOW.
 Default pitch-trim -60 (lean back). If the picture grows (closing), keep raising pitch-back
-until scale backs off; while closing hard, do not raise thr further.
+until scale backs off; while closing hard, hold thr and cap roll (pitch owns the wall).
 When armed, after altitude re-lock thr is centered on liftoff_ramp - HOVER_BELOW. Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
@@ -357,10 +357,12 @@ CLOSE_STEP_S = 0.12
 CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias -60
 CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push-back working
 CLOSE_VS_RELIEF = -0.08  # or scale rate clearly shrinking
-# During takeoff (ignore_y): fight wall/side drift harder — y is owned by the thr ramp.
-TAKEOFF_ROLL_GAIN = 2.0  # multiply PD roll (x channel)
+# During takeoff (ignore_y): keep pitch aggressive; do NOT slam roll (100428: roll +70
+# with x→+54 while pitch already −90 and thr low — sideways thrash into the wall).
+TAKEOFF_ROLL_GAIN = 1.0  # was 2.0 — lateral 2× was overpowering
 TAKEOFF_PITCH_GAIN = 2.0  # multiply PD pitch correction beyond pitch_bias (s channel)
-TAKEOFF_ROLL_LIMIT = 70
+TAKEOFF_ROLL_LIMIT = 35  # was 70
+CLOSE_ROLL_LIMIT = 12  # while closing hard: almost no roll — pitch owns the wall fight
 TAKEOFF_CLOSE_STEP = 8  # faster pitch-back steps while still ignoring y
 
 
@@ -538,10 +540,15 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 x_cmd, y_cmd, s_cmd = m["x"], (0.0 if ignore_y else m["y"]), m["s"]
                 (roll, pitch, thr), info = ctrl.step(x_cmd, y_cmd, s_cmd, dt)
                 if ignore_y:
-                    # More aggressive x/s while altitude is left to the thr climb/stop path.
+                    # Pitch harder for wall distance; roll capped gently (not 2×/±70).
                     bias = int(ctrl.pitch_bias)
                     pitch_corr = pitch - bias
-                    roll = int(max(-TAKEOFF_ROLL_LIMIT, min(TAKEOFF_ROLL_LIMIT, roll * TAKEOFF_ROLL_GAIN)))
+                    roll = int(
+                        max(
+                            -TAKEOFF_ROLL_LIMIT,
+                            min(TAKEOFF_ROLL_LIMIT, int(roll * TAKEOFF_ROLL_GAIN)),
+                        )
+                    )
                     pitch = int(max(-90, min(90, bias + pitch_corr * TAKEOFF_PITCH_GAIN)))
                 if alt_locked:
                     reason = fence(
@@ -707,6 +714,15 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             thr_hold_wall_noted = False
 
         closing_hard = close_since is not None and not close_relieved
+        if closing_hard:
+            # Pitch-back owns wall distance; big roll was sliding us along/into the wall.
+            prev_roll = roll
+            roll = int(max(-CLOSE_ROLL_LIMIT, min(CLOSE_ROLL_LIMIT, roll)))
+            if abs(prev_roll) > CLOSE_ROLL_LIMIT and abs(prev_roll - roll) >= 5:
+                note(
+                    f"wall_hover: roll cap {prev_roll:+d}->{roll:+d} while closing "
+                    f"s={s_now:.3f} at t={t_rel:.2f}s"
+                )
 
         if armed and not lifted:
             # Ramp thr until y moves; freeze while wall-closing; coast 0.5s; ease altitude.
