@@ -2,8 +2,8 @@
 
 1. ARM by the throttle gesture that works (throttle 0 for 1 s, 255 for 0.35 s, 128 for 1 s).
 2. For `secs` seconds: throttle 128+thr, roll 128+roll, pitch 128+pitch, yaw 128+yaw (fixed, set on the page).
-3. Gentle landing (Ori): the same roll / pitch / yaw, only the throttle goes down step by step from the fixed value to
-   0 over `down` seconds; then motors off.
+3. Slow descent (no land flag): the same roll / pitch / yaw; the throttle goes from the fixed value to `dthr` (a gentle
+   sink) over 0.5 s, then holds `dthr` for `down` seconds (the climb stops, then it comes down), then motors off.
 Video filmed only; the black box has what was sent. SPACE = motors off at any moment. Its own file = its own commit.
 """
 import csv, os, time
@@ -14,9 +14,11 @@ from rise10 import note
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARM = [("arm_low", 0, 1.0), ("arm_high", 255, 0.35), ("arm_center", 128, 1.0)]   # absolute throttle bytes
-DOWN_S = 2.0           # default length of the gentle landing (throttle ramps down, everything else as set)
+DOWN_S = 3.0           # default: how long it holds the slow-descent throttle before the motors are cut
+DESC_THR = -30         # default slow-descent throttle (offset from center); lower = sinks faster
+RAMP_S = 0.5           # from the fixed throttle to the descent throttle
 # No limits of our own (Ori): only the channel's own range (byte 0..255 = offset -128..127) and a positive time
-LIMITS = dict(thr=(-128, 127), roll=(-128, 127), pitch=(-128, 127), yaw=(-128, 127), secs=(0.05, 1e9), down=(0.0, 1e9))
+LIMITS = dict(thr=(-128, 127), roll=(-128, 127), pitch=(-128, 127), yaw=(-128, 127), secs=(0.05, 1e9), down=(0.0, 1e9), dthr=(-128, 127))
 
 
 def clean(params):
@@ -24,9 +26,9 @@ def clean(params):
     out = {}
     for k, (lo, hi) in LIMITS.items():
         try:
-            v = float(params.get(k, {"secs": 1.0, "down": DOWN_S}.get(k, 0)))
+            v = float(params.get(k, {"secs": 1.0, "down": DOWN_S, "dthr": DESC_THR}.get(k, 0)))
         except (TypeError, ValueError):
-            v = {"secs": 1.0, "down": DOWN_S}.get(k, 0.0)
+            v = {"secs": 1.0, "down": DOWN_S, "dthr": DESC_THR}.get(k, 0.0)
         v = max(lo, min(hi, v))
         out[k] = round(v, 2) if k in ("secs", "down") else int(round(v))
     return out
@@ -34,7 +36,7 @@ def clean(params):
 
 def label(p):
     return (f"thr {p['thr']:+d}  roll {p['roll']:+d}  pitch {p['pitch']:+d}  yaw {p['yaw']:+d}  {p['secs']:g} s"
-            f"  down {p.get('down', DOWN_S):g} s")
+            f"  descent thr {p.get('dthr', DESC_THR):+d} for {p.get('down', DOWN_S):g} s")
 
 
 def fly(drone, video, msvcrt, params):
@@ -48,14 +50,17 @@ def fly(drone, video, msvcrt, params):
     durs = [d for _, _, d in ARM]
     steps.append(("fixed", dict(thr=128 + p["thr"], roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"])))
     durs.append(p["secs"])
-    # gentle landing: same roll / pitch / yaw, throttle from the fixed value down to 0 in 0.1 s steps
-    n = int(round(p["down"] / 0.1))
+    # slow descent: same roll / pitch / yaw; throttle to the descent value in 0.1 s steps, then hold it
+    keep = dict(roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"])
+    a, b, n = 128 + p["thr"], max(0, min(255, 128 + p["dthr"])), int(round(RAMP_S / 0.1))
     for i in range(1, n + 1):
-        thr_i = int(round((128 + p["thr"]) * (1 - i / n)))
-        steps.append((f"down {i}/{n}", dict(thr=thr_i, roll=128 + p["roll"], pitch=128 + p["pitch"], yaw=128 + p["yaw"])))
+        steps.append((f"down {i}/{n}", dict(thr=int(round(a + (b - a) * i / n)), **keep)))
         durs.append(0.1)
-    note(f"manual: ARM, then fixed {label(p)}; landing: throttle down to 0 over {p['down']:g} s with the same "
-         f"roll/pitch/yaw, then motors off. No picture analysis.")
+    if p["down"] > 0:
+        steps.append(("descent", dict(thr=b, **keep)))
+        durs.append(p["down"])
+    note(f"manual: ARM, then fixed {label(p)}; then throttle to {p['dthr']:+d} over {RAMP_S}s and held {p['down']:g}s "
+         f"with the same roll/pitch/yaw (no land flag), then motors off. No picture analysis.")
     t0, last, frame_i, reason = time.time(), None, 0, None
     for (name, st), dur in zip(steps, durs):
         sticks = dict(roll=st.get("roll", 128), pitch=st.get("pitch", 128), yaw=st.get("yaw", 128), thr=st["thr"])
