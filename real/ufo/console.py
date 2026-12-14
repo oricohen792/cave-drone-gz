@@ -182,7 +182,8 @@ def options():
 
 def programs():
     """The program table: one row per version, newest first (ours and Yaron's together)."""
-    rows = [dict(key=k, sha=our_sha.get(k, "?"), time=our_time.get(k, ("", 0))[0], epoch=our_time.get(k, ("", 0))[1],
+    # several of our programs can live in one file (same commit): the program name tells them apart
+    rows = [dict(key=k, sha=f"{our_sha.get(k, '?')} · {k}", time=our_time.get(k, ("", 0))[0], epoch=our_time.get(k, ("", 0))[1],
                  who="שלנו", desc=v.replace("שלנו: ", "")) for k, v in OURS.items()]
     rows += [dict(key=c["sha"], sha=c["sha"], time=c["time"], epoch=int(c.get("epoch") or 0), who="ירון", desc=c["subject"])
              for c in S["commits"]]
