@@ -42,18 +42,26 @@ def plan():
     return steps
 
 
-def fly(drone, video, msvcrt):
+# "lift": the same as lifting the drone by hand over the rug (14/12 14:05): takeoff flag, then every channel at
+# center (the drone's own altitude hold), film, land. No correction at all.
+LIFT_PLAN = [("climb", {}, CLIMB_WAIT_S), ("hold", {}, 13.0)]
+
+
+def fly(drone, video, msvcrt, steps=None, tag="chancheck"):
     from ufo_fly import TAKEOFF, TAKEOFF_S, LAND
-    out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-chancheck")
+    out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-" + tag)
     os.makedirs(os.path.join(out, "frames"))
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
-    log.writerow("t phase ok x y s n rekeys roll pitch thr yaw".split())
+    log.writerow("t phase ok x y s n rekeys roll pitch thr yaw sharp".split())
     vw = cv2.VideoWriter(os.path.join(out, "video.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 20, (320, 240))
-    note(f"chancheck: takeoff flag, wait {CLIMB_WAIT_S}s, then per channel +A / center / -A / center "
-         f"(A: {AMP}, pulse {PULSE_S}s, rest {REST_S}s)")
+    if steps is None:
+        note(f"chancheck: takeoff flag, wait {CLIMB_WAIT_S}s, then per channel +A / center / -A / center "
+             f"(A: {AMP}, pulse {PULSE_S}s, rest {REST_S}s)")
+    else:
+        note(f"{tag}: takeoff flag, then " + ", ".join(f"{n} {d:g}s" for n, _, d in steps) + ", all channels at center, then land")
     drone.press(TAKEOFF, TAKEOFF_S)
     t0 = time.time()
-    steps, k, k_t0 = plan(), 0, t0
+    steps, k, k_t0 = (steps or plan()), 0, t0
     ref, last, reason, frame_i = None, None, None, 0
     results = {}
     while k < len(steps) and reason is None:
@@ -67,7 +75,7 @@ def fly(drone, video, msvcrt):
         if now - k_t0 >= dur:
             k += 1; k_t0 = now; ref = None
             if k < len(steps):
-                note(f"chancheck: {steps[k][0]} at t={now - t0:.2f}s")
+                note(f"{tag}: {steps[k][0]} at t={now - t0:.2f}s")
             continue
         with drone.lock:
             drone.sticks.update(roll=128 + sticks.get("roll", 0), pitch=128 + sticks.get("pitch", 0),
@@ -90,15 +98,16 @@ def fly(drone, video, msvcrt):
             m = shift(ref, gray)
         ok = m is not None
         x, y, s, n = m if ok else (0.0, 0.0, 1.0, 0)
+        sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())       # blurry = on / near the floor, sharp = up
         log.writerow([f"{t:.2f}", name, int(ok), f"{x:.1f}", f"{y:.1f}", f"{s:.3f}", n, k,
-                      sticks.get("roll", 0), sticks.get("pitch", 0), sticks.get("thr", 0), sticks.get("yaw", 0)])
+                      sticks.get("roll", 0), sticks.get("pitch", 0), sticks.get("thr", 0), sticks.get("yaw", 0), f"{sharp:.0f}"])
         if ok and name[-1] in "+-":
             results.setdefault(name, []).append((t - (k_t0 - t0), x, y, s))
             if name != "climb" and (abs(x) > FENCE_PX or abs(y) > FENCE_PX or s > FENCE_S):
                 reason = f"fence during {name}: x{x:+.0f} y{y:+.0f} s{s:.2f}"
     vw.release()
     # what each pulse did, from the last measurement of that pulse
-    for name in [f"{c}{p}" for c in ORDER for p in "+-"]:
+    for name in ([f"{c}{p}" for c in ORDER for p in "+-"] if tag == "chancheck" else []):
         r = results.get(name)
         if not r:
             note(f"chancheck result {name}: no measurement"); continue
@@ -117,5 +126,5 @@ def fly(drone, video, msvcrt):
         time.sleep(0.05)
     drone.emergency(); time.sleep(1.6)
     end = reason or "all pulses done"
-    note(f"chancheck end: {end} | black box: {out}")
+    note(f"{tag} end: {end} | black box: {out}")
     return end, out
