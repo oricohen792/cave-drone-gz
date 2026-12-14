@@ -40,7 +40,7 @@ REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa":
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
 drone = video = None
-S = dict(running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False)
+S = dict(running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -398,7 +398,95 @@ def normalize_out(out_dir):
             if im is not None:
                 vw.write(cv2.resize(im, (320, 240)))
         vw.release()
+def _pending_calibration_from_dir(out_dir, reason, entry):
+    """Build UI payload for operator physical labeling after a calibration flight."""
+    if not out_dir or not os.path.isdir(out_dir):
+        return None
+    meta = {}
+    calj = os.path.join(out_dir, "calibration.json")
+    if os.path.isfile(calj):
+        try:
+            meta = json.load(open(calj, encoding="utf-8"))
+        except Exception:
+            meta = {}
+    # Only treat as calibration if calibration.json exists or name ends with takeoffcal.
+    name = os.path.basename(out_dir)
+    if not meta and not name.endswith("-takeoffcal"):
+        return None
+    return {
+        "flight_id": meta.get("flight_id") or name,
+        "trial_id": meta.get("trial_id"),
+        "throttle_offset": meta.get("requested_throttle_offset"),
+        "tx_verified": meta.get("tx_verified"),
+        "termination_reason": meta.get("termination_reason") or reason,
+        "n_valid_moving_frames": meta.get("n_valid_moving_frames"),
+        "vision_quality": meta.get("vision_quality"),
+        "physical_outcome": meta.get("physical_outcome") or "UNKNOWN",
+        "eligibility": meta.get("eligibility"),
+        "exclusion_reason": meta.get("exclusion_reason"),
+        "commit": (entry or {}).get("commit"),
+        "out_dir": out_dir,
+        "calibration_path": calj if os.path.isfile(calj) else None,
+    }
 
+
+def calibration_public_state():
+    """Advisory takeoff-calibration status for the Hebrew operator UI."""
+    try:
+        from takeoff_calibration import TakeoffCalibration, PhysicalOutcome, resolve_calibration_store
+        store = resolve_calibration_store(HERE)
+        cal = TakeoffCalibration(path=store, workspace=HERE)
+        rec = cal.recommendation()
+        unlabeled = []
+        for t in reversed(cal.trials):
+            if (t.operator_physical_outcome or "UNKNOWN") == "UNKNOWN" and (t.physical_outcome or "UNKNOWN") == "UNKNOWN":
+                unlabeled.append({
+                    "trial_id": t.trial_id,
+                    "flight_id": t.flight_id,
+                    "throttle_offset": t.throttle_offset,
+                    "trial_outcome": t.trial_outcome,
+                    "eligibility": t.eligibility,
+                    "exclusion_reason": t.exclusion_reason,
+                    "tx_verified": t.tx_verified,
+                })
+            if len(unlabeled) >= 5:
+                break
+        recent = []
+        for t in cal.trials[-12:]:
+            recent.append({
+                "trial_id": t.trial_id,
+                "flight_id": t.flight_id,
+                "throttle_offset": t.throttle_offset,
+                "trial_outcome": t.trial_outcome,
+                "physical_outcome": t.physical_outcome,
+                "operator_physical_outcome": t.operator_physical_outcome,
+                "vision_quality": t.vision_quality,
+                "eligibility": t.eligibility,
+                "exclusion_reason": t.exclusion_reason,
+                "tx_verified": t.tx_verified,
+                "controllable_takeoff": t.controllable_takeoff,
+                "thrust_sufficient": t.thrust_sufficient,
+            })
+        return {
+            "ok": True,
+            "advisory_only": True,
+            "auto_apply": False,
+            "store": str(store),
+            "session": {
+                "session_id": cal.session.session_id,
+                "battery_or_session_id": cal.session.battery_or_session_id,
+                "thr_min": cal.session.thr_min,
+                "thr_max": cal.session.thr_max,
+            },
+            "recommendation": rec,
+            "recent_trials": recent,
+            "unlabeled": unlabeled,
+            "n_trials": len(cal.trials),
+            "n_eligible": (rec.get("uncertainty") or {}).get("n_eligible"),
+            "pending": S.get("pending_calibration"),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e), "advisory_only": True, "auto_apply": False, "pending": S.get("pending_calibration")}
 
 def pack(entry, out_dir):
     """After landing: copy the run to results/<day>/ (h264 so it plays in a browser), add it to the flight log, push."""
@@ -430,6 +518,10 @@ def pack(entry, out_dir):
         fr = os.path.join(out_dir, "frames")
         if os.path.isdir(fr):
             shutil.rmtree(os.path.join(dst, name + "-frames"), ignore_errors=True); shutil.copytree(fr, os.path.join(dst, name + "-frames"))
+        calj = os.path.join(out_dir, "calibration.json")
+        if os.path.isfile(calj):
+            shutil.copy(calj, os.path.join(dst, name + "-calibration.json"))
+            entry["calibration"] = f"{day}/{name}-calibration.json"
         runs = load_runs(); runs.append(entry); save_runs(runs)
         json.dump(runs, open(os.path.join(dst, "runs.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         sh(["git", "add", "real/ufo/results"], cwd=REPO)
@@ -519,8 +611,22 @@ def _run_code(program, entry, mod, src, secs, trim):
             if "persist_trim" in inspect.signature(mod.run_loop).parameters:
                 kw["persist_trim"] = False
             reason, out_dir = mod.run_loop(drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys, fly=True, **kw)
-            if reason != "stop":
+            # Landing ownership: calibration returns landed:/emergency: after initiating termination.
+            rs = str(reason or "")
+            if rs == "stop" or rs.startswith("emergency:") or rs.startswith("stop"):
+                try:
+                    drone.emergency()
+                except Exception:
+                    pass
+            elif rs.startswith("landed:"):
+                pass  # already terminated without killing the shared sender
+            else:
                 land_like_code()
+            # Expose latest calibration trial for operator labeling (Hebrew UI).
+            try:
+                S["pending_calibration"] = _pending_calibration_from_dir(out_dir, reason, entry)
+            except Exception as e:
+                log("calibration pending update failed: " + repr(e)[:120])
     except BaseException as e:                           # also SystemExit from a program's die()
         reason = "שגיאה בקוד: " + repr(e)
         log(traceback.format_exc()[-600:])
@@ -679,6 +785,27 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <div class="card dtw"><table class="dtab"><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>phase</th></tr></thead><tbody id="drows"></tbody></table></div>
  <div class="mixnote" id="dsum"></div>
 </div>
+<div class="card" style="margin-top:10px;border:2px solid #b7791f" id="calpanel">
+ <h2>כיול גז המראה — תוצאה פיזית</h2>
+ <div class="mixnote">מדרגות: +20…+60. ייעוץ בלבד. לא מריץ ניסוי נוסף לבד. סמן תוצאה לפני הניסיון הבא.</div>
+ <div id="calask" style="display:none;margin:8px 0;padding:10px;background:#2e2410;border-radius:8px">
+  <div style="font-size:18px;font-weight:700;margin-bottom:8px">מה קרה בפועל בהמראה?</div>
+  <div class="kv" id="calaskmeta"></div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+   <button class="small" style="background:#5a2626" onclick="calLabel('GROUNDED')">לא התרומם בכלל</button>
+   <button class="small" style="background:#1f5f33" onclick="calLabel('LIFTED')">התרומם בצורה תקינה</button>
+   <button class="small" style="background:#b7791f" onclick="calLabel('EXCESSIVE')">התרומם אבל נסחף או התרסק</button>
+   <button class="small" onclick="calLabel('UNKNOWN')">לא בטוח</button>
+  </div>
+ </div>
+ <div class="kv" id="calbox"></div>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+  <button class="small" onclick="calNewSession()">סשן סוללה חדש</button>
+  <button class="small" onclick="calReset()">איפוס כיול ל-+20</button>
+ </div>
+ <h2 style="margin-top:12px">היסטוריית כיול</h2>
+ <table><thead><tr><th>טיסה</th><th>גז</th><th>פיזי</th><th>ראייה</th><th>כשירות</th><th>TX</th></tr></thead><tbody id="calhist"></tbody></table>
+</div>
 <div class="card" style="margin-top:10px"><h2>תוכניות</h2>
  <div class="mixnote">שורה לכל גרסה. לחיצה על תוכנית בוחרת אותה להרצה ופותחת את כל ההרצות שלה. לחיצה על הרצה מנגנת אותה.</div>
  <table class="pt"><thead><tr><th>קומיט</th><th>מתי</th><th>של מי</th><th>מה</th><th>הרצות</th><th>הכי טוב</th><th>אחרונה</th></tr></thead><tbody id="progs"></tbody></table>
@@ -688,6 +815,21 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
 let API='';
 const post=(u,b)=>fetch(API+u,{method:'POST',body:JSON.stringify(b||{})});
+async function calLabel(physical){ const pend=(window._calPend||{}); const trial_id=pend.trial_id; if(!trial_id){ alert('אין trial לסימון'); return; }
+ const r=await post('/calibration',{action:'label',trial_id,physical}); drawCal(await r.json()); }
+async function calReset(){ if(!confirm('לאפס את מאגר הכיול ולהתחיל מ-+20? פעולה הרסנית.')) return;
+ drawCal(await (await post('/calibration',{action:'reset',confirm:true})).json()); }
+async function calNewSession(){ const b=prompt('מזהה סוללה/סשן (אופציונלי)')||''; drawCal(await (await post('/calibration',{action:'new_session',battery:b})).json()); }
+function drawCal(c){ if(!$('calbox')) return; window._lastCal=c; const pend=(c&&c.pending)||null; window._calPend=pend;
+ if($('calask')){ if(pend&&pend.trial_id&&(pend.physical_outcome==='UNKNOWN'||!pend.physical_outcome)){ $('calask').style.display='block';
+   $('calaskmeta').innerHTML=kv({'טיסה':pend.flight_id,'גז שנבדק':pend.throttle_offset,'תוצאת מעקב':pend.termination_reason,'TX מאומת':pend.tx_verified?'כן':'לא','פריימים זזים':pend.n_valid_moving_frames,'קומיט':pend.commit});
+ } else { $('calask').style.display='none'; } }
+ if(!c||!c.ok){ $('calbox').innerHTML=kv({'סטטוס':(c&&c.error)||'אין'}); if($('calhist')) $('calhist').innerHTML=''; return; }
+ const r=c.recommendation||{};
+ $('calbox').innerHTML=kv({'ייעוץ בלבד':'כן','מועמד נוכחי':r.current_candidate||r.next_probe,'תוצאה קודמת':r.previous_outcome,'probe הבא':r.next_probe,'סטטוס':r.status,'המלצה':r.recommended_offset,'לא מספיק (מקס)':r.highest_insufficient,'סיבה':r.reason,'ניסויים':c.n_trials,'כשירים':c.n_eligible,'מאגר':c.store,'נדרש סימון':r.operator_confirmation_required?'כן':'לא','לבדיקה':r.review_required?'כן':'לא'});
+ if($('calhist')){ $('calhist').innerHTML=(c.recent_trials||[]).slice().reverse().map(x=>'<tr><td class="num">'+esc(x.flight_id)+'</td><td class="num">'+esc(x.throttle_offset)+'</td><td>'+esc(x.operator_physical_outcome||x.physical_outcome)+'</td><td>'+esc(x.vision_quality)+'</td><td>'+esc(x.eligibility)+'</td><td class="num">'+esc(x.tx_verified)+'</td></tr>').join(''); }
+}
+
 const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; let VIEW=!!window.VIEW;
@@ -972,6 +1114,7 @@ async function tick(){
   $('note').textContent=[s.fetch_note,s.note].filter(Boolean).join(' | ');
   const l=s.log.join('\\n'); if(l!==lastLog){lastLog=l;$('log').textContent=l;$('log').scrollTop=1e9;}
   runs();
+  drawCal(s.takeoff_calibration);
  }catch(e){$('status').textContent='השרת לא עונה'; wasDown=true;}
  setTimeout(tick,300);
 }
@@ -1042,7 +1185,8 @@ def state_dict():
                 elapsed=time.time() - cur["started"] if (S["running"] and cur) else 0,
                 drone_ssid=SSID, home_ssid=HOME_SSID,
                 drone_age=time.time() - drone.last_reply if drone.last_reply else 99,
-                video_age=time.time() - video_t[0] if video_t[0] else 99)
+                video_age=time.time() - video_t[0] if video_t[0] else 99,
+                takeoff_calibration=calibration_public_state())
 
 
 # ---- relay: the same page on the server, view only (only this PC, on the drone's WiFi, can fly) ----
@@ -1203,7 +1347,7 @@ class H(BaseHTTPRequestHandler):
                                             flying=False), ensure_ascii=False).encode("utf-8"))
         elif self.path.startswith("/media/"):
             rel = self.path[len("/media/"):].split("?")[0]
-            allowed = {r.get(k) for r in load_runs() for k in ("video", "flow_video", "csv", "reference", "log")} | \
+            allowed = {r.get(k) for r in load_runs() for k in ("video", "flow_video", "csv", "reference", "log", "calibration")} | \
                 {f for r in load_runs() for _, f in (r.get("refs") or [])} | \
                 {f"{r['id'][:8]}/{r['id']}-frame-{fn}" for r in load_runs() for fn in (r.get("dec_frames") or [])}
             path = os.path.join(HERE, "results", *rel.split("/"))
@@ -1223,6 +1367,8 @@ class H(BaseHTTPRequestHandler):
                 return
             self.send_response(200); self.send_header("Content-Type", ctype); self._cors(); self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        elif self.path == "/calibration":
+            self._send(200, json.dumps(calibration_public_state(), ensure_ascii=False).encode("utf-8"))
         elif self.path.split("?")[0] == "/stream":
             self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f"); self.end_headers()
             prev = None
@@ -1279,6 +1425,51 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/wifi":
             if not S["running"]:
                 threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
+        elif self.path == "/calibration":
+            try:
+                from takeoff_calibration import TakeoffCalibration, PhysicalOutcome, resolve_calibration_store
+                cal = TakeoffCalibration(path=resolve_calibration_store(HERE), workspace=HERE)
+                action = str(d.get("action") or "")
+                if action == "reset":
+                    if not d.get("confirm"):
+                        self._send(400, b'{"ok":false,"error":"confirm required"}'); return
+                    cal.reset(); log("takeoff calibration reset to +20")
+                elif action == "new_session":
+                    cal.new_session(battery_or_session_id=(d.get("battery") or None) or None)
+                    log("takeoff calibration new session")
+                elif action == "label":
+                    tid = str(d.get("trial_id") or "")
+                    phys = PhysicalOutcome(str(d.get("physical") or "UNKNOWN"))
+                    prev = next((x for x in cal.trials if x.trial_id == tid), None)
+                    labeled = cal.set_operator_outcome(tid, phys)
+                    if prev is not None:
+                        audit = f"label {prev.operator_physical_outcome}->{phys.value} @ {time.strftime('%Y-%m-%d %H:%M:%S')}"
+                        labeled.notes = ((labeled.notes or "") + "; " + audit).strip("; ")
+                        cal.save()
+                    pend = S.get("pending_calibration") or {}
+                    if pend.get("trial_id") == tid:
+                        pend = dict(pend, physical_outcome=phys.value, operator_physical_outcome=phys.value)
+                        S["pending_calibration"] = pend
+                    try:
+                        cpath = pend.get("calibration_path")
+                        if cpath and os.path.isfile(cpath):
+                            meta = json.load(open(cpath, encoding="utf-8"))
+                            meta["physical_outcome"] = phys.value
+                            meta["operator_physical_outcome"] = phys.value
+                            meta["eligibility"] = labeled.eligibility
+                            meta["exclusion_reason"] = labeled.exclusion_reason
+                            meta["search_after_labeling"] = cal.recommendation()
+                            meta["next_suggested_probe"] = cal.recommendation().get("next_probe")
+                            meta["recommended_throttle"] = cal.recommendation().get("recommended_offset")
+                            open(cpath, "w", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False, indent=2))
+                    except Exception as e:
+                        log("calibration.json update failed: " + repr(e)[:120])
+                    log(f"takeoff calibration label {tid[:8]} -> {phys.value}")
+                else:
+                    self._send(400, b'{"ok":false,"error":"unknown action"}'); return
+                self._send(200, json.dumps(calibration_public_state(), ensure_ascii=False).encode("utf-8")); return
+            except Exception as e:
+                self._send(400, json.dumps({"ok": False, "error": str(e)}).encode()); return
         else:
             self.send_error(404); return
         self._send(200, b'{"ok":true}')

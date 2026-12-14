@@ -74,9 +74,42 @@ class Drone:
         self.last_reply, self.reply = 0.0, ""
         self.ping_ms = None
         self.sent = b""
+        # Actual UDP TX observability (not an ACK from the aircraft).
+        self.tx_lock = threading.Lock()
+        self.tx_seq = 0
+        self.tx_log = dict(
+            seq=0,
+            t_mono=0.0,
+            ok=False,
+            roll=0,
+            pitch=0,
+            thr=0,
+            yaw=0,
+            overwritten=0,
+            pkt_hex="",
+            req_seq=0,
+            req_t_mono=0.0,
+        )
+        self._req_seq = 0
+        self._req_t_mono = 0.0
+        self._last_tx_req_seq = 0
+        self._overwritten_before_tx = 0
         self.stop = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
         threading.Thread(target=self._pinger, daemon=True).start()
+
+    def note_stick_request(self):
+        """Call after updating sticks so TX can detect overwrite-before-send."""
+        with self.tx_lock:
+            if self._req_seq > self._last_tx_req_seq:
+                self._overwritten_before_tx += 1
+            self._req_seq += 1
+            self._req_t_mono = time.monotonic()
+
+    def get_tx_snapshot(self):
+        """Latest successful/attempted UDP stick send (not aircraft ACK / physical confirmation)."""
+        with self.tx_lock:
+            return dict(self.tx_log)
 
     def press(self, flag, secs):
         with self.lock:
@@ -118,15 +151,47 @@ class Drone:
                     self.active, self.flag = False, 0
                     self.sticks.update(thr=128)
                 xf = self.extra_flags if flag != EMERG else 0     # e.g. the unmapped 0x40 (--holdflag)
-                pkt = ctl(**self.sticks, flags=flag | xf) if self.active else b"\x08\x01"
+                st = dict(self.sticks)
+                pkt = ctl(**st, flags=flag | xf) if self.active else b"\x08\x01"
+            tx_ok = False
             try:
                 self.sock.sendto(pkt, (IP, PORT))
+                tx_ok = True
                 if now - hb > 1:
                     self.sock.sendto(b"\x01\x01", (IP, PORT))
                     hb = now
             except OSError:
-                pass
+                tx_ok = False
             self.sent = pkt
+            with self.tx_lock:
+                self.tx_seq += 1
+                # Stick changed after packet build, or a newer request superseded an older one.
+                overwritten = 0
+                with self.lock:
+                    if self.active and (
+                        self.sticks.get("roll") != st.get("roll")
+                        or self.sticks.get("pitch") != st.get("pitch")
+                        or self.sticks.get("thr") != st.get("thr")
+                        or self.sticks.get("yaw") != st.get("yaw")
+                    ):
+                        overwritten = 1
+                if self._req_seq > self._last_tx_req_seq + 1:
+                    overwritten = 1
+                self._last_tx_req_seq = self._req_seq
+                self.tx_log = dict(
+                    seq=self.tx_seq,
+                    t_mono=time.monotonic(),
+                    ok=tx_ok,
+                    roll=int(st.get("roll", 128)) - 128,
+                    pitch=int(st.get("pitch", 128)) - 128,
+                    thr=int(st.get("thr", 128)) - 128,
+                    yaw=int(st.get("yaw", 128)) - 128,
+                    overwritten=overwritten,
+                    overwritten_total=self._overwritten_before_tx,
+                    pkt_hex=pkt.hex(" "),
+                    req_seq=self._req_seq,
+                    req_t_mono=self._req_t_mono,
+                )
             try:
                 d, _ = self.sock.recvfrom(64)
                 self.last_reply, self.reply = time.time(), d.hex(" ")
@@ -147,6 +212,14 @@ class Drone:
                         pass
             self.ping_ms = ms
             time.sleep(1)
+
+    def land_keep_alive(self):
+        """Land / cut throttle without shutting down the shared sender thread (console)."""
+        self.press(LAND, 1.0); time.sleep(1.0)
+        with self.lock:
+            self.sticks.update(roll=128, pitch=128, yaw=128, thr=0)
+        time.sleep(2.5)
+        self.emergency(); time.sleep(1.6)
 
     def land_and_stop(self):
         """Used on quit: land, throttle 0, then motors off."""
