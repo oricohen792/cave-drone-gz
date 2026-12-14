@@ -576,8 +576,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 ignore_y = False
 
         if armed and not lifted:
-            # Ramp until climb is seen; then coast STOP_CLIMB_AFTER_S; then cut thr.
-            roll, pitch = 0, 0
+            # Ramp / coast / stop thr only — keep PD roll+pitch (x/s, ignore_y) from ctrl.step.
             if climb_t is None:
                 new_ramp = min(
                     127,
