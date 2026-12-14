@@ -233,5 +233,21 @@
   "csv": "20261214/20261214-083525-wallhover.csv",
   "reference": "20261214/20261214-083525-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-083525-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-083559-wallhover",
+  "when": "2026-12-14 08:35:58",
+  "program": "c208ac8",
+  "commit": "c208ac8",
+  "label": "c208ac8 | ירון | 14/12 08:32 | Ramp extra roll when lateral wall error is still growing.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "picture lost for 1 s",
+  "held": "1.8s/120s",
+  "airtime": 10.0,
+  "video": "20261214/20261214-083559-wallhover.mp4",
+  "csv": "20261214/20261214-083559-wallhover.csv",
+  "reference": "20261214/20261214-083559-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-083559-wallhover-flow.mp4"
  }
 ]
