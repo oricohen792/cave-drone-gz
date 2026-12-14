@@ -5,8 +5,8 @@ lock a fresh altitude reference and enable full x/y/s hold. On match failure (ta
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
 Takeoff: ARM, hold thr CLIMB_THR (+40) until picture-y moves; pitch stays level (0) until then
-(lean-back on the floor scoots into the wall). After y-move: coast, stop-climb, then pitch-bias
-and wall fight. While closing hard, hold thr and cap roll.
+(lean-back on the floor scoots into the wall). On y-move: cut thr to STOP_CLIMB_THR immediately
+(no coast at +40), hold that briefly, then stop-climb / pitch-bias / wall fight.
 When armed, after stop-climb thr stays at STOP_CLIMB_THR (-20). Every frame is saved/pushed.
 If lateral error is still growing (x and vx same sign), roll push ramps up until the slide reverses, then decays.
 
@@ -341,8 +341,8 @@ CLIMB_THR = 40  # hold this until y moves (positive = above stick center)
 CLIMB_GIVE_UP = 25.0  # abort if no picture-y in this many seconds
 Y_CLIMB_PX = 10  # picture-down vs t0/live this far => climb started (change in y)
 LIFT_PX = 20  # stronger y move => definitely left the floor
-STOP_CLIMB_AFTER_S = 0.5  # after y-change seen, hold climb thr this long then stop-climb
-STOP_CLIMB_THR = -20  # thr after coast (stop gaining altitude)
+STOP_CLIMB_AFTER_S = 0.5  # after y-change, hold the *cut* thr this long then mark stop_climb
+STOP_CLIMB_THR = -20  # cut to this as soon as y moves (do not keep CLIMB_THR through coast)
 VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
 VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
 ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock y
@@ -443,7 +443,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
         f"thr {CLIMB_THR:+d} + pitch 0 until y>={Y_CLIMB_PX:.0f}px, "
-        f"coast {STOP_CLIMB_AFTER_S:.1f}s then stop-climb thr {STOP_CLIMB_THR:+d}; "
+        f"then cut thr {STOP_CLIMB_THR:+d} immediately (coast {STOP_CLIMB_AFTER_S:.1f}s); "
         f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
         f"close escalate if s>={CLOSE_START:.2f} until scale relief"
         f"{'; DEBUG roll=0' if DEBUG_ROLL_ZERO else ''}"
@@ -591,11 +591,14 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         if armed and not lifted and y_cue is not None:
             if climb_t is None and y_cue >= Y_CLIMB_PX:
                 climb_t = now
+                # Solution A: drop gas immediately — coast at +40 was thrusting into the wall.
+                ramp = STOP_CLIMB_THR
+                hover_thr = STOP_CLIMB_THR
                 src = "t0" if (y_t0 is not None and y_t0 >= Y_CLIMB_PX) else "live"
                 note(
                     f"wall_hover: climb seen at t={t_rel:.2f}s "
-                    f"(y={y_cue:+.1f} px via {src}, thr={CLIMB_THR:+d}) -> "
-                    f"coast {STOP_CLIMB_AFTER_S:.1f}s then stop-climb"
+                    f"(y={y_cue:+.1f} px via {src}) -> cut thr {CLIMB_THR:+d}->{STOP_CLIMB_THR:+d}, "
+                    f"coast {STOP_CLIMB_AFTER_S:.1f}s"
                 )
             if (
                 y_cue >= LIFT_PX
@@ -744,7 +747,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         f"(thr held at {CLIMB_THR:+d})"
                     )
             elif now < climb_t + STOP_CLIMB_AFTER_S:
-                thr = ramp  # hold climb thr briefly after y-move
+                thr = ramp  # already cut to STOP_CLIMB_THR when climb was seen
                 phase = "coast_climb"
             else:
                 hover_thr = STOP_CLIMB_THR
