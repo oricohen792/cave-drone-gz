@@ -17,8 +17,8 @@ Signs (front camera, same as vision_hold / rise10):
 
   python wall_hover.py --selftest
   python wall_hover.py --dry 20                 # motors off; live corrections from the camera
-  python wall_hover.py --fly 120 --pitch-trim -30
-  python ufo_session.py wall_hover.py --fly 120 --pitch-trim -30
+  python wall_hover.py --fly 120 --pitch-trim 0
+  python ufo_session.py wall_hover.py --fly 120 --pitch-trim 0
 
 Trim (learned lean against constant drift) is loaded/saved in trim.json.
 SPACE = motors off at once; any other key = land.
@@ -61,7 +61,7 @@ class WallHoverControl:
         limit=30,
         thr_limit=40,
         trim_limit=30,
-        pitch_bias=-30.0,  # lean back against forward creep
+        pitch_bias=0.0,  # no constant lean-back (was -30; caused drift away from wall)
         trim=(0.0, 0.0, 0.0),
         roll_limit_max=70,
         roll_push_rate=35.0,
@@ -351,7 +351,7 @@ ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock
 CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
 CLOSE_STEP = 4  # extra pitch-back units per step (negative pitch = lean back)
 CLOSE_STEP_S = 0.12
-CLOSE_MAX_EXTRA = 85  # allow near-full stick with pitch_bias -30
+CLOSE_MAX_EXTRA = 85  # cap on top of PD pitch when closing
 CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push-back working
 CLOSE_VS_RELIEF = -0.08  # or scale rate clearly shrinking
 # During takeoff (ignore_y): keep pitch aggressive; do NOT slam roll (100428: roll +70
@@ -910,7 +910,7 @@ def main():
             except ValueError:
                 pass
 
-    pitch_bias = arg("--pitch-trim", -30.0, float)
+    pitch_bias = arg("--pitch-trim", 0.0, float)
     settle = arg("--settle", 3.0, float)
     matcher = argv[argv.index("--matcher") + 1] if "--matcher" in argv else DEFAULT_MATCHER
     if not os.path.isabs(matcher):
