@@ -8596,5 +8596,55 @@
   ],
   "log": "20261214/20261214-135954-wallhover-log.json",
   "flow_video": "20261214/20261214-135954-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-140115-wallhover",
+  "when": "2026-12-14 14:01:14",
+  "program": "9c404a52",
+  "commit": "9c404a52",
+  "label": "9c404a52 | 14/12 13:58 | ירון | Lower climb thr from +40 to +20 for y-move motors-off test.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 10.5,
+  "video": "20261214/20261214-140115-wallhover.mp4",
+  "csv": "20261214/20261214-140115-wallhover.csv",
+  "reference": "20261214/20261214-140115-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-140115-wallhover-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-140115-wallhover-log.json",
+  "flow_video": "20261214/20261214-140115-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-140131-wallhover",
+  "when": "2026-12-14 14:01:30",
+  "program": "1629ce71",
+  "commit": "1629ce71",
+  "label": "1629ce71 | 14/12 14:00 | ירון | Set climb thr to +30 for y-move motors-off test.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "stop",
+  "held": "0.0s/120s",
+  "airtime": 5.2,
+  "video": "20261214/20261214-140131-wallhover.mp4",
+  "csv": "20261214/20261214-140131-wallhover.csv",
+  "reference": "20261214/20261214-140131-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-140131-wallhover-ref00.jpg"
+   ],
+   [
+    0.82,
+    "20261214/20261214-140131-wallhover-ref01.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-140131-wallhover-log.json",
+  "flow_video": "20261214/20261214-140131-wallhover-refnow.mp4"
  }
 ]
