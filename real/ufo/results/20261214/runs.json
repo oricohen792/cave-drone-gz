@@ -343,5 +343,37 @@
   "csv": "20261214/20261214-085030-wallhover.csv",
   "reference": "20261214/20261214-085030-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-085030-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-085152-wallhover",
+  "when": "2026-12-14 08:51:51",
+  "program": "3302094",
+  "commit": "3302094",
+  "label": "3302094 | ירון | 14/12 08:45 | Own ARM + thr ramp for takeoff; stop relying on TAKEOFF flag.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no liftoff in 15s (throttle reached +127)",
+  "held": "0.0s/120s",
+  "airtime": 23.3,
+  "video": "20261214/20261214-085152-wallhover.mp4",
+  "csv": "20261214/20261214-085152-wallhover.csv",
+  "reference": "20261214/20261214-085152-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-085152-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-085232-wallhover",
+  "when": "2026-12-14 08:52:31",
+  "program": "f3d3d0e",
+  "commit": "f3d3d0e",
+  "label": "f3d3d0e | ירון | 14/12 08:39 | Restore pitch-trim -30 default under roll-push (was lost vs 48f40f2).",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "time is up",
+  "held": "120.0s/120s",
+  "airtime": 126.3,
+  "video": "20261214/20261214-085232-wallhover.mp4",
+  "csv": "20261214/20261214-085232-wallhover.csv",
+  "reference": "20261214/20261214-085232-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-085232-wallhover-flow.mp4"
  }
 ]
