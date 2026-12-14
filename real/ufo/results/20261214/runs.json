@@ -437,5 +437,21 @@
   "airtime": 18.4,
   "video": "20261214/20261214-090353-refhover.mp4",
   "csv": "20261214/20261214-090353-refhover.csv"
+ },
+ {
+  "id": "20261214-090504-wallhover",
+  "when": "2026-12-14 09:05:03",
+  "program": "3302094",
+  "commit": "3302094",
+  "label": "3302094 | ירון | 14/12 08:45 | Own ARM + thr ramp for takeoff; stop relying on TAKEOFF flag.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "stop",
+  "held": "0.0s/120s",
+  "airtime": 9.9,
+  "video": "20261214/20261214-090504-wallhover.mp4",
+  "csv": "20261214/20261214-090504-wallhover.csv",
+  "reference": "20261214/20261214-090504-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-090504-wallhover-flow.mp4"
  }
 ]
