@@ -8573,5 +8573,28 @@
   ],
   "log": "20261214/20261214-135659-wallhover-log.json",
   "flow_video": "20261214/20261214-135659-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261214-135954-wallhover",
+  "when": "2026-12-14 13:59:53",
+  "program": "9c404a52",
+  "commit": "9c404a52",
+  "label": "9c404a52 | 14/12 13:58 | ירון | Lower climb thr from +40 to +20 for y-move motors-off test.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "key: land",
+  "held": "0.0s/120s",
+  "airtime": 12.0,
+  "video": "20261214/20261214-135954-wallhover.mp4",
+  "csv": "20261214/20261214-135954-wallhover.csv",
+  "reference": "20261214/20261214-135954-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261214/20261214-135954-wallhover-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-135954-wallhover-log.json",
+  "flow_video": "20261214/20261214-135954-wallhover-refnow.mp4"
  }
 ]
