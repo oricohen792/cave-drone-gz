@@ -34,7 +34,7 @@ OURS = {"ref": "שלנו: ייחוס קבוע (של אורי) + תיקון סי�
         "orb": "שלנו: נעילה באוויר, ORB (rise10)",
         "dir": "בדיקת כיוון לכל ערוץ: המראה, ואז פולס קטן לכל צד ב-roll, pitch, yaw, thr",
         "lift": "כמו ההרמה ביד: המראה, 8 שניות במקום בלי שום תיקון (כל הערוצים באמצע), נחיתה. מודד תזוזה מתמונה לתמונה",
-        "hop": "קפיצה: המראה, שנייה אחת באוויר בלי תיקון, נחיתה"}
+        "hop": "קפיצה: ARM, גז קבוע +40 שנייה אחת למעלה, גז 0, כיבוי. בלי ניתוח תמונה"}
 REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa": "reference_wall.png", "refya": "reference_yaron.png"}
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
