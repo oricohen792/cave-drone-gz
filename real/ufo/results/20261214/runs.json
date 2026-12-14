@@ -789,5 +789,21 @@
   "csv": "20261214/20261214-103929-wallhover.csv",
   "reference": "20261214/20261214-103929-wallhover-reference.jpg",
   "flow_video": "20261214/20261214-103929-wallhover-flow.mp4"
+ },
+ {
+  "id": "20261214-104029-wallhover",
+  "when": "2026-12-14 10:40:28",
+  "program": "4051fb1",
+  "commit": "4051fb1",
+  "label": "4051fb1 | 14/12 10:40 | ירון | Raise climb thr hold from +20 to +40.",
+  "secs": 120.0,
+  "trim": -30,
+  "result": "no calm altitude lock in 8s after liftoff (stopping=1 vy_ema=+2.1 px/s streak=2)",
+  "held": "0.0s/120s",
+  "airtime": 17.6,
+  "video": "20261214/20261214-104029-wallhover.mp4",
+  "csv": "20261214/20261214-104029-wallhover.csv",
+  "reference": "20261214/20261214-104029-wallhover-reference.jpg",
+  "flow_video": "20261214/20261214-104029-wallhover-flow.mp4"
  }
 ]
