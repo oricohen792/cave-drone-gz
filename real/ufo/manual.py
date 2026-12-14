@@ -2,7 +2,7 @@
 
 1. ARM by the throttle gesture that works (throttle 0 for 1 s, 255 for 0.35 s, 128 for 1 s).
 2. "fixed" for `secs` seconds: throttle 128+thr, roll 128+roll, pitch 128+pitch, yaw 128+yaw (the page's values).
-3. "lock": same values until the picture is sharp (in the air), then that frame is the reference and its center the lock
+3. "lock": same roll / pitch / yaw, throttle 128+hthr (stops climbing), until the picture is sharp (in the air), then that frame is the reference and its center the lock
    point (carpetlock). No sharp frame within LOCK_WAIT_S -> straight to the landing.
 4. "hover" for `hover` seconds: the camera looks down; the code keeps the lock point in the middle of the picture.
    Point right of center (x > 0) -> roll right; point below center (y > 0, the drone went past it) -> pitch back:
@@ -32,6 +32,7 @@ LOCK_WAIT_S = 2.0      # how long to wait for a sharp picture after the fixed se
 RELOCK_S = 0.2         # point not found this long while hovering -> lock on a new point (as soon as the picture is sharp)
 LOST_S = 1.0           # no valid point at all this long while hovering -> land
 MAX_CORR = 40          # biggest roll / pitch correction from the picture
+MIN_CTRL_N = 25        # a measurement with fewer features than this moves no stick (19:09: 12 features after a re-lock -> roll -33)
 MAX_STEP = 8           # a stick moves at most this much per frame (one wrong measurement can't throw it to the maximum)
 D_S = 1.0              # damping: seconds of the point's speed added to its position (0.3 / 0.6 overshot: video ~0.5 s late)
 DEFAULTS = dict(secs=1.0, hover=0.0, hthr=0, kx=0.15, ky=0.15, down=DOWN_S, dthr=DESC_THR)
@@ -110,7 +111,7 @@ def fly(drone, video, msvcrt, params):
         elif ph == "fixed" and el >= p["secs"]:
             if p["hover"] > 0:
                 lock = carpetlock.CarpetLock()
-                go("lock")
+                go("lock", thr=128 + p["hthr"])      # waiting for the lock on the hover throttle: no more climbing
             else:
                 start_landing("fixed seconds done")
         elif ph == "lock" and el >= LOCK_WAIT_S:
@@ -179,7 +180,7 @@ def fly(drone, video, msvcrt, params):
                 lost_since = t
             # ---- the hover decision ----
             if st["phase"] == "hover":
-                if r["ok"]:
+                if r["ok"] and r["n"] >= MIN_CTRL_N:
                     cr = clamp(p["kx"] * (r["x"] + D_S * vx), MAX_CORR)
                     cp = clamp(p["ky"] * (r["y"] + D_S * vy), MAX_CORR)
                     want_r, want_p = base["roll"] + cr, base["pitch"] - cp

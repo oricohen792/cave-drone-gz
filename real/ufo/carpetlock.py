@@ -18,7 +18,7 @@ import math
 import cv2
 import numpy as np
 
-SHARP_LOCK = 60.0      # Laplacian variance of the 320x240 gray frame: floor ~2, in the air 50-200
+SHARP_LOCK = 40.0      # Laplacian variance of the 320x240 gray frame: floor ~2, in the air 40-200 (60 waited 1.4 s at 19:09)
 MIN_INLIERS = 12
 REF_STRONG = 40        # a ref match with this many inliers wins over the chain
 CHAIN_MIN = 25
