@@ -8704,5 +8704,28 @@
   ],
   "log": "20261214/20261214-140914-chancheck-log.json",
   "flow_video": "20261214/20261214-140914-chancheck-refnow.mp4"
+ },
+ {
+  "id": "20261214-142419-hop",
+  "when": "2026-12-14 14:24:18",
+  "program": "hop",
+  "commit": "bacbc31c",
+  "label": "bacbc31c | 14/12 14:20 | קפיצה: ARM, גז קבוע +40 שנייה אחת למעלה, גז 0, כיבוי. בלי ניתוח תמונה",
+  "secs": 0,
+  "trim": 0,
+  "result": "hop done",
+  "held": "",
+  "airtime": 7.0,
+  "video": "20261214/20261214-142419-hop.mp4",
+  "csv": "20261214/20261214-142419-hop.csv",
+  "reference": "20261214/20261214-142419-hop-reference.jpg",
+  "refs": [
+   [
+    0.01,
+    "20261214/20261214-142419-hop-ref00.jpg"
+   ]
+  ],
+  "log": "20261214/20261214-142419-hop-log.json",
+  "flow_video": "20261214/20261214-142419-hop-refnow.mp4"
  }
 ]
