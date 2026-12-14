@@ -1,7 +1,7 @@
 """Wall hover (phase 3): lock a front-camera wall reference at takeoff start, hold with clamped PD + trim.
 
-Reference at t=0. For the first ALT_RELOCK_S seconds ignore image-y (altitude) so takeoff climb is not
-fought; then lock a fresh reference and enable full x/y/s hold. On match failure (during takeoff or hold),
+Reference at t=0. Ignore image-y (altitude) through climb/stop-climb until |vy| is nearly zero, then
+lock a fresh altitude reference and enable full x/y/s hold. On match failure (takeoff or hold),
 the current frame becomes the new reference (hard re-anchor) and control continues.
 
 Takeoff: ARM motors (throttle 0/255/0) if not already armed, then ramp thr until the wall picture
@@ -335,9 +335,8 @@ def fence(m, min_ok):
     return None
 
 
-# t=0 reference; ignore altitude (image-y) until this many seconds after liftoff, then re-lock and enable y.
-ALT_RELOCK_S = 1.0
 # Armed: ramp thr until climb; once upward vy is seen, coast then cut throttle (stop climbing).
+# Altitude (y) stays ignored until climb is stopped AND |vy| is nearly calm, then re-lock.
 CLIMB_START = 40
 CLIMB_STEP = 3
 CLIMB_STEP_S = 0.15
@@ -347,6 +346,9 @@ HOVER_BELOW = 10  # hover_thr = liftoff_ramp - HOVER_BELOW
 VY_CLIMB_PX_S = 40.0  # first climb = frame-to-frame vy above this
 STOP_CLIMB_AFTER_S = 1.0  # after first climb, wait this long then cut throttle
 STOP_CLIMB_THR = -20  # stick offset to stop gaining altitude
+VY_LOCK_THRESH_PX_S = 12.0  # |vy_ema| must stay at/below this to enable y
+VY_LOCK_STREAK = 4  # consecutive calm samples before altitude re-lock (~0.3–0.5 s)
+ALT_LOCK_GIVE_UP_S = 8.0  # after stop-climb, abort if never calm enough to lock y
 # Closing on the wall (s grows): start early, then ramp extra pitch-back until s settles.
 CLOSE_START = 1.05  # begin push-back once picture is ~5% larger than ref
 CLOSE_STEP = 3  # extra pitch-back units per step (negative pitch = lean back)
@@ -393,12 +395,13 @@ def arm_motors(drone, msvcrt):
 
 
 def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=True):
-    """Lock wall ref at first frame; ignore y until after liftoff+ALT_RELOCK_S; re-lock; hold.
+    """Lock wall ref at first frame; ignore y until stop-climb and |vy| calm; re-lock; hold.
 
     `settle` is kept as CLI compatibility but ignored.
-    Fly: ARM, ramp thr; once upward vy is seen, wait STOP_CLIMB_AFTER_S then thr STOP_CLIMB_THR.
+    Fly: ARM, ramp thr; after climb wait STOP_CLIMB_AFTER_S then thr STOP_CLIMB_THR; enable y
+    only once |vy_ema| stays <= VY_LOCK_THRESH_PX_S for VY_LOCK_STREAK samples.
     """
-    del settle  # altitude re-lock timing is ALT_RELOCK_S; argument retained for callers
+    del settle  # altitude lock is vy-calm based; argument retained for callers
     out = os.path.join(HERE, "flights", time.strftime("%Y%m%d-%H%M%S") + "-wallhover")
     os.makedirs(out)
     log = csv.writer(open(os.path.join(out, "log.csv"), "w", newline=""))
@@ -432,15 +435,15 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
         f"wall_hover: matcher={os.path.basename(matcher_path)} trim={ctrl.trim.tolist()} "
         f"pitch_bias={ctrl.pitch_bias:+.0f} armed={int(armed)} | ref at t=0; "
         f"after climb (vy>={VY_CLIMB_PX_S:.0f}) wait {STOP_CLIMB_AFTER_S:.1f}s then thr {STOP_CLIMB_THR:+d}; "
-        f"alt re-lock {ALT_RELOCK_S:.1f}s later; close ramp if s>={CLOSE_START:.2f}"
+        f"alt lock when |vy|<={VY_LOCK_THRESH_PX_S:.0f} for {VY_LOCK_STREAK} frames; "
+        f"close ramp if s>={CLOSE_START:.2f}"
     )
     t0 = time.time()
 
     last, last_t, reason = None, time.time(), None
-    alt_locked = False  # False until post-liftoff ALT_RELOCK_S re-lock (full x/y/s)
+    alt_locked = False  # False until stop-climb and calm |vy| re-lock (full x/y/s)
     alt_lock_t = None
-    # Armed may need several seconds to ramp to liftoff before the 1 s ignore-y window.
-    end = t0 + (CLIMB_GIVE_UP if armed else 0) + ALT_RELOCK_S + secs
+    end = t0 + (CLIMB_GIVE_UP if armed else 0) + ALT_LOCK_GIVE_UP_S + secs
     ctrl.reset_motion()
 
     ramp = 0
@@ -453,6 +456,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
     close_extra = 0
     prev_gray = None
     vy_ema = 0.0
+    vy_streak = 0
     climb_t = None  # when first upward vy was seen
     stopping = False
 
@@ -496,7 +500,10 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             else:
                 lift_ref = rise.ref.copy() if hasattr(rise.ref, "copy") else rise.ref
                 save_reference_frame(fr, out)
-                note(f"wall_hover: t0 reference on {n0} points (ignore y until {ALT_RELOCK_S:.1f}s after lift)")
+                note(
+                    f"wall_hover: t0 reference on {n0} points "
+                    f"(ignore y until stop-climb and |vy|<={VY_LOCK_THRESH_PX_S:.0f})"
+                )
             # Fall through: may still ramp thr this tick when armed.
 
         phase = "hold" if alt_locked else ("takeoff" if rise.ref is not None else "wait_ref")
@@ -522,7 +529,7 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                         anchor.min_ok,
                     )
 
-        # Frame-to-frame vertical rate (picture down = climbed) — drives stop-climb.
+        # Frame-to-frame vertical rate (picture down = climbed) — stop-climb + calm lock.
         p_ff = frame_to_frame_shift(rise, prev_gray, fr) if dt > 0.02 else None
         if p_ff is not None and p_ff[3] >= getattr(rise, "min_ok", 8) and dt > 0.02:
             vy_ff = p_ff[1] / dt
@@ -530,6 +537,18 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             if armed and not lifted and climb_t is None and vy_ema >= VY_CLIMB_PX_S:
                 climb_t = now
                 note(f"wall_hover: climb seen at t={t_rel:.2f}s (vy_ema={vy_ema:+.1f} px/s)")
+            # Count calm only after we have cut the climb (or left the floor).
+            if lifted and abs(vy_ema) <= VY_LOCK_THRESH_PX_S:
+                vy_streak += 1
+            else:
+                vy_streak = 0
+        else:
+            # Do not break streak on a single failed match; reset on clear fast motion.
+            if p_ff is not None and p_ff[3] >= 4 and dt > 0.02:
+                rough = p_ff[1] / dt
+                if abs(rough) > 2 * VY_LOCK_THRESH_PX_S:
+                    vy_streak = 0
+                    vy_ema = 0.6 * vy_ema + 0.4 * rough
         prev_gray = rise._gray(fr)
 
         # Armed liftoff cue against frozen t0 gray (not the live anchor, which may hard-rekey).
@@ -543,24 +562,27 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
             if p_lift is not None and p_lift[3] >= getattr(rise, "min_ok", 8) and p_lift[1] >= LIFT_PX:
                 lifted = True
                 lift_t = now
+                stopping = True  # left the floor — stop pushing up; wait for calm vy to lock y
                 hover_thr = max(-127, ramp - HOVER_BELOW)
                 note(
                     f"wall_hover: liftoff at t={t_rel:.2f}s (y={p_lift[1]:+.1f} px, "
                     f"ramp={ramp:+d}, hover_thr={hover_thr:+d})"
                 )
 
-        # After liftoff, wait ALT_RELOCK_S still ignoring y, then new altitude reference.
+        # Enable y only after climb is stopped and vertical rate is nearly zero (not on a timer).
         if (
             rise.ref is not None
             and not alt_locked
             and lifted
-            and lift_t is not None
-            and now - lift_t >= ALT_RELOCK_S
+            and stopping
+            and vy_streak >= VY_LOCK_STREAK
+            and abs(vy_ema) <= VY_LOCK_THRESH_PX_S
         ):
             n1 = anchor.lock(fr)
             ctrl.reset_motion()
             if n1 < getattr(rise, "lock_min", 15):
-                note(f"wall_hover: altitude re-lock weak ({n1} points); retry next frame")
+                note(f"wall_hover: calm but altitude re-lock weak ({n1} points); keep waiting")
+                vy_streak = 0
             else:
                 alt_locked = True
                 alt_lock_t = now
@@ -570,10 +592,21 @@ def run_loop(drone, video, secs, ctrl, matcher_path, msvcrt, settle=3.0, fly=Tru
                 save_reference_frame(fr, out)
                 note(
                     f"wall_hover: altitude reference at t={t_rel:.2f}s on {n1} points "
-                    f"(y enabled{f', hover_thr={hover_thr:+d}' if armed else ''})"
+                    f"(y enabled, vy_ema={vy_ema:+.1f} px/s, streak={vy_streak}"
+                    f"{f', hover_thr={hover_thr:+d}' if armed else ''})"
                 )
                 phase = "hold"
                 ignore_y = False
+        elif (
+            lifted
+            and not alt_locked
+            and lift_t is not None
+            and now - lift_t >= ALT_LOCK_GIVE_UP_S
+        ):
+            reason = (
+                f"no calm altitude lock in {ALT_LOCK_GIVE_UP_S:.0f}s after liftoff "
+                f"(stopping={int(stopping)} vy_ema={vy_ema:+.1f} px/s streak={vy_streak})"
+            )
 
         if armed and not lifted:
             # Ramp / coast / stop thr only — keep PD roll+pitch (x/s, ignore_y) from ctrl.step.
