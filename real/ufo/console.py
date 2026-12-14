@@ -508,6 +508,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
+ <button class="small" id="calib" onclick="post('/calibrate')" title="רק על משטח ישר, מנועים כבויים. 3 שניות לא להזיז">כייל (על הרצפה)</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
  <span id="lamps" style="display:flex;gap:6px"></span>
  <span id="net" style="font-size:13px;color:#aab"></span>
@@ -801,6 +802,7 @@ async function tick(){
   if(s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
   $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
   if($('m_go')) $('m_go').disabled=s.running||!ok;
+  if($('calib')) $('calib').disabled=s.running||!ok;
   const onD=s.ssid===s.drone_ssid;
   $('w_drone').style.display=onD&&!s.connecting?'none':''; $('w_drone').disabled=s.running||!!s.connecting;
   $('w_drone').textContent=s.connecting?'מתחבר...':'התחבר לרחפן';
@@ -1027,6 +1029,16 @@ class H(BaseHTTPRequestHandler):
                     self._send(409, b'{"ok":false}'); return
                 S["running"] = True
             threading.Thread(target=run_flight_safe, args=(prog, d.get("params")), daemon=True).start()
+        elif self.path == "/calibrate":
+            # the drone's own level calibration: flag 80 for 2 s, only on the ground with the motors off
+            with fly_lock:
+                ok = drone.last_reply and time.time() - drone.last_reply < 2 and not S["running"] and not drone.active
+                if not ok:
+                    log("כיול נדחה: " + ("יש הרצה" if S["running"] else "המנועים פועלים" if drone.active else "אין קשר לרחפן"))
+                    self._send(409, b'{"ok":false}'); return
+                drone.press(ufo_fly.CALIB, 2.0)
+                S["note"] = "מכייל: לא להזיז את הרחפן 3 שניות"
+                log("כיול: דגל 80 לשתי שניות (על הרצפה, מנועים כבויים)")
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
         elif self.path == "/wifi":
