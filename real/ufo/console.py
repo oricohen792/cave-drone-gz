@@ -1340,7 +1340,8 @@ def relay_media(token):
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
             todo = []                                    # (run id, rel, local file) the server does not have yet
-            for r in reversed(load_runs()):
+            today = time.strftime("%Y%m%d")              # only today's runs go up (Ori 15/12: the server keeps today's only)
+            for r in reversed([x for x in load_runs() if str(x.get("id", "")).startswith(today)]):
                 # the run's log.json also as <log>.json.csv: the server's file filter predates .json (the page tries both)
                 # small files first (black box, references, decision frames, log), the videos last (Ori 15/12 10:12:
                 # the page showed 0 decisions while the video was still going up)
