@@ -51,6 +51,19 @@ class Phase(str, Enum):
     HOLD = "hold"
 
 
+# One-way flight progression rank (higher = later). TAKEOFF and TAKEOFF_WALL share a rank.
+_PHASE_RANK = {
+    Phase.WAITING_FOR_REFERENCE: 0,
+    Phase.ARMING: 1,
+    Phase.POST_ARM_VALIDATION: 2,
+    Phase.TAKEOFF: 3,
+    Phase.TAKEOFF_WALL: 3,
+    Phase.COAST_CLIMB: 4,
+    Phase.STOP_CLIMB: 5,
+    Phase.HOLD: 6,
+}
+
+
 class MeasEventKind(str, Enum):
     NEW_VALID = "NEW_VALID_MEASUREMENT"
     NEW_INVALID = "NEW_INVALID_MEASUREMENT"
@@ -134,7 +147,10 @@ class FlightState:
     post_arm_ok: bool = False
     takeoff_t0: Optional[float] = None
     climb_t: Optional[float] = None
-    lifted: bool = False
+    # Irreversible: first exit from TAKEOFF/TAKEOFF_WALL into the climb transition.
+    # Never cleared during the same flight (tracking loss, y near zero, sign flip, etc.).
+    initial_climb_started: bool = False
+    lifted: bool = False  # physical liftoff confirmed (independent of initial_climb_started)
     lift_t: Optional[float] = None
     stopping: bool = False
     hover_thr: Optional[int] = None
@@ -143,6 +159,7 @@ class FlightState:
     alt_lock_t: Optional[float] = None
     confirmed_hover: bool = False
     ignore_y: bool = True
+    last_invalid_phase_transition: str = ""
     # Separate streaks for alt-lock vs hover confirm (count NEW measurements only)
     alt_lock_meas_streak: int = 0
     hover_confirm_meas_streak: int = 0
@@ -351,14 +368,42 @@ class FlightCore:
         st.confirmed_hover = False
 
     def _revoke_climb_evidence(self, st: FlightState) -> None:
+        """Clear unconfirmed liftoff-streak credit only — never restarts initial takeoff."""
         st.climb_lift_streak = 0
 
     def _reset_climb_candidate(self, st: FlightState) -> None:
-        st.climb_t = None
+        """Legacy name: invalidate liftoff evidence without restarting the takeoff sequence.
+
+        Once initial_climb_started / climb_t are set, they must remain for this flight.
+        Clearing them previously caused TAKEOFF + climb_thr to run again after |y| dipped.
+        """
+        self._revoke_climb_evidence(st)
         st.climb_peak_abs_y = 0.0
-        st.climb_lift_streak = 0
-        st.climb_sign = 0.0
-        st.t_lift_evidence = None
+        # Keep climb_t, climb_sign, initial_climb_started, t_climb.
+
+    def _set_phase(self, st: FlightState, new_phase: Phase) -> Optional[str]:
+        """Assign phase; log and refuse illegal backward moves into TAKEOFF after climb started."""
+        old = st.phase
+        if old == new_phase:
+            return None
+        # After initial climb has begun, never return to TAKEOFF / TAKEOFF_WALL.
+        if st.initial_climb_started and new_phase in (Phase.TAKEOFF, Phase.TAKEOFF_WALL):
+            msg = f"invalid backward phase {old.value}→{new_phase.value} blocked (initial_climb_started)"
+            st.last_invalid_phase_transition = msg
+            return msg
+        old_rank = _PHASE_RANK.get(old, -1)
+        new_rank = _PHASE_RANK.get(new_phase, -1)
+        if new_rank < old_rank and not (
+            old in (Phase.TAKEOFF, Phase.TAKEOFF_WALL) and new_phase in (Phase.TAKEOFF, Phase.TAKEOFF_WALL)
+        ):
+            msg = f"invalid backward phase {old.value}→{new_phase.value}"
+            st.last_invalid_phase_transition = msg
+            # Still allow non-TAKEOFF regressions only if explicitly needed? Spec: never back to TAKEOFF.
+            # Refuse any backward move once past POST_ARM except TAKEOFF↔TAKEOFF_WALL.
+            if old_rank >= _PHASE_RANK[Phase.COAST_CLIMB]:
+                return msg
+        st.phase = new_phase
+        return None
 
     def _reset_reversal_progress(self, st: FlightState) -> None:
         """Drop in-progress reversal evidence across gaps; keep latched detection."""
@@ -655,26 +700,31 @@ class FlightCore:
                 st.unconfirmed_degrade_t = None
 
         # Climb / liftoff: only NEW independent absolute observations count as evidence.
-        # A historical peak or cached NO_NEW_BUT_FRESH sample cannot alone confirm liftoff.
+        # initial_climb_started / climb_t are irreversible for this flight; liftoff is separate.
         if st.armed and st.post_arm_ok and not st.lifted and new_valid:
             y_cue = st.obs_y
             abs_y = abs(y_cue)
             sign = 1.0 if y_cue >= 0.0 else -1.0
-            if st.climb_t is None and abs_y >= cfg.y_climb_px:
+            if st.climb_t is None and not st.initial_climb_started and abs_y >= cfg.y_climb_px:
                 st.climb_t = now
                 st.t_climb = now - st.t0
+                st.initial_climb_started = True
                 st.ramp = cfg.stop_climb_thr
                 st.climb_peak_abs_y = abs_y
                 st.climb_sign = sign
                 st.climb_lift_streak = 1 if abs_y >= cfg.lift_px else 0
-                note = f"climb seen y={y_cue:+.1f}"
-            elif st.climb_t is not None:
+                note = (
+                    f"climb seen y={y_cue:+.1f}; irreversible exit from TAKEOFF "
+                    f"(initial_climb_started, climb_t={st.t_climb:.2f}s)"
+                )
+            elif st.climb_t is not None or st.initial_climb_started:
+                # Preserve original climb_t — never restart the coast timer.
                 st.climb_peak_abs_y = max(st.climb_peak_abs_y, abs_y)
                 if abs_y < cfg.y_climb_px:
-                    # Returned near baseline — transient disturbance, not sustained flight.
+                    # Near baseline: drop liftoff streak credit only — do NOT clear climb_t.
                     self._reset_climb_candidate(st)
                 elif st.climb_sign != 0.0 and sign != st.climb_sign:
-                    # Alternating signs are inconsistent with sustained ascent cue.
+                    # Alternating signs: revoke liftoff credit; keep climb_t / coast timing.
                     self._revoke_climb_evidence(st)
                     st.climb_sign = sign
                 elif abs_y >= cfg.lift_px:
@@ -689,7 +739,7 @@ class FlightCore:
                         st.stopping = True
                         st.hover_thr = cfg.float_thr
                         note = (
-                            f"liftoff evidence streak={st.climb_lift_streak} "
+                            f"liftoff confirmed streak={st.climb_lift_streak} "
                             f"|y|={abs_y:.1f}"
                         )
                 else:
@@ -764,7 +814,7 @@ class FlightCore:
             if st.hover_thr is None:
                 st.hover_thr = cfg.float_thr
             save_ref = True
-            st.phase = Phase.HOLD
+            bad = self._set_phase(st, Phase.HOLD)
             st.hover_confirm_meas_streak = 0
             st.confirmed_hover = False
             rev = " after vertical reversal" if st.vertical_reversal_detected else ""
@@ -772,6 +822,8 @@ class FlightCore:
                 f"altitude reference established y_baseline={st.y_baseline:+.1f} "
                 f"(median of {len(ys)} calm samples){rev}"
             )
+            if bad:
+                note = ((note + "; ") if note else "") + bad
         elif st.lifted and not st.alt_locked and st.lift_t is not None and (now - st.lift_t) >= cfg.alt_lock_give_up_s:
             self._terminate(
                 st, now, f"no calm altitude lock in {cfg.alt_lock_give_up_s:.0f}s after liftoff", SafetyAction.LAND
@@ -812,35 +864,45 @@ class FlightCore:
             st.close_relieved = False
 
         # Phase bookkeeping only — final sticks computed once in _decision from base PD.
-        # Never write close_extra / caps back into cmd_roll/cmd_pitch (P0.1).
+        # One-way: TAKEOFF → COAST_CLIMB → STOP_CLIMB → HOLD. Never back to TAKEOFF.
         closing_hard = st.close_since is not None and not st.close_relieved
-        if st.armed and st.post_arm_ok and not st.lifted:
-            if st.climb_t is None:
-                st.phase = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
+        if st.armed and st.post_arm_ok and not st.alt_locked:
+            if not st.initial_climb_started:
+                want = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
+                bad = self._set_phase(st, want)
+                if bad:
+                    note = ((note + "; ") if note else "") + bad
                 t0 = st.takeoff_t0 if st.takeoff_t0 is not None else st.t0
                 if (now - t0) >= cfg.climb_give_up:
                     self._terminate(st, now, f"no y-change liftoff in {cfg.climb_give_up:.0f}s", SafetyAction.LAND)
                     return self._decision(st, now)
-            elif now < st.climb_t + cfg.stop_climb_after_s:
-                st.phase = Phase.COAST_CLIMB
+            elif st.climb_t is not None and now < st.climb_t + cfg.stop_climb_after_s:
+                bad = self._set_phase(st, Phase.COAST_CLIMB)
+                if bad:
+                    note = ((note + "; ") if note else "") + bad
             else:
-                # Timed thr cut finished → float. Liftoff remains gated on sustained evidence.
+                # Coast thr-cut finished → STOP_CLIMB (awaiting liftoff and/or altitude lock).
+                # Never label this wait as TAKEOFF.
                 st.hover_thr = cfg.float_thr
                 st.stopping = True
-                if st.lifted:
-                    st.phase = Phase.STOP_CLIMB
-                else:
-                    st.phase = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
+                bad = self._set_phase(st, Phase.STOP_CLIMB)
+                if bad:
+                    note = ((note + "; ") if note else "") + bad
+                if not st.lifted:
                     t0 = st.takeoff_t0 if st.takeoff_t0 is not None else st.t0
                     if (now - t0) >= cfg.climb_give_up:
                         self._terminate(
-                            st, now, f"no confirmed liftoff (LIFT_PX) in {cfg.climb_give_up:.0f}s", SafetyAction.LAND
+                            st,
+                            now,
+                            f"no confirmed liftoff (LIFT_PX) in {cfg.climb_give_up:.0f}s "
+                            f"(initial climb was not retried)",
+                            SafetyAction.LAND,
                         )
                         return self._decision(st, now)
-        elif st.armed and st.lifted and not st.alt_locked:
-            st.phase = Phase.STOP_CLIMB
         elif st.armed and st.alt_locked:
-            st.phase = Phase.HOLD
+            bad = self._set_phase(st, Phase.HOLD)
+            if bad:
+                note = ((note + "; ") if note else "") + bad
 
         if st.alt_locked and usable_now and st.confirmed_hover and self.fence_fn is not None:
             fr = self.fence_fn(
@@ -931,7 +993,8 @@ class FlightCore:
         if cfg.debug_roll_zero:
             roll = 0
 
-        # Throttle from flight phase (not from mutating cached PD)
+        # Throttle from flight phase (not from mutating cached PD).
+        # Initial climb_thr only while TAKEOFF* and initial_climb_started is still False.
         if st.phase == Phase.HOLD:
             base = st.hover_thr if st.hover_thr is not None else cfg.float_thr
             thr = int(max(-127, min(127, base + (st.cmd_thr_pd if st.cmd_fresh else 0))))
@@ -939,13 +1002,15 @@ class FlightCore:
             thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
         elif st.phase == Phase.COAST_CLIMB:
             thr = st.ramp
-        elif st.armed and st.post_arm_ok and not st.lifted:
-            if st.climb_t is None:
-                thr = cfg.climb_thr
-            elif not st.stopping:
-                thr = st.ramp
-            else:
+        elif st.phase in (Phase.TAKEOFF, Phase.TAKEOFF_WALL):
+            if st.initial_climb_started:
+                # Defensive: never restore climb_thr after irreversible TAKEOFF exit.
                 thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+            else:
+                thr = cfg.climb_thr
+        elif st.armed and st.post_arm_ok and st.initial_climb_started and not st.alt_locked:
+            # Awaiting liftoff / altitude lock — float, never climb_thr.
+            thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
         else:
             thr = 0
 
@@ -975,6 +1040,9 @@ class FlightCore:
         info["altitude_lock_rejection_reason"] = st.altitude_lock_rejection_reason
         info["y_baseline"] = st.y_baseline
         info["alt_locked"] = 1.0 if st.alt_locked else 0.0
+        info["initial_climb_started"] = 1.0 if st.initial_climb_started else 0.0
+        info["liftoff_confirmed"] = 1.0 if st.lifted else 0.0
+        info["last_invalid_phase_transition"] = st.last_invalid_phase_transition
 
         return TickDecision(
             phase=st.phase,
