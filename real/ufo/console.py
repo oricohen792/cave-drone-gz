@@ -663,10 +663,10 @@ def run_flight(program, params=None):
         entry["params"] = manual.clean(params or {})
         entry["label"] += " | " + manual.label(entry["params"])
         S["current"]["label"] = entry["label"]
-    return _run_code(program, entry, mod, src, secs, trim)
+    return _run_code(program, entry, mod, src, secs, trim, rrec)
 
 
-def _run_code(program, entry, mod, src, secs, trim):
+def _run_code(program, entry, mod, src, secs, trim, rrec=None):
     out_dir, reason = None, ""
     log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
     try:
@@ -730,7 +730,8 @@ def _run_code(program, entry, mod, src, secs, trim):
     held = next((ln.split("held", 1)[1].split("|")[0].strip() for ln in reversed(S["log"]) if "held" in ln), "")
     entry.update(result=str(reason), held=held, id=os.path.basename(out_dir) if out_dir else "", airtime=round(time.time() - S["current"]["started"], 1))
     try:
-        rrec.save(out_dir)
+        if rrec:
+            rrec.save(out_dir)
     except Exception as e:
         log("drone_reply.csv: " + repr(e)[:100])
     S.update(running=False)
