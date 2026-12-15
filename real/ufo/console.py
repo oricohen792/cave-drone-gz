@@ -957,7 +957,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <div id="runhead" class="selp" style="margin:10px 0 4px"></div>
  </div>
 <div id="decview" style="display:none">
- <div class="card" style="margin-top:10px"><h2>המסלול: מה היה קורה אילו הרחפן עשה בדיוק מה שהקוד ביקש <span class="mixnote">(קו כחול = מודל פיזיקלי מהפקודות; נקודות כתומות = מה שנמדד בתמונה, רק במדידה אבסולוטית; קו לבן = ההחלטה הנבחרת)</span></h2>
+ <div class="card" style="margin-top:10px"><h2>המסלול: רחפן מושלם במעבדה סגורה, שעושה בדיוק ומיד מה שהקוד ביקש <span class="mixnote">(קו כחול = הרחפן המושלם: בלי השהיה, בלי רוח, רק פיזיקה; נקודות כתומות = מה שנמדד בתמונה, רק במדידה אבסולוטית; קו לבן = ההחלטה הנבחרת)</span></h2>
   <canvas id="trajc" style="width:100%;height:330px;display:block"></canvas>
   <div class="mixnote" id="trajnote"></div></div>
  <div class="card" style="margin-top:10px"><h2>כל ההחלטות של הריצה <span class="mixnote">(לחיצה על שורה: התמונה שנמדדה, הייחוס, והסרטון קופץ לרגע הזה. חצים למעלה / למטה = החלטה קודמת / הבאה)</span></h2></div>
@@ -1411,16 +1411,16 @@ function decArrow(){
 // assumptions (estimates, the drone reports none of them): full stick 127 = 25 deg tilt reached with a 0.15 s lag;
 // horizontal acceleration g*tan(tilt) minus drag 1.0/s; throttle stick = climb rate, full = 1.0 m/s with a 0.3 s lag;
 // start 1.5 m from the wall; camera focal ~277 px (320 px wide, ~60 deg). pitch - = back, roll + = right.
-const TR={tilt:25, tauTilt:0.15, drag:1.0, vz:1.0, tauZ:0.3, d0:1.5, f:277, g:9.81};
+const TR={tilt:25, tauTilt:0, drag:0.5, vz:1.0, tauZ:0, d0:1.5, f:277, g:9.81};   // a perfect drone in a closed lab (Ori): no lag, no wind
 function trajCalc(){
  const R=DD.rows, t0i=R.findIndex(z=>!['arming','post_arm'].includes(z.phase)); DD.traj=null; if(t0i<0) return;
  let th=0, ph=0, vx=0, vf=0, vz=0, x=0, fw=0, h=0, tp=parseFloat(R[t0i].t); const out=[];
  R.forEach((z,k)=>{ const t=parseFloat(z.t); if(k<t0i){ out.push(null); return; }
   const dt=Math.max(0,Math.min(0.1,t-tp)); tp=t;
   const rT=(+z.roll||0)/127*TR.tilt, pT=(+z.pitch||0)/127*TR.tilt;
-  th+=(rT-th)*Math.min(1,dt/TR.tauTilt); ph+=(pT-ph)*Math.min(1,dt/TR.tauTilt);
+  const kT=TR.tauTilt>0?Math.min(1,dt/TR.tauTilt):1; th+=(rT-th)*kT; ph+=(pT-ph)*kT;
   vx+=(TR.g*Math.tan(th*Math.PI/180)-TR.drag*vx)*dt; vf+=(TR.g*Math.tan(ph*Math.PI/180)-TR.drag*vf)*dt;   // pitch + = forward = toward the wall
-  vz+=(((+z.thr||0)/127*TR.vz)-vz)*Math.min(1,dt/TR.tauZ);
+  vz+=(((+z.thr||0)/127*TR.vz)-vz)*(TR.tauZ>0?Math.min(1,dt/TR.tauZ):1);
   x+=vx*dt; fw+=vf*dt; h=Math.max(0,h+vz*dt);
   // measured, only absolute (relative to the starting picture): scale -> distance, px -> meters at that distance
   let m=null; const s=parseFloat(z.s), mx=parseFloat(z.x), my=parseFloat(z.y);
@@ -1428,7 +1428,7 @@ function trajCalc(){
   out.push({t, x, fw, h, m}); });
  DD.traj=out;
  const last=out.filter(Boolean).pop();
- $('trajnote').textContent='הנחות (הערכה, הרחפן לא מדווח אותן): מקל מלא = הטיה של '+TR.tilt+'°, גרר '+TR.drag+'/s, גז מלא = '+TR.vz+' m/s עלייה, התחלה '+TR.d0+' m מהקיר. בסוף לפי המודל: '+(last?('ימינה '+last.x.toFixed(2)+' m, לכיוון הקיר '+last.fw.toFixed(2)+' m, גובה '+last.h.toFixed(2)+' m'):'');
+ $('trajnote').textContent='רחפן מושלם: מבצע כל פקודה מיד (בלי השהיה), בלי רוח וסחיפה. פיזיקה: הטיה → תאוצה g·tan, גרר אוויר '+TR.drag+'/s. הנחות: מקל מלא = הטיה של '+TR.tilt+'°, גז מלא = '+TR.vz+' m/s עלייה, התחלה '+TR.d0+' m מהקיר. בסוף אצל הרחפן המושלם: '+(last?('ימינה '+last.x.toFixed(2)+' m, לכיוון הקיר '+last.fw.toFixed(2)+' m, גובה '+last.h.toFixed(2)+' m'):'');
 }
 function trajDraw(){
  const c=$('trajc'); if(!c||!DD||!DD.traj) return; const W=c.clientWidth, H=c.clientHeight; c.width=W; c.height=H; const g=c.getContext('2d');
