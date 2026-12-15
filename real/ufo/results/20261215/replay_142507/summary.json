@@ -1,0 +1,63 @@
+{
+  "flight": "/home/yaron/Projects/cave-drone-gz/real/ufo/results/20261215/20261215-142507-wallhover",
+  "recording_commit": "062d1f99",
+  "baseline_sha": "0e11a4b7",
+  "frame_count": 149,
+  "recording_present": true,
+  "note": "offline_ignore_match_budget=True so match budgets are not host-speed dependent; aging/cooldowns/watchdogs/Y-lock use capture timestamps.",
+  "baseline": {
+    "label": "baseline",
+    "land_t": 5.4,
+    "land_reason": "no usable absolute measurement for 1.0s (camera_age=0.00s)",
+    "y_lock_t": null,
+    "y_lock_reason": "",
+    "y_lock_target": null,
+    "first_local_t": 4.79,
+    "first_local_id": 180,
+    "local_lost_t": 4.89,
+    "abs_recover_after_loss": false,
+    "last_absolute_t": 4.32
+  },
+  "current": {
+    "label": "current",
+    "land_t": 5.4,
+    "land_reason": "no usable absolute measurement for 1.0s (camera_age=0.00s)",
+    "y_lock_t": null,
+    "y_lock_reason": "",
+    "y_lock_target": null,
+    "first_local_t": 4.79,
+    "first_local_id": 180,
+    "local_lost_t": 4.89,
+    "abs_recover_after_loss": false,
+    "last_absolute_t": 4.32
+  },
+  "answers": {
+    "1_bugs_fixed": "Demonstrably fixed on this recording (offline A/B):\n- **Validation-time last-success init**: baseline LOCAL activation age\u224899.99999999999964ms (frame 183); current age\u22480.0ms (frame 183). Inflated candidate-age at activation is fixed.\n- **Linked LOCAL pose at activation**: baseline activation (x,y,s)=(0.0, 0.0, 1.0); current=(-0.48932930406533615, -10.975449544082238, 0.9907758162063565) \u2014 current carries continuity from the validating match instead of resetting to identity.\n- **Capture-time LOCAL reset cooldown** is active in current (same `minimum_reset_interval` block reason appears; cooldown is no longer wall-clock dependent).\n- **Y-lock STOP_CLIMB fallback**: code path exists only in current; **did not activate** here (y_lock_t=None). Offline last absolute is at t=4.32s, before the 1.0s STOP_CLIMB timeout window still has absolute `NEW_VALID` samples \u2014 fallback is gated on absolute-usable measurements, so this recording\u2019s offline trajectory cannot exercise it.\n- **Budget-skip vs consecutive failure counting**: not demonstrable here because `offline_ignore_match_budget=True` disables live budget skips by design.\nLOCAL 189 never activates offline (live-only id). Frame 195 current: mode=RELATIVE, local_id=-1, age=370.0000000000001. LOCAL 189 still tracking at/after 195? False.",
+    "2_still_land": "Yes. Current replay still issues automatic LAND at t=5.400s \u2014 no usable absolute measurement for 1.0s (camera_age=0.00s). Verified tracking outcome only; offline replay cannot establish how the physical drone would have responded to different stick commands.",
+    "3_earliest_remaining_failure": "Earliest remaining hard failure: **absolute track loss** with no absolute recovery before `TRACK_LOST_LAND_S=1.0s`. In this offline run that is compounded by (1) early loss of LOCAL 180 on genuine insufficient spatial coverage (not age inflation), and (2) `LOCAL_MIN_RESET_INTERVAL_S=1.5s` blocking replacement activation while the 1.0s absolute watchdog expires.",
+    "4_next_limitation": "Next limitation: Y-lock STOP_CLIMB fallback is gated on absolute `NEW_VALID` (`usable_for_absolute_pd`), so it cannot arm altitude hold from a healthy LOCAL stream during an absolute outage. Separately, `LOCAL_MIN_RESET_INTERVAL_S=1.5s` > `TRACK_LOST_LAND_S=1.0s` still prevents a replacement LOCAL origin from activating inside the absolute land window \u2014 investigate allowing replacement search/activation when absolute watchdog is already counting down, and/or allowing Y-lock fallback from LOCAL.",
+    "local_189_activated_current": "False",
+    "local_189_survives_195_current": "False",
+    "baseline_land_t": "5.4",
+    "current_land_t": "5.4",
+    "baseline_activation_age_ms": "99.99999999999964",
+    "current_activation_age_ms": "0.0"
+  },
+  "report": "/home/yaron/Projects/cave-drone-gz/real/ufo/results/20261215/replay_142507/REPORT.md",
+  "plot": "/home/yaron/Projects/cave-drone-gz/real/ufo/results/20261215/replay_142507/plot_tracking_y_watchdog.png",
+  "conclusion": "REAL_REPLAY_PERFORMED",
+  "activation_age": {
+    "baseline_ms": 99.99999999999964,
+    "current_ms": 0.0,
+    "baseline_xyzs": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "current_xyzs": [
+      -0.48932930406533615,
+      -10.975449544082238,
+      0.9907758162063565
+    ]
+  }
+}
