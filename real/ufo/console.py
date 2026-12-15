@@ -892,14 +892,8 @@ function drawCal(c){ if(!$('calbox')) return; window._lastCal=c; const pend=(c&&
 const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; let VIEW=!!window.VIEW;
-function viewOnly(){ ['stop','w_drone','mancard'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
-if(VIEW){                // the server page opened on the PC that runs the console: same page, full control through it
- document.querySelectorAll('button').forEach(b=>b.style.visibility='hidden');
- const ac=new AbortController(); setTimeout(()=>ac.abort(),1500);
- fetch('http://localhost:8765/ping',{cache:'no-store',signal:ac.signal}).then(r=>r.ok&&r.json())
-  .then(j=>{ if(j&&j.console){ API='http://localhost:8765'; VIEW=false; $('cam').src=API+'/stream'; lastProgs=''; } })
-  .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
-}
+function viewOnly(){ ['stop','w_drone'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
+if(VIEW) viewOnly();     // the server page is Yaron's, view only, from the server alone (Ori 15/12): never switches to localhost
 const MKEYS=['thr','roll','pitch','yaw','secs','hover','hthr','kx','ky','dthr','down'];
 if(localStorage.getItem('m_ver')!=='2'){ ['secs','kx','ky'].forEach(k=>localStorage.removeItem('m_'+k)); localStorage.setItem('m_ver','2'); }   // 18:50 tuning: new defaults once
 if(localStorage.getItem('m_ver2')!=='3'){ localStorage.removeItem('m_secs'); localStorage.setItem('m_ver2','3'); }   // 18:55: seconds before the lock 1.0 once
@@ -957,7 +951,7 @@ async function openRun(i){
  if(isRunning) return;                                   // never while something flies
  mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex'; $('rvo').style.display='block';
  v.src=API+'/media/'+x.video;                      // the flight's own video (nothing computed again)
- recLog=[]; if(x.log){ try{ recLog=await (await fetch(API+'/media/'+x.log)).json(); }catch(e){} }
+ recLog=[]; if(x.log){ try{ let r=await fetch(API+'/media/'+x.log); if(!r.ok) r=await fetch(API+'/media/'+x.log+'.csv'); recLog=await r.json(); }catch(e){} }
  $('rref').style.display=x.refs&&x.refs.length?'block':'none'; v.currentTime=0;
  recRows=[]; recHead=[];
  if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
@@ -1044,7 +1038,7 @@ function runRow(x,i){
  const pv=x.params?' <span class="num" style="color:#7fb0ff">['+esc('thr '+x.params.thr+' roll '+x.params.roll+' pitch '+x.params.pitch+' yaw '+x.params.yaw+' '+x.params.secs+'s'+(x.params.dthr!==undefined?' descent '+x.params.dthr+' for '+x.params.down+'s':(x.params.down!==undefined?' down '+x.params.down+'s':'')))+']</span>':'';
  const tm=x.timing, tv=tm?' <span class="num" style="color:#aab">['+tm.per_s+'/s'+(tm.proc_med_ms!==undefined?' proc '+tm.proc_med_ms+'ms':'')+(tm.age_med_ms!==undefined?' age '+tm.age_med_ms+'ms':'')+']</span>':'';
  return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+tv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
-  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
+  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+(VIEW?'.csv':'')+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
 function pickProg(k){                                    // choose the program to run, and open / close its runs
@@ -1333,9 +1327,11 @@ def relay_media(token):
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
             for r in reversed(load_runs()):
-                for rel in [r.get(k) for k in ("video", "csv", "reference", "log") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
+                # the run's log.json also as <log>.json.csv: the server's file filter predates .json (the page tries both)
+                for rel in [r.get(k) for k in ("video", "csv", "reference", "log", "flow_video") if r.get(k)] + \
+                           ([r["log"] + ".csv"] if r.get("log") else []) + [f for _, f in (r.get("refs") or [])] + \
                            [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])]:
-                    f = os.path.join(HERE, "results", *rel.split("/"))
+                    f = os.path.join(HERE, "results", *(rel[:-4] if rel.endswith(".json.csv") else rel).split("/"))
                     if rel in have or not os.path.isfile(f) or failed.get(rel, 0) > time.time():
                         continue
                     try:
