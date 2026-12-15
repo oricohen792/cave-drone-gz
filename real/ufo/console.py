@@ -441,12 +441,33 @@ def _run_code(program, entry, mod, src, secs, trim):
 
             if "on_safety_action" in sig.parameters:
                 call_kw["on_safety_action"] = _safety_cb
+            # Pre-flight: long-lived console Video may predate decoder snapshot API.
+            global video
+            if not callable(getattr(video, "take_if_newer", None)) or not callable(
+                getattr(video, "camera_stats", None)
+            ):
+                log(
+                    "console: recreating Video pre-flight — live instance lacks "
+                    "decoder snapshot API (take_if_newer/camera_stats)"
+                )
+                try:
+                    if hasattr(video, "stop") and hasattr(video.stop, "set"):
+                        video.stop.set()
+                except Exception:
+                    pass
+                video = ufo_fly.Video()
             log(
                 f"console run_loop sha={getattr(mod, '_console_loaded_from', '?')} "
                 f"companions={getattr(mod, '_console_companions', [])} "
                 f"persist_trim={call_kw.get('persist_trim', 'n/a')} "
-                f"on_safety_action={'yes' if 'on_safety_action' in call_kw else 'no'}"
+                f"on_safety_action={'yes' if 'on_safety_action' in call_kw else 'no'} "
+                f"video_class={type(video).__module__}.{type(video).__qualname__} "
+                f"take_if_newer={callable(getattr(video, 'take_if_newer', None))} "
+                f"camera_stats={callable(getattr(video, 'camera_stats', None))} "
+                f"ping_api={callable(getattr(drone, 'get_link_snapshot', None))}"
             )
+            # Ensure Wi-Fi diagnostics on the long-lived drone before this flight.
+            ensure_drone_tx_observability(drone)
             reason, out_dir = mod.run_loop(
                 drone, video, secs, ctrl, os.path.join(HERE, "wall_flow_v3.py"), keys,
                 **call_kw,

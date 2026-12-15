@@ -5,12 +5,14 @@ Deterministic decisions live in wall_hover_core.FlightCore.
 from __future__ import annotations
 
 import csv
+import inspect
 import json
 import os
 import queue
 import threading
 import time
-from typing import Callable, Optional
+import traceback
+from typing import Any, Callable, Optional, Tuple
 
 import cv2
 
@@ -35,6 +37,70 @@ from wall_hover_core import (  # noqa: F401
     REF_ACQUIRE_TIMEOUT_S,
     TRACK_LOST_LAND_S,
 )
+
+
+def inspect_camera_interface(video) -> dict:
+    """Detect whether the live video object exposes decoder-side snapshots."""
+    cls = type(video)
+    mod = inspect.getmodule(cls)
+    mod_file = getattr(mod, "__file__", None) if mod is not None else None
+    has_take = callable(getattr(video, "take_if_newer", None))
+    has_stats = callable(getattr(video, "camera_stats", None))
+    has_decoded = hasattr(video, "frames_decoded")
+    mode = "DECODER_SNAPSHOT" if (has_take and has_stats) else "LEGACY_FALLBACK"
+    return {
+        "camera_interface_mode": mode,
+        "video_class": f"{cls.__module__}.{cls.__qualname__}",
+        "video_module_file": mod_file,
+        "has_take_if_newer": has_take,
+        "has_camera_stats": has_stats,
+        "has_frames_decoded": has_decoded,
+    }
+
+
+def ensure_camera_decoder_interface(video, note_fn) -> Tuple[Any, dict]:
+    """Prefer decoder snapshot API. Recreate Video pre-flight if console holds a legacy instance.
+
+    Does not open a second RTSP while the production Video already has take_if_newer.
+    Mid-flight recreation is never done here (call only at run start).
+    """
+    info = inspect_camera_interface(video)
+    if info["camera_interface_mode"] == "DECODER_SNAPSHOT":
+        note_fn(
+            f"camera_interface=DECODER_SNAPSHOT class={info['video_class']} "
+            f"file={info['video_module_file']}"
+        )
+        return video, info
+    # Attempt upgrade from the currently imported ufo_fly (console long-lived driver).
+    try:
+        import ufo_fly
+
+        if hasattr(ufo_fly.Video, "take_if_newer"):
+            note_fn(
+                "camera_interface: live Video lacks decoder snapshot API — "
+                "recreating ufo_fly.Video pre-flight (stops legacy reader)"
+            )
+            old = video
+            if hasattr(old, "stop") and hasattr(old.stop, "set"):
+                try:
+                    old.stop.set()
+                except Exception:
+                    pass
+            video = ufo_fly.Video()
+            info = inspect_camera_interface(video)
+            info["upgraded_from_legacy"] = True
+            note_fn(
+                f"camera_interface={info['camera_interface_mode']} class={info['video_class']}"
+            )
+            return video, info
+    except Exception as e:
+        info["upgrade_error"] = repr(e)
+        note_fn(f"camera_interface upgrade failed: {e!r}")
+    note_fn(
+        f"camera_interface=LEGACY_FALLBACK class={info['video_class']} "
+        f"(decoder timestamps unavailable)"
+    )
+    return video, info
 
 
 class AsyncRecorder:
@@ -182,6 +248,19 @@ def run_control_loop(
     mono = clock.monotonic if clock is not None else time.monotonic
     sleep = (getattr(clock, "sleep", None) or time.sleep)
 
+    # Pre-flight: ensure decoder snapshot API (console may hold a long-lived legacy Video).
+    video, cam_iface = ensure_camera_decoder_interface(video, note)
+    camera_interface_mode = str(cam_iface.get("camera_interface_mode") or "LEGACY_FALLBACK")
+    camera_interface_error_count = 0
+    decoder_api_present = bool(cam_iface.get("has_take_if_newer"))
+    note(
+        f"camera_driver class={cam_iface.get('video_class')} "
+        f"module_file={cam_iface.get('video_module_file')} "
+        f"take_if_newer={cam_iface.get('has_take_if_newer')} "
+        f"camera_stats={cam_iface.get('has_camera_stats')} "
+        f"mode={camera_interface_mode}"
+    )
+
     frames_dir = os.path.join(out, "frames")
     log_path = os.path.join(out, "log.csv")
     log_fp = open(log_path, "w", newline="")
@@ -255,15 +334,20 @@ def run_control_loop(
             "immediate_local_recovery_triggered immediate_local_recovery_reason "
             "buffered_reference_candidates_available buffered_validation_frames_used "
             "selected_reference_age_ms "
-            "primary_reference_id backup_reference_id candidate_reference_id "
+            "primary_reference_id primary_reference_status backup_reference_id "
+            "candidate_reference_id "
             "candidate_age_ms candidate_sharpness candidate_feature_count "
             "candidate_validation_streak candidate_validation_inliers "
             "candidate_validation_coverage candidate_rejection_reason "
             "candidate_promotion_reason candidate_transform_consistency_error "
-            "reference_used_for_measurement reference_change_reason "
+            "reference_used_for_measurement measurement_reference_status "
+            "history_match_used history_promotion_attempted history_promotion_blocked "
+            "history_promotion_block_reason reference_change_reason "
+            "promotion_validation_count "
             "camera_decode_timestamp camera_interframe_ms camera_read_duration_ms "
             "camera_publish_age_ms camera_fps_rolling camera_frames_decoded "
-            "camera_frames_consumed camera_frames_overwritten vision_input_age_ms"
+            "camera_frames_consumed camera_frames_overwritten camera_frames_skipped "
+            "vision_input_age_ms camera_interface_mode camera_interface_error_count"
         ).split()
     )
 
@@ -341,7 +425,7 @@ def run_control_loop(
     last_frame = None
     last_camera_frame_id = 0
     last_cam_meta = {
-        "camera_decode_timestamp": 0.0,
+        "camera_decode_timestamp": None,
         "camera_interframe_ms": None,
         "camera_read_duration_ms": None,
         "camera_publish_age_ms": None,
@@ -349,7 +433,16 @@ def run_control_loop(
         "camera_frames_decoded": 0,
         "camera_frames_consumed": 0,
         "camera_frames_overwritten": 0,
+        "camera_frames_skipped": 0,
         "vision_input_age_ms": None,
+        "camera_interface_mode": camera_interface_mode,
+        "camera_interface_error_count": 0,
+    }
+    cam_phase_stats = {
+        "all": [],
+        "before_takeoff": [],
+        "after_takeoff": [],
+        "tracking_loss": [],
     }
     safety_initiated = False
     safety_t = None
@@ -461,12 +554,21 @@ def run_control_loop(
                     pass
             ev = ExternalEvents(key=key, worker_ok=worker_ok)
 
-            # Prefer decoder-side snapshot (id + monotonic decode time). Fallback: object identity.
+            # Decoder snapshot path: never silently fall through to legacy when API exists.
             cam_snap = None
-            if hasattr(video, "take_if_newer"):
+            decoder_exc = None
+            if decoder_api_present:
                 try:
                     cam_snap = video.take_if_newer(last_camera_frame_id)
-                except Exception:
+                except Exception as e:
+                    decoder_exc = e
+                    camera_interface_error_count += 1
+                    camera_interface_mode = "INTERFACE_ERROR"
+                    note(
+                        f"take_if_newer raised ({camera_interface_error_count}): {e!r}\n"
+                        f"{traceback.format_exc()}"
+                    )
+                    # Do NOT consume via legacy — same physical frame must not be re-submitted.
                     cam_snap = None
             if cam_snap is not None:
                 fr = cam_snap.image
@@ -477,10 +579,12 @@ def run_control_loop(
                 last_new_frame_mono = decode_t
                 ev.new_frame = True
                 ev.frame_capture_t = decode_t
+                inter_ms = getattr(cam_snap, "interframe_ms", None)
+                read_ms = getattr(cam_snap, "read_duration_ms", None)
                 last_cam_meta = {
                     "camera_decode_timestamp": decode_t,
-                    "camera_interframe_ms": float(cam_snap.interframe_ms),
-                    "camera_read_duration_ms": float(cam_snap.read_duration_ms),
+                    "camera_interframe_ms": None if inter_ms is None else float(inter_ms),
+                    "camera_read_duration_ms": None if read_ms is None else float(read_ms),
                     "camera_publish_age_ms": 1000.0 * max(0.0, now - decode_t),
                     "camera_fps_rolling": float(getattr(video, "fps", 0.0) or 0.0),
                     "camera_frames_decoded": int(getattr(video, "frames_decoded", cam_id) or cam_id),
@@ -488,8 +592,32 @@ def run_control_loop(
                     "camera_frames_overwritten": int(
                         getattr(video, "frames_overwritten", 0) or 0
                     ),
+                    "camera_frames_skipped": int(getattr(video, "frames_skipped", 0) or 0),
                     "vision_input_age_ms": 1000.0 * max(0.0, now - decode_t),
+                    "camera_interface_mode": (
+                        "DECODER_SNAPSHOT"
+                        if camera_interface_mode == "INTERFACE_ERROR"
+                        else camera_interface_mode
+                    ),
+                    "camera_interface_error_count": int(camera_interface_error_count),
                 }
+                # Successful decode restores mode after transient errors.
+                if camera_interface_mode == "INTERFACE_ERROR":
+                    camera_interface_mode = "DECODER_SNAPSHOT"
+                    last_cam_meta["camera_interface_mode"] = camera_interface_mode
+                if last_cam_meta["camera_interframe_ms"] is not None:
+                    cam_phase_stats["all"].append(float(last_cam_meta["camera_interframe_ms"]))
+                    takeoff_done = bool(getattr(core.state, "takeoff_done", False)) or bool(
+                        getattr(core.state, "liftoff_confirmed", False)
+                    )
+                    if not takeoff_done:
+                        cam_phase_stats["before_takeoff"].append(
+                            float(last_cam_meta["camera_interframe_ms"])
+                        )
+                    else:
+                        cam_phase_stats["after_takeoff"].append(
+                            float(last_cam_meta["camera_interframe_ms"])
+                        )
                 t_rec0 = mono()
                 recorder.submit(fr, t_rel, frame_id=cam_id)
                 timing["recording_enqueue_ms"] += 1000.0 * (mono() - t_rec0)
@@ -500,7 +628,8 @@ def run_control_loop(
                     t_sub0 = mono()
                     vision.submit(fr, decode_t, camera_frame_id=cam_id)
                     timing["vision_submit_ms"] = 1000.0 * (mono() - t_sub0)
-            else:
+            elif not decoder_api_present:
+                # Legacy camera only when decoder snapshot API is absent.
                 fr = getattr(video, "frame", None)
                 if fr is not None and fr is not last_frame:
                     last_frame = fr
@@ -510,17 +639,20 @@ def run_control_loop(
                     last_camera_frame_id += 1
                     cam_id = last_camera_frame_id
                     last_cam_meta = {
-                        "camera_decode_timestamp": now,
+                        "camera_decode_timestamp": None,
                         "camera_interframe_ms": None,
                         "camera_read_duration_ms": None,
-                        "camera_publish_age_ms": 0.0,
+                        "camera_publish_age_ms": None,
                         "camera_fps_rolling": float(getattr(video, "fps", 0.0) or 0.0),
                         "camera_frames_decoded": cam_id,
                         "camera_frames_consumed": int(getattr(vision, "frames_consumed", 0) or 0),
                         "camera_frames_overwritten": int(
                             getattr(video, "frames_overwritten", 0) or 0
                         ),
-                        "vision_input_age_ms": 0.0,
+                        "camera_frames_skipped": 0,
+                        "vision_input_age_ms": None,
+                        "camera_interface_mode": "LEGACY_FALLBACK",
+                        "camera_interface_error_count": int(camera_interface_error_count),
                     }
                     t_rec0 = mono()
                     recorder.submit(fr, t_rel, frame_id=cam_id)
@@ -532,6 +664,17 @@ def run_control_loop(
                         t_sub0 = mono()
                         vision.submit(fr, now, camera_frame_id=cam_id)
                         timing["vision_submit_ms"] = 1000.0 * (mono() - t_sub0)
+            else:
+                # Decoder API present, no newer frame (or exception already logged).
+                # Refresh rolling ages only — do not re-submit last image via legacy path.
+                last_cam_meta["camera_interface_mode"] = (
+                    "INTERFACE_ERROR" if decoder_exc is not None else camera_interface_mode
+                )
+                last_cam_meta["camera_interface_error_count"] = int(camera_interface_error_count)
+                if last_cam_meta.get("camera_decode_timestamp") is not None:
+                    age = 1000.0 * max(0.0, now - float(last_cam_meta["camera_decode_timestamp"]))
+                    last_cam_meta["camera_publish_age_ms"] = age
+                    last_cam_meta["vision_input_age_ms"] = age
 
             # Runtime camera-freeze signal for core (capture cadence, not enum)
             if core.state.origin_locked and (now - last_new_frame_mono) >= TRACK_LOST_LAND_S:
@@ -739,23 +882,41 @@ def run_control_loop(
             summary["flight_events"] = flight_events
             summary["wifi"] = wifi_summary
             summary["control_timing"] = control_timing_summary
+            def _phase_pct(xs, p):
+                if not xs:
+                    return None
+                ys = sorted(xs)
+                i = min(len(ys) - 1, max(0, int(round((p / 100.0) * (len(ys) - 1)))))
+                return ys[i]
+
+            cam_sum = {
+                "camera_interface_mode": camera_interface_mode,
+                "camera_interface_error_count": int(camera_interface_error_count),
+                "camera_driver_class": cam_iface.get("video_class"),
+                "camera_driver_module_file": cam_iface.get("video_module_file"),
+            }
             if hasattr(video, "camera_stats"):
                 try:
-                    cam_sum = dict(video.camera_stats() or {})
-                    cam_sum["camera_frames_consumed"] = int(
-                        getattr(vision, "frames_consumed", 0) or 0
-                    )
-                    decoded = int(cam_sum.get("camera_frames_decoded", 0) or 0)
-                    processed = int(
-                        getattr(tracker.camera_buffer, "frames_processed", 0) or 0
-                    )
-                    cam_sum["camera_frames_processed_by_vision"] = processed
-                    cam_sum["vision_vs_camera_rate"] = (
-                        None if decoded <= 0 else float(processed) / float(decoded)
-                    )
-                    summary["camera"] = cam_sum
+                    cam_sum.update(dict(video.camera_stats() or {}))
                 except Exception as e:
-                    summary["camera"] = {"error": repr(e)}
+                    cam_sum["camera_stats_error"] = repr(e)
+            cam_sum["camera_frames_consumed"] = int(
+                getattr(vision, "frames_consumed", 0) or 0
+            )
+            decoded = int(cam_sum.get("camera_frames_decoded", 0) or 0)
+            processed = int(
+                getattr(tracker.camera_buffer, "frames_processed", 0) or 0
+            )
+            cam_sum["camera_frames_processed_by_vision"] = processed
+            cam_sum["vision_vs_camera_rate"] = (
+                None if decoded <= 0 else float(processed) / float(decoded)
+            )
+            for phase, xs in cam_phase_stats.items():
+                cam_sum[f"interframe_ms_median_{phase}"] = _phase_pct(xs, 50)
+                cam_sum[f"interframe_ms_p95_{phase}"] = _phase_pct(xs, 95)
+                cam_sum[f"interframe_ms_max_{phase}"] = max(xs) if xs else None
+                cam_sum[f"interframe_count_{phase}"] = len(xs)
+            summary["camera"] = cam_sum
             with open(os.path.join(out, "flight_local_summary.json"), "w") as sf:
                 json.dump(summary, sf, indent=2, default=str)
         except Exception as e:
@@ -831,13 +992,24 @@ def _fmt_opt(v, fmt: str = "{:.3f}"):
     return fmt.format(fv)
 
 
+_link_snapshot_errors = 0
+
+
 def _link_snapshot(drone, now_mono=None) -> dict:
     """Non-blocking Wi-Fi / UDP reply snapshot for CSV."""
+    global _link_snapshot_errors
     if hasattr(drone, "get_link_snapshot"):
         try:
             return dict(drone.get_link_snapshot(now_mono) or {})
-        except Exception:
-            pass
+        except Exception as e:
+            _link_snapshot_errors += 1
+            if _link_snapshot_errors <= 3:
+                print(
+                    f"get_link_snapshot raised ({_link_snapshot_errors}): {e!r}\n"
+                    f"{traceback.format_exc()}",
+                    flush=True,
+                )
+            return {}
     return {}
 
 
@@ -1088,6 +1260,7 @@ def _log_row(
             int(getattr(meas, "buffered_validation_frames_used", 0) or 0) if meas else "",
             _fmt_opt(getattr(meas, "selected_reference_age_ms", None) if meas else None, "{:.1f}"),
             int(getattr(meas, "primary_reference_id", -1) if meas else getattr(tracker, "current_ref_id", -1)),
+            getattr(meas, "primary_reference_status", "") if meas else getattr(tracker, "current_ref_status", ""),
             int(getattr(meas, "backup_reference_id", -1) if meas else getattr(tracker, "backup_ref_id", -1)),
             int(getattr(meas, "candidate_reference_id", -1) if meas else -1),
             _fmt_opt(getattr(meas, "candidate_age_ms", None) if meas else None, "{:.1f}"),
@@ -1107,12 +1280,18 @@ def _log_row(
                 "{:.2f}",
             ),
             int(getattr(meas, "reference_used_for_measurement", -1) if meas else -1),
+            getattr(meas, "measurement_reference_status", "") if meas else "",
+            int(bool(getattr(meas, "history_match_used", False))) if meas else 0,
+            int(bool(getattr(meas, "history_promotion_attempted", False))) if meas else 0,
+            int(bool(getattr(meas, "history_promotion_blocked", False))) if meas else 0,
+            getattr(meas, "history_promotion_block_reason", "") if meas else "",
             (
                 getattr(meas, "reference_change_reason", "")
                 or getattr(tracker, "ref_change_reason", "")
                 if meas is not None or tracker is not None
                 else ""
             ),
+            int(getattr(meas, "promotion_validation_count", 0) or 0) if meas else 0,
             _fmt_opt(cam_meta.get("camera_decode_timestamp"), "{:.4f}"),
             _fmt_opt(cam_meta.get("camera_interframe_ms"), "{:.1f}"),
             _fmt_opt(cam_meta.get("camera_read_duration_ms"), "{:.1f}"),
@@ -1121,6 +1300,9 @@ def _log_row(
             int(cam_meta.get("camera_frames_decoded", 0) or 0),
             int(cam_meta.get("camera_frames_consumed", 0) or 0),
             int(cam_meta.get("camera_frames_overwritten", 0) or 0),
+            int(cam_meta.get("camera_frames_skipped", 0) or 0),
             _fmt_opt(cam_meta.get("vision_input_age_ms"), "{:.1f}"),
+            cam_meta.get("camera_interface_mode", camera_interface_mode),
+            int(cam_meta.get("camera_interface_error_count", camera_interface_error_count) or 0),
         ]
     )

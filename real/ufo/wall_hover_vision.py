@@ -35,6 +35,18 @@ class PoseMode(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class ReferenceStatus(str, Enum):
+    """Eligibility to become / remain a primary absolute reference.
+
+    Independent of linked_to_origin: a frame may be origin-linked yet still UNVALIDATED.
+    """
+
+    UNVALIDATED = "UNVALIDATED"
+    CANDIDATE = "CANDIDATE"
+    PROVEN = "PROVEN"
+    REJECTED = "REJECTED"
+
+
 # Timing / quality knobs (do not weaken by raising stale threshold elsewhere).
 MIN_ORIGIN_FEATURES = 15
 MATCH_BUDGET_MS = 80.0
@@ -273,6 +285,13 @@ class Measurement:
     candidate_transform_consistency_error: Optional[float] = None
     reference_used_for_measurement: int = -1
     reference_change_reason: str = ""
+    primary_reference_status: str = ""
+    measurement_reference_status: str = ""
+    history_match_used: bool = False
+    history_promotion_attempted: bool = False
+    history_promotion_blocked: bool = False
+    history_promotion_block_reason: str = ""
+    promotion_validation_count: int = 0
     # Camera acquisition diagnostics (filled by runtime when available).
     camera_decode_timestamp: float = 0.0
     camera_interframe_ms: Optional[float] = None
@@ -283,6 +302,8 @@ class Measurement:
     camera_frames_consumed: int = 0
     camera_frames_overwritten: int = 0
     vision_input_age_ms: Optional[float] = None
+    camera_interface_mode: str = ""
+    camera_interface_error_count: int = 0
 
     @property
     def processing_duration_ms(self) -> float:
@@ -326,6 +347,7 @@ class FrameRecord:
     gray: np.ndarray
     pose_from_origin: Optional[SimilarityPose] = None  # None => unknown absolute
     linked_to_origin: bool = False
+    ref_status: ReferenceStatus = ReferenceStatus.UNVALIDATED
     sharpness: float = 0.0
     feature_count: int = 0
     score: float = 0.0
@@ -705,6 +727,7 @@ class ReferenceTracker:
         self.current_ref_gray: Optional[np.ndarray] = None
         self.current_ref_id: int = -1
         self.current_ref_t: float = 0.0
+        self.current_ref_status: ReferenceStatus = ReferenceStatus.UNVALIDATED
         self.pose_to_origin = SimilarityPose()
         self.linked_to_origin = False
         # Whether the *current reference image* sits on an absolute chain to origin.
@@ -716,6 +739,7 @@ class ReferenceTracker:
         self.backup_ref_t: float = 0.0
         self.backup_pose_to_origin = SimilarityPose()
         self.backup_ref_linked = False
+        self.backup_ref_status: ReferenceStatus = ReferenceStatus.UNVALIDATED
         self.soft_candidate: Optional[SoftRekeyCandidate] = None
         self.soft_failed_candidate_ids: Deque[int] = deque(maxlen=32)
         self.soft_failed_candidate_set: Set[int] = set()
@@ -729,6 +753,15 @@ class ReferenceTracker:
         self.diag_soft_candidates_rejected = 0
         self.diag_soft_candidates_expired = 0
         self.diag_backup_recoveries = 0
+        self.diag_history_promotions_blocked = 0
+        self.diag_max_candidate_streak = 0
+        self.diag_primary_changes = 0
+        # Per-frame history promotion diagnostics.
+        self.history_match_used = False
+        self.history_promotion_attempted = False
+        self.history_promotion_blocked = False
+        self.history_promotion_block_reason = ""
+        self.measurement_reference_status = ""
 
         self.state = TrackingState.WAITING_FOR_REFERENCE
         self.consecutive_failures = 0
@@ -886,6 +919,7 @@ class ReferenceTracker:
             self.current_ref_gray = g.copy()
             self.current_ref_id = fid
             self.current_ref_t = capture_t
+            self.current_ref_status = ReferenceStatus.PROVEN
             self.pose_to_origin = SimilarityPose()
             self.linked_to_origin = True
             self.current_ref_linked = True
@@ -894,6 +928,7 @@ class ReferenceTracker:
             self.backup_ref_t = 0.0
             self.backup_pose_to_origin = SimilarityPose()
             self.backup_ref_linked = False
+            self.backup_ref_status = ReferenceStatus.UNVALIDATED
             self._clear_soft_candidate("origin_lock", count_reject=False)
             self.chain_depth = 0
             self.chain_uncertainty = 0.0
@@ -911,11 +946,13 @@ class ReferenceTracker:
                     gray=g.copy(),
                     pose_from_origin=SimilarityPose(),
                     linked_to_origin=True,
+                    ref_status=ReferenceStatus.PROVEN,
                     sharpness=sharp,
                     feature_count=n,
                     score=score_reference_candidate(sharpness=sharp, feature_count=n),
                 )
             )
+            self.diag_primary_changes += 1
             self._clear_local_reference(reason="origin_lock", sticky_rejection=False)
             self.local_acquisition_state = "NOT_NEEDED"
             self.local_rejection_reason = ""
@@ -1031,25 +1068,40 @@ class ReferenceTracker:
                 self.soft_failed_candidate_ids.append(fid)
                 self.soft_failed_candidate_set.add(fid)
                 self.soft_failed_candidate_set = set(self.soft_failed_candidate_ids)
+            self._mark_history_status(fid, ReferenceStatus.REJECTED)
             self.candidate_rejection_reason = reason
         elif count_reject:
             self.candidate_rejection_reason = reason
         else:
-            # Administrative clear (origin lock / history rekey) — not a validation failure.
+            # Administrative clear (origin lock) — not a validation failure.
+            # Do not use this to wipe probation after a mere history measurement.
             self.candidate_rejection_reason = ""
+            if self.soft_candidate is not None:
+                self._mark_history_status(
+                    self.soft_candidate.frame_id, ReferenceStatus.UNVALIDATED
+                )
         self.soft_candidate = None
         self.candidate_validation_inliers = None
         self.candidate_validation_coverage = None
         self.candidate_transform_consistency_error = None
 
+    def _mark_history_status(self, frame_id: int, status: ReferenceStatus) -> None:
+        for rec in self.history:
+            if rec.frame_id == int(frame_id):
+                rec.ref_status = status
+
     def _stash_primary_as_backup(self) -> None:
+        """Only a previously PROVEN primary may become backup."""
         if self.current_ref_gray is None or self.current_ref_id < 0:
+            return
+        if self.current_ref_status != ReferenceStatus.PROVEN:
             return
         self.backup_ref_gray = self.current_ref_gray.copy()
         self.backup_ref_id = int(self.current_ref_id)
         self.backup_ref_t = float(self.current_ref_t)
         self.backup_pose_to_origin = self.pose_to_origin
         self.backup_ref_linked = bool(self.current_ref_linked)
+        self.backup_ref_status = ReferenceStatus.PROVEN
 
     def _set_primary_proven(
         self,
@@ -1062,17 +1114,41 @@ class ReferenceTracker:
         stash_backup: bool = True,
         bump_soft_rekey: bool = False,
         chain_step: float = 0.0,
+        validation_count: int = 0,
     ) -> None:
-        """Install a proven absolute reference as PRIMARY (history/origin/promoted candidate)."""
+        """Central guarded promotion: only PROVEN primaries are installed here."""
+        if int(frame_id) in self.soft_failed_candidate_set:
+            # Hard guard: rejected frames can never become primary.
+            self.history_promotion_attempted = True
+            self.history_promotion_blocked = True
+            self.history_promotion_block_reason = "rejected_frame_blocked"
+            self.diag_history_promotions_blocked += 1
+            return
+        prev_id = int(self.current_ref_id)
         if stash_backup:
             self._stash_primary_as_backup()
         self.current_ref_gray = gray.copy()
         self.current_ref_id = int(frame_id)
         self.current_ref_t = float(capture_t)
+        self.current_ref_status = ReferenceStatus.PROVEN
         self.pose_to_origin = pose_to_origin
         self.current_ref_linked = True
         self.linked_to_origin = True
         self.ref_change_reason = reason
+        self._mark_history_status(frame_id, ReferenceStatus.PROVEN)
+        if prev_id != int(frame_id):
+            self.diag_primary_changes += 1
+            self._queue_local_event(
+                {
+                    "event": "primary_reference_changed",
+                    "t_mono": time.monotonic(),
+                    "from_id": prev_id,
+                    "to_id": int(frame_id),
+                    "status": ReferenceStatus.PROVEN.value,
+                    "reason": reason,
+                    "validation_count": int(validation_count),
+                }
+            )
         if bump_soft_rekey:
             self.soft_rekeys += 1
             if chain_step > 0.0:
@@ -1126,6 +1202,7 @@ class ReferenceTracker:
                 self.soft_failed_candidate_ids.append(fid)
                 self.soft_failed_candidate_set.add(fid)
                 self.diag_soft_candidates_rejected += 1
+            self._mark_history_status(fid, ReferenceStatus.REJECTED)
             return False
         # Do not replace an in-progress candidate solely because soft-rekey stays true.
         if self.soft_candidate is not None:
@@ -1148,6 +1225,7 @@ class ReferenceTracker:
             conf_track=float(hit["conf_track"]),
             nomination_reason=reason,
         )
+        self._mark_history_status(fid, ReferenceStatus.CANDIDATE)
         self.diag_soft_candidates_created += 1
         self.candidate_rejection_reason = ""
         self.candidate_promotion_reason = ""
@@ -1167,6 +1245,8 @@ class ReferenceTracker:
         cand = self.soft_candidate
         if cand is None:
             return
+        if cand.validation_streak < int(SOFT_REKEY_VALIDATION_STREAK):
+            return
         self._set_primary_proven(
             gray=cand.gray,
             frame_id=cand.frame_id,
@@ -1176,6 +1256,7 @@ class ReferenceTracker:
             stash_backup=True,
             bump_soft_rekey=True,
             chain_step=step_u,
+            validation_count=int(cand.validation_streak),
         )
         self.candidate_promotion_reason = self.ref_change_reason
         self.diag_soft_candidates_promoted += 1
@@ -1184,6 +1265,7 @@ class ReferenceTracker:
 
     def _annotate_reference_roles(self, m: Measurement, capture_t: float) -> None:
         m.primary_reference_id = int(self.current_ref_id)
+        m.primary_reference_status = self.current_ref_status.value
         m.backup_reference_id = int(self.backup_ref_id)
         cand = self.soft_candidate
         if cand is None:
@@ -1192,12 +1274,17 @@ class ReferenceTracker:
             m.candidate_sharpness = None
             m.candidate_feature_count = None
             m.candidate_validation_streak = 0
+            m.promotion_validation_count = 0
         else:
             m.candidate_reference_id = int(cand.frame_id)
             m.candidate_age_ms = 1000.0 * max(0.0, float(capture_t) - float(cand.capture_t))
             m.candidate_sharpness = float(cand.sharpness)
             m.candidate_feature_count = int(cand.feature_count)
             m.candidate_validation_streak = int(cand.validation_streak)
+            m.promotion_validation_count = int(cand.validation_streak)
+            self.diag_max_candidate_streak = max(
+                self.diag_max_candidate_streak, int(cand.validation_streak)
+            )
         m.candidate_validation_inliers = self.candidate_validation_inliers
         m.candidate_validation_coverage = self.candidate_validation_coverage
         m.candidate_rejection_reason = self.candidate_rejection_reason
@@ -1205,6 +1292,11 @@ class ReferenceTracker:
         m.candidate_transform_consistency_error = self.candidate_transform_consistency_error
         m.reference_used_for_measurement = int(m.reference_id)
         m.reference_change_reason = self.ref_change_reason
+        m.measurement_reference_status = self.measurement_reference_status
+        m.history_match_used = bool(self.history_match_used)
+        m.history_promotion_attempted = bool(self.history_promotion_attempted)
+        m.history_promotion_blocked = bool(self.history_promotion_blocked)
+        m.history_promotion_block_reason = self.history_promotion_block_reason
 
     def _validate_soft_candidate(
         self,
@@ -1226,7 +1318,7 @@ class ReferenceTracker:
         if fid == cand.frame_id or fid == cand.last_validation_fid:
             return  # never validate against itself / never double-count
         if self._budget_left_ms(budget_deadline) < MIN_LK_BUDGET_MS:
-            self.candidate_rejection_reason = "validation_skipped_budget"
+            # Skip neither succeeds nor fails probation; leave candidate pending.
             return
         hit, _a = self._try_match(
             cand.gray,
@@ -1283,7 +1375,12 @@ class ReferenceTracker:
         breakdown: Dict[str, float],
     ) -> Tuple[Optional[Dict[str, Any]], int, SimilarityPose]:
         """Inexpensive LK against proven backup reference."""
-        if self.backup_ref_gray is None or self.backup_ref_id < 0 or not self.backup_ref_linked:
+        if (
+            self.backup_ref_gray is None
+            or self.backup_ref_id < 0
+            or not self.backup_ref_linked
+            or self.backup_ref_status != ReferenceStatus.PROVEN
+        ):
             return None, self.current_ref_id, self.pose_to_origin
         if self.backup_ref_id == self.current_ref_id:
             return None, self.current_ref_id, self.pose_to_origin
@@ -1442,8 +1539,19 @@ class ReferenceTracker:
         return hit, 1
 
     def _linked_history_candidates(self) -> List[FrameRecord]:
+        """Origin-linked history for measurement. Prefer PROVEN; never return REJECTED."""
         recent = list(reversed(self.history))[:HISTORY_FALLBACK_MAX]
-        return [r for r in recent if r.linked_to_origin and r.pose_from_origin is not None]
+        linked = [
+            r
+            for r in recent
+            if r.linked_to_origin
+            and r.pose_from_origin is not None
+            and r.ref_status != ReferenceStatus.REJECTED
+            and r.frame_id not in self.soft_failed_candidate_set
+        ]
+        proven = [r for r in linked if r.ref_status == ReferenceStatus.PROVEN]
+        other = [r for r in linked if r.ref_status != ReferenceStatus.PROVEN]
+        return proven + other
 
     def take_local_ref_image(self) -> Optional[np.ndarray]:
         """Consume pending local-reference image (non-blocking; never waits on vision)."""
@@ -1517,6 +1625,9 @@ class ReferenceTracker:
                 "soft_rekey_candidates_rejected": int(self.diag_soft_candidates_rejected),
                 "soft_rekey_candidates_expired": int(self.diag_soft_candidates_expired),
                 "backup_recoveries": int(self.diag_backup_recoveries),
+                "history_promotions_blocked": int(self.diag_history_promotions_blocked),
+                "primary_reference_changes": int(self.diag_primary_changes),
+                "max_candidate_validation_streak": int(self.diag_max_candidate_streak),
                 "ms_abs_loss_to_first_local_attempt": (
                     None
                     if t_loss is None or t_attempt is None
@@ -2696,6 +2807,11 @@ class ReferenceTracker:
         deadline_exceeded = False
         immediate_reason = self.immediate_local_reason if self.force_immediate_local else ""
         self._expire_soft_candidate_if_needed(capture_t)
+        self.history_match_used = False
+        self.history_promotion_attempted = False
+        self.history_promotion_blocked = False
+        self.history_promotion_block_reason = ""
+        self.measurement_reference_status = ""
 
         # Fill quality on the matching camera-buffer entry (submitted earlier, no match yet).
         self._fill_camera_buffer_quality(g, capture_t, frame_id=fid)
@@ -3063,6 +3179,7 @@ class ReferenceTracker:
         )
 
         # --- 2) Before expensive wide: try recent absolutely-linked history LK ---
+        # Measurement may use unvalidated linked history; promotion requires PROVEN only.
         if current_weak and not self.absolute_skipped_due_to_budget:
             for rec in self._linked_history_candidates():
                 if rec.frame_id == self.current_ref_id:
@@ -3096,17 +3213,31 @@ class ReferenceTracker:
                     selected_ref = rec.frame_id
                     pose_base = rec.pose_from_origin
                     ref_linked = True
-                    # Proactive rekey onto a *proven* linked history frame (not an unvalidated current).
-                    self._set_primary_proven(
-                        gray=rec.gray,
-                        frame_id=rec.frame_id,
-                        capture_t=rec.capture_t,
-                        pose_to_origin=rec.pose_from_origin,
-                        reason=f"proactive_rekey_frame_{rec.frame_id}",
-                        stash_backup=True,
-                        bump_soft_rekey=True,
-                    )
-                    self._clear_soft_candidate("cleared_for_history_rekey", count_reject=False)
+                    self.history_match_used = True
+                    self.measurement_reference_status = rec.ref_status.value
+                    if rec.ref_status == ReferenceStatus.PROVEN:
+                        # Restore a previously proven reference (allowed).
+                        self._set_primary_proven(
+                            gray=rec.gray,
+                            frame_id=rec.frame_id,
+                            capture_t=rec.capture_t,
+                            pose_to_origin=rec.pose_from_origin,
+                            reason=f"restore_proven_history_{rec.frame_id}",
+                            stash_backup=True,
+                            bump_soft_rekey=True,
+                        )
+                        # Do not clear pending soft-rekey probation on history measurement.
+                    else:
+                        # Useful for measurement only — never establish PROVEN / never clear candidate.
+                        self.history_promotion_attempted = True
+                        self.history_promotion_blocked = True
+                        self.history_promotion_block_reason = (
+                            f"unvalidated_history_status_{rec.ref_status.value}"
+                        )
+                        self.diag_history_promotions_blocked += 1
+                        cand_log[-1]["decision"] = (
+                            f"measure_only_{rec.ref_status.value}_no_primary_promote"
+                        )
                     break
 
         # --- 2b) Proven backup LK when primary/history still weak ---
@@ -3119,7 +3250,8 @@ class ReferenceTracker:
                 selected_ref = sel_b
                 pose_base = pose_b
                 ref_linked = True
-                self._clear_soft_candidate("cleared_for_backup_recovery", count_reject=False)
+                self.measurement_reference_status = ReferenceStatus.PROVEN.value
+                # Backup restore already went through _set_primary_proven; keep candidate unless same id.
 
         # --- 3) Wide matching: live path skips (unbounded OpenCV). Offline replay may run it. ---
         if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
@@ -3581,6 +3713,12 @@ class ReferenceTracker:
             m.reference_change_reason = self.ref_change_reason
             self._annotate_reference_roles(m, capture_t)
 
+        # Absolute pose success does NOT make this frame a PROVEN reference.
+        hist_status = ReferenceStatus.UNVALIDATED
+        if fid in self.soft_failed_candidate_set:
+            hist_status = ReferenceStatus.REJECTED
+        elif self.soft_candidate is not None and self.soft_candidate.frame_id == fid:
+            hist_status = ReferenceStatus.CANDIDATE
         self.history.append(
             FrameRecord(
                 frame_id=fid,
@@ -3588,11 +3726,15 @@ class ReferenceTracker:
                 gray=g.copy(),
                 pose_from_origin=composed if absolute else None,
                 linked_to_origin=absolute,
+                ref_status=hist_status,
                 sharpness=image_sharpness(g),
                 feature_count=int(hit["n"]),
                 score=float(current_cand.score),
             )
         )
+        if absolute and method in ("current_ref", "current_lk") and not self.measurement_reference_status:
+            self.measurement_reference_status = self.current_ref_status.value
+            self._annotate_reference_roles(m, capture_t)
         return self._snap(m)
 
     def _relocalize(
@@ -3660,9 +3802,17 @@ class ReferenceTracker:
             )
 
         recent = list(reversed(self.history))[:HISTORY_FALLBACK_MAX]
-        candidates = [r for r in recent if r.linked_to_origin] + [
-            r for r in recent if not r.linked_to_origin
+        linked = [
+            r
+            for r in recent
+            if r.linked_to_origin
+            and r.ref_status != ReferenceStatus.REJECTED
+            and r.frame_id not in self.soft_failed_candidate_set
         ]
+        proven_linked = [r for r in linked if r.ref_status == ReferenceStatus.PROVEN]
+        other_linked = [r for r in linked if r.ref_status != ReferenceStatus.PROVEN]
+        unlinked = [r for r in recent if not r.linked_to_origin]
+        candidates = proven_linked + other_linked + unlinked
         for rec in candidates:
             if rec.frame_id == self.current_ref_id:
                 continue
@@ -3689,17 +3839,35 @@ class ReferenceTracker:
                 cand_log[-1]["decision"] = why
                 if not ok_q:
                     continue
-                self._set_primary_proven(
-                    gray=rec.gray,
-                    frame_id=rec.frame_id,
-                    capture_t=rec.capture_t,
-                    pose_to_origin=rec.pose_from_origin,
-                    reason=f"relocalize_via_frame_{rec.frame_id}",
-                    stash_backup=True,
-                    bump_soft_rekey=False,
+                self.history_match_used = True
+                self.measurement_reference_status = rec.ref_status.value
+                if rec.ref_status == ReferenceStatus.PROVEN:
+                    self._set_primary_proven(
+                        gray=rec.gray,
+                        frame_id=rec.frame_id,
+                        capture_t=rec.capture_t,
+                        pose_to_origin=rec.pose_from_origin,
+                        reason=f"relocalize_restore_proven_{rec.frame_id}",
+                        stash_backup=True,
+                        bump_soft_rekey=False,
+                    )
+                    return hit, "history_relocalize", False, attempts, rec.frame_id, rec.pose_from_origin
+                # Absolute measurement via unvalidated history — do not promote or clear candidate.
+                self.history_promotion_attempted = True
+                self.history_promotion_blocked = True
+                self.history_promotion_block_reason = (
+                    f"unvalidated_reloc_status_{rec.ref_status.value}"
                 )
-                self._clear_soft_candidate("cleared_for_history_reloc", count_reject=False)
-                return hit, "history_relocalize", False, attempts, rec.frame_id, rec.pose_from_origin
+                self.diag_history_promotions_blocked += 1
+                cand_log[-1]["decision"] = "measure_only_no_primary_promote"
+                return (
+                    hit,
+                    "history_measure_unvalidated",
+                    False,
+                    attempts,
+                    rec.frame_id,
+                    rec.pose_from_origin,
+                )
             self.ref_change_reason = f"relative_only_via_frame_{rec.frame_id}"
             cand_log[-1]["decision"] = "accept_relative_only"
             return hit, "history_relative_only", True, attempts, rec.frame_id, pose_base
