@@ -1086,7 +1086,7 @@ function viewTick(s){
  if(pc&&s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
  const lamp=(on,tx)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+tx+(on?' ✓':' ✗')+'</span>';
  $('lamps').innerHTML=lamp(pc,'מחשב הרחפן')+lamp(ok,'רחפן');
- $('net').innerHTML='צפייה בלבד. במחשב של הרחפן: <a href="http://localhost:8765/">פתח את השליטה</a> (או אשר בדפדפן גישה לרשת המקומית)';
+ $('net').textContent='צפייה בלבד';
  $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim}):'<b>עוד לא הורצה טיסה</b><span></span>';
  if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
  $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
