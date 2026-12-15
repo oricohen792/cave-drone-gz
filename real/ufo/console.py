@@ -838,6 +838,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div class="note" id="note"></div>
 <div class="note" id="upl" style="color:#7fb0ff"></div>
+<div class="note" id="runmsg" style="color:#f0b429;font-weight:600"></div>
 <div class="live">
  <div><img id="cam" alt="וידאו חי מהרחפן"><div id="rvbox" style="position:relative"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
  <canvas id="rvo" style="display:none;position:absolute;left:0;top:0;pointer-events:none"></canvas></div>
@@ -927,7 +928,7 @@ const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns=
 const DECMODE=location.search.indexOf('decisions')>=0;
 let API='', CTL='';   // CTL: the console on this PC, only for commands and the live run state (server page on the drone PC)
 const post=(u,b)=>fetch((CTL||API)+u,{method:'POST',body:JSON.stringify(b||{})});
-async function calLabel(physical){ const pend=(window._calPend||{}); const trial_id=pend.trial_id; if(!trial_id){ alert('אין trial לסימון'); return; }
+async function calLabel(physical){ const pend=(window._calPend||{}); const trial_id=pend.trial_id; if(!trial_id){ $('runmsg').textContent='אין trial לסימון'; return; }
  const r=await post('/calibration',{action:'label',trial_id,physical}); drawCal(await r.json()); }
 async function calReset(){ if(!confirm('לאפס את מאגר הכיול ולהתחיל מ-+20? פעולה הרסנית.')) return;
  drawCal(await (await post('/calibration',{action:'reset',confirm:true})).json()); }
@@ -1007,7 +1008,8 @@ document.addEventListener('keydown',e=>{ if(mode!=='replay'||['INPUT','SELECT'].
  else if(e.code==='ArrowRight'){ e.preventDefault(); e.shiftKey?seek(1):step(1); }
  else if(e.code==='KeyP'){ e.preventDefault(); playPause(); } });
 async function openRun(i){
- const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
+ const x=RUNS[i]; $('runmsg').textContent='';
+ if(!x||!x.video){ $('runmsg').textContent='לריצה הזו ('+((x&&x.when)||'')+') אין סרטון'+(x&&x.result?' — '+x.result:''); return; }   // text on the page, no browser popup (Ori)
  if(isRunning&&!DECMODE) return;                        // the run screen never replays while something flies
  mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex'; $('rvo').style.display='block';
  v.src=API+'/media/'+x.video;                      // the flight's own video (nothing computed again)
