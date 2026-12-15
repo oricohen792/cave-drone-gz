@@ -112,6 +112,12 @@ class FlightConfig:
     close_max_extra: int = 85
     close_settle_ds: float = 0.04
     close_vs_relief: float = -0.08
+    # Velocity-aware release of accumulated close_extra once approach reverses.
+    close_release_vs_start: float = -0.03
+    close_release_vs_fast: float = -0.20
+    close_release_rate_slow: float = 150.0  # stick units / s
+    close_release_rate_fast: float = 800.0  # stick units / s
+    close_resume_vs: float = 0.05  # hysteresis: clear approach again before re-escalate
     takeoff_roll_gain: float = 1.0
     takeoff_pitch_gain: float = 2.0
     takeoff_roll_limit: int = 35
@@ -181,10 +187,18 @@ class FlightState:
     vy_neg_streak: int = 0  # sustained −vy (image up / descent-like)
     saw_sustained_pos_vy: bool = False
     close_since: Optional[float] = None
-    close_extra: int = 0
+    close_extra: int = 0  # applied integer (synced from close_extra_f)
+    close_extra_f: float = 0.0  # fractional accumulator for smooth release
     close_peak_s: float = 1.0
     close_relieved: bool = False
     close_last_step_t: Optional[float] = None
+    close_last_decay_t: Optional[float] = None
+    close_last_meas_capture_t: Optional[float] = None  # gate escalate to new captures only
+    close_release_rate: float = 0.0
+    close_release_reason: str = ""
+    close_extra_before_release: float = 0.0
+    pitch_before_close_extra: int = 0
+    pitch_after_close_extra: int = 0
     # Watchdog: capture time of last usable absolute measurement (not read time)
     last_usable_capture_t: Optional[float] = None
     last_usable_mono: Optional[float] = None
@@ -916,38 +930,17 @@ class FlightCore:
             )
             return self._decision(st, now)
 
-        # Close escalate from fresh usable obs (time-based steps OK on fresh cache)
-        if usable_now and st.cmd_fresh:
-            s_now = st.obs_s
-            vs_now = st.obs_vs
-            scale_conf = float(getattr(meas, "conf_s", 0.0)) if meas is not None else 0.0
-            if s_now >= cfg.close_start and (scale_conf >= 0.25 or st.close_since is not None):
-                if st.close_since is None and new_valid and scale_conf >= 0.25:
-                    st.close_since = now
-                    st.close_peak_s = s_now
-                    st.close_extra = 0
-                    st.close_relieved = False
-                    st.close_last_step_t = now
-                if st.close_since is not None:
-                    if s_now > st.close_peak_s:
-                        st.close_peak_s = s_now
-                        if st.close_relieved:
-                            st.close_relieved = False
-                    if not st.close_relieved:
-                        if s_now <= st.close_peak_s - cfg.close_settle_ds or vs_now <= cfg.close_vs_relief:
-                            st.close_relieved = True
-                        elif st.close_last_step_t is not None and now - st.close_last_step_t >= cfg.close_step_s:
-                            step = cfg.takeoff_close_step if st.ignore_y else cfg.close_step
-                            st.close_extra = min(cfg.close_max_extra, st.close_extra + step)
-                            st.close_last_step_t = now
-            elif new_valid or new_invalid or stale:
-                st.close_since = None
-                st.close_extra = 0
-                st.close_relieved = False
-        elif new_invalid or stale:
-            st.close_since = None
-            st.close_extra = 0
-            st.close_relieved = False
+        # Close escalate / velocity-aware release (fractional close_extra_f).
+        self._update_close_extra(
+            st,
+            cfg,
+            now=now,
+            new_valid=new_valid,
+            new_invalid=new_invalid,
+            stale=stale,
+            usable_now=usable_now,
+            meas=meas,
+        )
 
         # Phase bookkeeping only — final sticks computed once in _decision from base PD.
         # One-way: TAKEOFF → COAST_CLIMB → STOP_CLIMB → HOLD. Never back to TAKEOFF.
@@ -1028,6 +1021,164 @@ class FlightCore:
         st.last_obs_x, st.last_obs_y, st.last_obs_s = x, y, s
         st.last_obs_capture_t = cap
         st.obs_x, st.obs_y, st.obs_s, st.obs_n = x, y, s, int(meas.n)
+
+    def _clear_close_state(self, st: FlightState) -> None:
+        st.close_since = None
+        st.close_extra = 0
+        st.close_extra_f = 0.0
+        st.close_relieved = False
+        st.close_last_step_t = None
+        st.close_last_decay_t = None
+        st.close_last_meas_capture_t = None
+        st.close_release_rate = 0.0
+        st.close_release_reason = ""
+        st.close_extra_before_release = 0.0
+        st.close_peak_s = 1.0
+
+    @staticmethod
+    def _close_release_rate(cfg: FlightConfig, vs: float) -> float:
+        """Stick units/s to remove close_extra while retreating (vs < 0)."""
+        vs_lo = float(cfg.close_release_vs_fast)  # more negative = faster
+        vs_hi = float(cfg.close_release_vs_start)
+        if vs >= vs_hi:
+            return 0.0
+        if vs <= vs_lo or vs_hi <= vs_lo:
+            return float(cfg.close_release_rate_fast)
+        # vs_hi (-0.03) → slow; vs_lo (-0.20) → fast
+        t = (vs_hi - vs) / (vs_hi - vs_lo)
+        return float(cfg.close_release_rate_slow) + t * (
+            float(cfg.close_release_rate_fast) - float(cfg.close_release_rate_slow)
+        )
+
+    def _update_close_extra(
+        self,
+        st: FlightState,
+        cfg: FlightConfig,
+        *,
+        now: float,
+        new_valid: bool,
+        new_invalid: bool,
+        stale: bool,
+        usable_now: bool,
+        meas,
+    ) -> None:
+        """Accumulate close_extra while approaching; release promptly when retreat begins."""
+        if new_invalid or stale:
+            # Tracking gap — drop temporary brake; PD/relative paths handle attitude.
+            if st.close_since is not None or st.close_extra_f > 0.0:
+                self._clear_close_state(st)
+            return
+
+        if not usable_now or not st.cmd_fresh:
+            # Still allow time-based decay of an active brake if we were already closing.
+            if st.close_since is not None and st.close_extra_f > 0.0 and st.close_relieved:
+                self._decay_close_extra(st, cfg, now, vs=float(st.obs_vs), reason=st.close_release_reason or "relieved_hold")
+            return
+
+        s_now = float(st.obs_s)
+        vs_now = float(st.obs_vs)
+        scale_conf = float(getattr(meas, "conf_s", 0.0)) if meas is not None else 0.0
+        horizon = float(getattr(self.ctrl, "scale_pred_horizon_s", 0.25) or 0.0)
+        s_pred = s_now
+        if scale_conf >= 0.25 and horizon > 0.0 and vs_now < 0.0:
+            s_pred = s_now + vs_now * horizon
+
+        # Enter close mode only on a new reliable absolute measurement.
+        if st.close_since is None:
+            if new_valid and s_now >= cfg.close_start and scale_conf >= 0.25:
+                st.close_since = now
+                st.close_peak_s = s_now
+                st.close_extra = 0
+                st.close_extra_f = 0.0
+                st.close_relieved = False
+                st.close_last_step_t = now
+                st.close_last_decay_t = now
+                st.close_last_meas_capture_t = float(meas.capture_t) if meas is not None else None
+                st.close_release_rate = 0.0
+                st.close_release_reason = ""
+                st.close_extra_before_release = 0.0
+            return
+
+        # Already in close mode.
+        if s_now > st.close_peak_s:
+            st.close_peak_s = s_now
+
+        # Hysteresis: resume escalation only on clear renewed approach (never restore decayed amount).
+        if st.close_relieved and vs_now >= cfg.close_resume_vs and s_now >= cfg.close_start:
+            st.close_relieved = False
+            st.close_release_rate = 0.0
+            st.close_release_reason = ""
+            st.close_last_step_t = now
+
+        # Relief triggers — stop escalating immediately; do not wait for s < close_start.
+        relief_reason = ""
+        if not st.close_relieved:
+            if vs_now <= cfg.close_vs_relief:
+                relief_reason = "vs_relief"
+            elif s_now <= st.close_peak_s - cfg.close_settle_ds:
+                relief_reason = "scale_settled"
+            elif scale_conf >= 0.25 and s_pred <= cfg.close_start and vs_now <= cfg.close_release_vs_start:
+                relief_reason = "scale_pred_retreat"
+            elif vs_now <= cfg.close_release_vs_start:
+                relief_reason = "vs_release_start"
+            if relief_reason:
+                st.close_relieved = True
+                st.close_extra_before_release = float(st.close_extra_f)
+                st.close_release_reason = relief_reason
+                st.close_last_decay_t = now
+
+        retreating = st.close_relieved or vs_now <= cfg.close_release_vs_start
+        if retreating and st.close_extra_f > 0.0:
+            reason = st.close_release_reason or ("vs_release_start" if vs_now <= cfg.close_release_vs_start else "relieved")
+            self._decay_close_extra(st, cfg, now, vs=vs_now, reason=reason)
+        elif (
+            not st.close_relieved
+            and vs_now > cfg.close_release_vs_start
+            and s_now >= cfg.close_start
+        ):
+            # Escalate only on new captures (not every control tick on a cached meas).
+            cap = float(meas.capture_t) if meas is not None and hasattr(meas, "capture_t") else None
+            new_capture = (
+                new_valid
+                and cap is not None
+                and (st.close_last_meas_capture_t is None or cap > st.close_last_meas_capture_t + 1e-9)
+            )
+            if new_capture:
+                st.close_last_meas_capture_t = cap
+                if st.close_last_step_t is not None and now - st.close_last_step_t >= cfg.close_step_s:
+                    step = cfg.takeoff_close_step if st.ignore_y else cfg.close_step
+                    st.close_extra_f = min(float(cfg.close_max_extra), st.close_extra_f + float(step))
+                    st.close_last_step_t = now
+            st.close_release_rate = 0.0
+            if not st.close_relieved:
+                st.close_release_reason = ""
+
+        st.close_extra = int(max(0, min(cfg.close_max_extra, round(st.close_extra_f))))
+
+        # Exit close mode once brake is gone and scale is no longer above start.
+        if st.close_extra_f <= 1e-6 and s_now < cfg.close_start:
+            self._clear_close_state(st)
+
+    def _decay_close_extra(
+        self, st: FlightState, cfg: FlightConfig, now: float, *, vs: float, reason: str
+    ) -> None:
+        """Time-based release of close_extra_f; rate from filtered scale velocity."""
+        if st.close_extra_f <= 0.0:
+            st.close_extra = 0
+            st.close_release_rate = 0.0
+            return
+        t_prev = st.close_last_decay_t if st.close_last_decay_t is not None else now
+        dt = max(0.0, min(0.25, now - t_prev))  # clamp dt spikes; still time-based
+        st.close_last_decay_t = now
+        rate = self._close_release_rate(cfg, vs)
+        if rate <= 0.0 and st.close_relieved:
+            # Relieved but vs not yet in release band — still bleed slowly.
+            rate = float(cfg.close_release_rate_slow)
+        st.close_release_rate = float(rate)
+        st.close_release_reason = reason
+        if dt > 0.0 and rate > 0.0:
+            st.close_extra_f = max(0.0, st.close_extra_f - rate * dt)
+        st.close_extra = int(max(0, min(cfg.close_max_extra, round(st.close_extra_f))))
 
     def _apply_pd(self, st: FlightState, cfg: FlightConfig, meas, now: float) -> None:
         # dt between PD updates from capture timestamps (not control-loop dt)
@@ -1132,15 +1283,21 @@ class FlightCore:
             st.thr_phase_base = 0.0
             return 0, 0, 0
 
-        # Attitude from unchanged base PD cache (+ close_extra applied once here)
+        # Attitude from unchanged base PD cache (+ close_extra applied once here).
+        # close_extra decays on relief; never keep a stale full brake after retreat.
         if st.cmd_fresh:
             roll, pitch = int(st.cmd_roll), int(st.cmd_pitch)
-            if st.close_extra and not st.relative_damping_active:
-                pitch = int(max(-90, pitch - st.close_extra))
+            st.pitch_before_close_extra = int(pitch)
+            extra = int(st.close_extra)
+            if extra > 0 and not st.relative_damping_active:
+                pitch = int(max(-90, pitch - extra))
+            st.pitch_after_close_extra = int(pitch)
             if st.close_since is not None and not st.close_relieved and not st.relative_damping_active:
                 roll = int(max(-cfg.close_roll_limit, min(cfg.close_roll_limit, roll)))
         else:
             roll, pitch = 0, int(self.ctrl.pitch_bias)
+            st.pitch_before_close_extra = int(pitch)
+            st.pitch_after_close_extra = int(pitch)
             st.attitude_suppress_reason = st.attitude_suppress_reason or "cmd_not_fresh"
 
         if cfg.debug_roll_zero:
@@ -1220,6 +1377,12 @@ class FlightCore:
         info["relative_damping_active"] = 1.0 if st.relative_damping_active else 0.0
         info["attitude_suppress_reason"] = st.attitude_suppress_reason
         info["vs_filt"] = float(info.get("vs", st.obs_vs))
+        info["close_relieved"] = 1.0 if st.close_relieved else 0.0
+        info["close_release_rate"] = float(st.close_release_rate)
+        info["close_release_reason"] = st.close_release_reason
+        info["close_extra_before_release"] = float(st.close_extra_before_release)
+        info["pitch_before_close_extra"] = float(st.pitch_before_close_extra)
+        info["pitch_after_close_extra"] = float(st.pitch_after_close_extra)
 
         return TickDecision(
             phase=st.phase,

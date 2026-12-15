@@ -428,6 +428,12 @@ CLOSE_STEP_S = 0.12
 CLOSE_MAX_EXTRA = 85  # cap on top of PD pitch when closing
 CLOSE_SETTLE_DS = 0.04  # s must fall this far from peak = real push-back working
 CLOSE_VS_RELIEF = -0.08  # or scale rate clearly shrinking
+# Velocity-aware release of close_extra once approach reverses (stick units / s).
+CLOSE_RELEASE_VS_START = -0.03
+CLOSE_RELEASE_VS_FAST = -0.20
+CLOSE_RELEASE_RATE_SLOW = 150.0
+CLOSE_RELEASE_RATE_FAST = 800.0
+CLOSE_RESUME_VS = 0.05  # hysteresis before re-escalating after relief
 # During takeoff (ignore_y): keep pitch aggressive; do NOT slam roll (100428: roll +70
 # with x→+54 while pitch already −90 and thr low — sideways thrash into the wall).
 TAKEOFF_ROLL_GAIN = 1.0  # was 2.0 — lateral 2× was overpowering
@@ -610,6 +616,11 @@ def run_loop(
         CLOSE_MAX_EXTRA=CLOSE_MAX_EXTRA,
         CLOSE_SETTLE_DS=CLOSE_SETTLE_DS,
         CLOSE_VS_RELIEF=CLOSE_VS_RELIEF,
+        CLOSE_RELEASE_VS_START=CLOSE_RELEASE_VS_START,
+        CLOSE_RELEASE_VS_FAST=CLOSE_RELEASE_VS_FAST,
+        CLOSE_RELEASE_RATE_SLOW=CLOSE_RELEASE_RATE_SLOW,
+        CLOSE_RELEASE_RATE_FAST=CLOSE_RELEASE_RATE_FAST,
+        CLOSE_RESUME_VS=CLOSE_RESUME_VS,
         TAKEOFF_ROLL_GAIN=TAKEOFF_ROLL_GAIN,
         TAKEOFF_PITCH_GAIN=TAKEOFF_PITCH_GAIN,
         TAKEOFF_ROLL_LIMIT=TAKEOFF_ROLL_LIMIT,

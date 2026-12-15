@@ -145,6 +145,11 @@ def run_control_loop(
     DEBUG_ROLL_ZERO,
     on_safety_action: Optional[Callable[[str], None]] = None,
     clock=None,
+    CLOSE_RELEASE_VS_START=-0.03,
+    CLOSE_RELEASE_VS_FAST=-0.20,
+    CLOSE_RELEASE_RATE_SLOW=150.0,
+    CLOSE_RELEASE_RATE_FAST=800.0,
+    CLOSE_RESUME_VS=0.05,
 ):
     """Run flight. `arm_motors` kept for API compat; production arming uses ARM_STEPS in-core.
 
@@ -179,6 +184,8 @@ def run_control_loop(
             "thr_phase_base thr_alt thr_att thr_final "
             "vs_filt s_pred pitch_from_s pitch_from_vs "
             "relative_damping_active attitude_suppress_reason "
+            "close_relieved close_release_rate close_release_reason "
+            "close_extra_before_release pitch_before_close_extra pitch_after_close_extra "
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
             "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
         ).split()
@@ -208,6 +215,11 @@ def run_control_loop(
         close_max_extra=CLOSE_MAX_EXTRA,
         close_settle_ds=CLOSE_SETTLE_DS,
         close_vs_relief=CLOSE_VS_RELIEF,
+        close_release_vs_start=CLOSE_RELEASE_VS_START,
+        close_release_vs_fast=CLOSE_RELEASE_VS_FAST,
+        close_release_rate_slow=CLOSE_RELEASE_RATE_SLOW,
+        close_release_rate_fast=CLOSE_RELEASE_RATE_FAST,
+        close_resume_vs=CLOSE_RESUME_VS,
         takeoff_roll_gain=TAKEOFF_ROLL_GAIN,
         takeoff_pitch_gain=TAKEOFF_PITCH_GAIN,
         takeoff_roll_limit=TAKEOFF_ROLL_LIMIT,
@@ -510,6 +522,12 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             f"{float(info.get('pitch_from_vs', 0)):.2f}",
             int(float(info.get("relative_damping_active", 0))),
             info.get("attitude_suppress_reason", ""),
+            int(float(info.get("close_relieved", 0))),
+            f"{float(info.get('close_release_rate', 0)):.1f}",
+            info.get("close_release_reason", ""),
+            f"{float(info.get('close_extra_before_release', 0)):.2f}",
+            int(float(info.get("pitch_before_close_extra", 0))),
+            int(float(info.get("pitch_after_close_extra", 0))),
             f"{getattr(meas, 'theta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'dtheta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'spatial_coverage', 0.0):.4f}" if meas else "",
