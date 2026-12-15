@@ -318,6 +318,7 @@ def run_control_loop(
             "absolute_to_origin hover_confirm_streak confirmed_hover "
             "obs_vx obs_vy alt_lock_meas_streak vertical_reversal_detected "
             "altitude_lock_candidate altitude_lock_rejection_reason y_baseline alt_locked "
+            "stop_climb_elapsed_s y_lock_reason y_lock_target y_lock_timeout_pending "
             "initial_climb_started liftoff_confirmed "
             "thr_phase_base thr_alt thr_att thr_final "
             "vs_filt s_pred pitch_from_s pitch_from_vs "
@@ -1181,6 +1182,18 @@ def _log_row(
             info.get("altitude_lock_rejection_reason", ""),
             f"{float(info.get('y_baseline', 0)):.3f}",
             int(float(info.get("alt_locked", 0))),
+            (
+                f"{float(info.get('stop_climb_elapsed_s')):.3f}"
+                if info.get("stop_climb_elapsed_s") not in ("", None)
+                else ""
+            ),
+            info.get("y_lock_reason", "") or "",
+            (
+                f"{float(info.get('y_lock_target')):.3f}"
+                if info.get("y_lock_target") not in ("", None)
+                else ""
+            ),
+            int(float(info.get("y_lock_timeout_pending", 0) or 0)),
             int(float(info.get("initial_climb_started", 0))),
             int(float(info.get("liftoff_confirmed", 0))),
             f"{float(info.get('thr_phase_base', 0)):.2f}",

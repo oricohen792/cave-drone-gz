@@ -20,6 +20,7 @@ MEASUREMENT_STALE_MS = 250.0
 TRACK_LOST_LAND_S = 1.0
 REF_ACQUIRE_TIMEOUT_S = 8.0
 POST_ARM_VALIDATE_S = 1.0  # fresh absolute meas required after arm; same scale as loss watchdog
+STOP_CLIMB_Y_LOCK_TIMEOUT_S = 1.0  # fallback Y-lock if normal calm lock has not fired
 # Exact production arm gesture (wall_hover.arm_motors): thr byte, duration seconds
 ARM_STEPS: Tuple[Tuple[int, float], ...] = ((0, 1.0), (255, 0.35), (128, 1.0))
 ARM_TOTAL_S = sum(d for _, d in ARM_STEPS)
@@ -176,6 +177,10 @@ class FlightState:
     alt_lock_t: Optional[float] = None
     confirmed_hover: bool = False
     ignore_y: bool = True
+    # STOP_CLIMB → Y-lock fallback (timer starts once on first entry; not restarted).
+    stop_climb_enter_t: Optional[float] = None
+    y_lock_reason: str = ""
+    y_lock_timeout_pending: bool = False
     last_invalid_phase_transition: str = ""
     # Separate streaks for alt-lock vs hover confirm (count NEW measurements only)
     alt_lock_meas_streak: int = 0
@@ -410,6 +415,11 @@ class FlightCore:
         st.t0 = now
         st.end_mono = now + self.cfg.ref_timeout_s + ARM_TOTAL_S + self.cfg.climb_give_up + self.cfg.alt_lock_give_up_s + self.cfg.hold_secs
         st.phase = Phase.WAITING_FOR_REFERENCE
+        st.stop_climb_enter_t = None
+        st.y_lock_reason = ""
+        st.y_lock_timeout_pending = False
+        st.alt_locked = False
+        st.y_baseline = 0.0
         self.ctrl.reset_motion()
 
     def init_post_arm_for_replay(self, now: float, *, origin_capture_t: Optional[float] = None) -> None:
@@ -429,6 +439,47 @@ class FlightCore:
         st.last_frame_mono = now
         st.min_usable_capture_t = -1.0
         st.end_mono = now + self.cfg.climb_give_up + self.cfg.alt_lock_give_up_s + self.cfg.hold_secs
+
+    def _establish_y_lock(
+        self,
+        st: FlightState,
+        cfg: FlightConfig,
+        now: float,
+        *,
+        y_target: float,
+        reason: str,
+        sample_note: str,
+    ) -> str:
+        """Apply altitude/Y lock using the same controller reset path as normal calm lock."""
+        st.y_baseline = float(y_target)
+        st.alt_locked = True
+        st.alt_lock_t = now
+        st.t_alt_lock = now - st.t0
+        st.ignore_y = False
+        st.alt_lock_candidate = False
+        st.altitude_lock_rejection_reason = ""
+        st.y_lock_reason = reason
+        st.y_lock_timeout_pending = False
+        # Avoid derivative / PD spikes when y feedback first enables.
+        self.ctrl.reset_motion()
+        st.obs_vx = st.obs_vy = st.obs_vs = 0.0
+        st.last_obs_capture_t = None
+        st.last_obs_x = st.last_obs_y = st.last_obs_s = None
+        self._prev_pd_capture = None
+        st.end_mono = now + cfg.hold_secs
+        if st.hover_thr is None:
+            st.hover_thr = cfg.float_thr
+        bad = self._set_phase(st, Phase.HOLD)
+        st.hover_confirm_meas_streak = 0
+        st.confirmed_hover = False
+        rev = " after vertical reversal" if st.vertical_reversal_detected else ""
+        note = (
+            f"altitude reference established y_baseline={st.y_baseline:+.1f} "
+            f"({sample_note}, reason={reason}){rev}"
+        )
+        if bad:
+            note = note + "; " + bad
+        return note
 
     def _terminate(self, st: FlightState, now: float, reason: str, safety: SafetyAction) -> None:
         st.reason = reason
@@ -1139,33 +1190,39 @@ class FlightCore:
             and not st.altitude_lock_rejection_reason
         ):
             ys = st.calm_y_samples[-cfg.vy_lock_streak :] or [float(st.obs_y)]
-            st.y_baseline = float(median(ys))
-            st.alt_locked = True
-            st.alt_lock_t = now
-            st.t_alt_lock = now - st.t0
-            st.ignore_y = False
-            st.alt_lock_candidate = False
-            st.altitude_lock_rejection_reason = ""
-            # Avoid derivative / PD spikes when y feedback first enables.
-            self.ctrl.reset_motion()
-            st.obs_vx = st.obs_vy = st.obs_vs = 0.0
-            st.last_obs_capture_t = None
-            st.last_obs_x = st.last_obs_y = st.last_obs_s = None
-            self._prev_pd_capture = None
-            st.end_mono = now + cfg.hold_secs
-            if st.hover_thr is None:
-                st.hover_thr = cfg.float_thr
-            save_ref = True
-            bad = self._set_phase(st, Phase.HOLD)
-            st.hover_confirm_meas_streak = 0
-            st.confirmed_hover = False
-            rev = " after vertical reversal" if st.vertical_reversal_detected else ""
-            note = (
-                f"altitude reference established y_baseline={st.y_baseline:+.1f} "
-                f"(median of {len(ys)} calm samples){rev}"
+            note_lock = self._establish_y_lock(
+                st,
+                cfg,
+                now,
+                y_target=float(median(ys)),
+                reason="normal",
+                sample_note=f"median of {len(ys)} calm samples",
             )
-            if bad:
-                note = ((note + "; ") if note else "") + bad
+            save_ref = True
+            note = ((note + "; ") if note else "") + note_lock
+        elif (
+            not st.alt_locked
+            and st.lifted
+            and st.stopping
+            and st.phase == Phase.STOP_CLIMB
+            and st.stop_climb_enter_t is not None
+            and (now - float(st.stop_climb_enter_t)) >= float(STOP_CLIMB_Y_LOCK_TIMEOUT_S)
+            and new_valid
+            and meas is not None
+            and bool(getattr(meas, "valid", False))
+        ):
+            # Fallback: lock at the first fresh valid Y after the STOP_CLIMB timeout.
+            # Does not overwrite an existing lock; does not resume TAKEOFF/climb.
+            note_lock = self._establish_y_lock(
+                st,
+                cfg,
+                now,
+                y_target=float(st.obs_y),
+                reason="stop_climb_timeout",
+                sample_note="STOP_CLIMB timeout fallback",
+            )
+            save_ref = True
+            note = ((note + "; ") if note else "") + note_lock
         elif st.lifted and not st.alt_locked and st.lift_t is not None and (now - st.lift_t) >= cfg.alt_lock_give_up_s:
             self._terminate(
                 st, now, f"no calm altitude lock in {cfg.alt_lock_give_up_s:.0f}s after liftoff", SafetyAction.LAND
@@ -1206,6 +1263,8 @@ class FlightCore:
                 # Never label this wait as TAKEOFF.
                 st.hover_thr = cfg.float_thr
                 st.stopping = True
+                if st.stop_climb_enter_t is None:
+                    st.stop_climb_enter_t = now
                 bad = self._set_phase(st, Phase.STOP_CLIMB)
                 if bad:
                     note = ((note + "; ") if note else "") + bad
@@ -1626,6 +1685,23 @@ class FlightCore:
         info["altitude_lock_rejection_reason"] = st.altitude_lock_rejection_reason
         info["y_baseline"] = st.y_baseline
         info["alt_locked"] = 1.0 if st.alt_locked else 0.0
+        if st.stop_climb_enter_t is not None:
+            info["stop_climb_elapsed_s"] = max(0.0, float(now) - float(st.stop_climb_enter_t))
+            info["y_lock_timeout_pending"] = (
+                1.0
+                if (
+                    not st.alt_locked
+                    and (float(now) - float(st.stop_climb_enter_t)) >= float(STOP_CLIMB_Y_LOCK_TIMEOUT_S)
+                )
+                else 0.0
+            )
+        else:
+            info["stop_climb_elapsed_s"] = ""
+            info["y_lock_timeout_pending"] = 0.0
+        info["y_lock_reason"] = st.y_lock_reason
+        info["y_lock_target"] = float(st.y_baseline) if st.alt_locked else ""
+        # Keep FlightState mirror for continuous CSV even before lock.
+        st.y_lock_timeout_pending = bool(info["y_lock_timeout_pending"])
         info["initial_climb_started"] = 1.0 if st.initial_climb_started else 0.0
         info["liftoff_confirmed"] = 1.0 if st.lifted else 0.0
         info["last_invalid_phase_transition"] = st.last_invalid_phase_transition

@@ -829,10 +829,13 @@ class ReferenceTracker:
         self.local_active = False
         self.local_ref_gray: Optional[np.ndarray] = None
         self.local_ref_id: int = -1
-        self.local_ref_t: float = 0.0
+        self.local_ref_t: float = 0.0  # candidate capture time (reference age)
         self.local_ref_score: float = 0.0
+        # Maps measurements in the current LOCAL ref frame into the linked LOCAL origin.
+        self.local_pose_to_anchor: SimilarityPose = SimilarityPose()
         self.local_reset_count: int = 0
-        self.local_last_reset_t: float = 0.0
+        self.local_last_reset_t: float = 0.0  # monotonic fallback
+        self.local_last_reset_capture_t: Optional[float] = None  # replay-friendly cooldown clock
         self.local_validation_streak: int = 0
         self.local_pending: Optional[LocalCandidate] = None
         self.local_pending_last_fid: int = -1
@@ -1755,17 +1758,27 @@ class ReferenceTracker:
             except queue.Full:
                 self.diag_images_dropped += 1
 
-    def _local_activation_allowed(self) -> Tuple[bool, str]:
+    def _local_activation_allowed(self, now_capture_t: Optional[float] = None) -> Tuple[bool, str]:
         """Whether a validated LOCAL candidate may become the active reference."""
         if self.local_reset_count >= LOCAL_MAX_RESETS:
             return False, "maximum_resets_reached"
-        if self.local_last_reset_t > 0.0:
+        # Prefer capture-time clock so offline replay is independent of wall-clock speed.
+        if self.local_last_reset_capture_t is not None and now_capture_t is not None:
+            elapsed = float(now_capture_t) - float(self.local_last_reset_capture_t)
+            if elapsed < float(LOCAL_MIN_RESET_INTERVAL_S):
+                return False, "minimum_reset_interval"
+        elif self.local_last_reset_t > 0.0:
             elapsed = time.monotonic() - float(self.local_last_reset_t)
             if elapsed < float(LOCAL_MIN_RESET_INTERVAL_S):
                 return False, "minimum_reset_interval"
         return True, ""
 
-    def _local_reset_cooldown_remaining_ms(self) -> Optional[float]:
+    def _local_reset_cooldown_remaining_ms(self, now_capture_t: Optional[float] = None) -> Optional[float]:
+        if self.local_last_reset_capture_t is not None and now_capture_t is not None:
+            left = float(LOCAL_MIN_RESET_INTERVAL_S) - (
+                float(now_capture_t) - float(self.local_last_reset_capture_t)
+            )
+            return max(0.0, 1000.0 * left)
         if self.local_last_reset_t <= 0.0:
             return 0.0
         left = float(LOCAL_MIN_RESET_INTERVAL_S) - (time.monotonic() - float(self.local_last_reset_t))
@@ -1880,7 +1893,18 @@ class ReferenceTracker:
 
         Duplicate camera frames and budget skips do not advance the failure counter.
         """
+        age_ms = None
+        if self.local_last_success_capture_t is not None:
+            age_ms = 1000.0 * max(0.0, float(capture_t) - float(self.local_last_success_capture_t))
+        # Budget skips are not matching failures, but elapsed-time loss still applies.
         if budget_skipped:
+            if age_ms is not None and age_ms >= float(LOCAL_LOST_TIMEOUT_MS):
+                self._declare_local_lost(
+                    fid,
+                    capture_t,
+                    reason=f"local_lost_no_local_success_{age_ms:.0f}ms_budget_skip",
+                )
+                return True
             return False
         self.local_rejection_reason = f"local_track_fail_{why}"
         if int(fid) == int(self.local_last_failure_fid):
@@ -1888,9 +1912,6 @@ class ReferenceTracker:
             return False
         self.local_last_failure_fid = int(fid)
         self.local_consecutive_failures += 1
-        age_ms = None
-        if self.local_last_success_capture_t is not None:
-            age_ms = 1000.0 * max(0.0, float(capture_t) - float(self.local_last_success_capture_t))
         lost = self.local_consecutive_failures >= int(LOCAL_MAX_CONSECUTIVE_FAILURES)
         if age_ms is not None and age_ms >= float(LOCAL_LOST_TIMEOUT_MS):
             lost = True
@@ -1940,6 +1961,8 @@ class ReferenceTracker:
         self.local_pending_last_fid = -1
         self.absolute_recovery_streak = 0
         self.local_consecutive_failures = 0
+        if reason.startswith("absolute_"):
+            self.local_pose_to_anchor = SimilarityPose()
         if was:
             self.local_acquisition_state = "LOCAL_LOST"
             self.local_tracking_state = LocalTrackingState.LOCAL_LOST.value
@@ -2473,29 +2496,54 @@ class ReferenceTracker:
         self.local_validation_translation = float(max(abs(hit["x"]), abs(hit["y"])))
         self.local_validation_scale = float(hit["s"])
 
-    def _try_link_to_previous_local(self, cand: LocalCandidate) -> bool:
-        """True when replacement can be composed into the previous LOCAL coordinate system."""
+    def _compose_local_pose(self, hit_pose: SimilarityPose) -> SimilarityPose:
+        """Express a match vs the current LOCAL ref in the linked LOCAL coordinate origin."""
+        return self.local_pose_to_anchor.compose(hit_pose)
+
+    def _try_link_to_previous_local(
+        self,
+        cand: LocalCandidate,
+        budget_deadline: float,
+        cand_log: Optional[List[Dict[str, Any]]] = None,
+        breakdown: Optional[Dict[str, float]] = None,
+    ) -> Tuple[bool, Optional[SimilarityPose]]:
+        """Return (ok, T_prev←cand) when replacement links into the previous LOCAL frame."""
         if self.local_previous_ref_gray is None or self.local_previous_reference_id < 0:
-            return False
+            return False, None
         if int(cand.frame_id) == int(self.local_previous_reference_id):
-            return False
+            return False, None
+        log = cand_log if cand_log is not None else []
+        br = breakdown if breakdown is not None else {}
         hit, _a = self._try_match(
             self.local_previous_ref_gray,
             cand.gray,
             allow_wide=False,
             ref_id=self.local_previous_reference_id,
             method="local_link_prev_lk",
-            budget_deadline=float("inf"),
-            cand_log=[],
-            breakdown={},
+            budget_deadline=budget_deadline,
+            cand_log=log,
+            breakdown=br,
             breakdown_key="local_link_prev_ms",
         )
         ok, _why, _v, _t = self._local_hit_ok(hit)
-        return bool(ok)
+        if not ok or hit is None:
+            return False, None
+        return True, hit["pose"]
 
-    def _accept_local_reference(self, cand: LocalCandidate, frame_bgr: np.ndarray, validate_gray: np.ndarray) -> bool:
+    def _accept_local_reference(
+        self,
+        cand: LocalCandidate,
+        frame_bgr: np.ndarray,
+        validate_gray: np.ndarray,
+        *,
+        validate_capture_t: float,
+        validate_fid: int,
+        budget_deadline: float,
+        cand_log: Optional[List[Dict[str, Any]]] = None,
+        breakdown: Optional[Dict[str, float]] = None,
+    ) -> bool:
         """Activate a validated LOCAL reference. Returns False if safety limits block activation."""
-        ok_act, block = self._local_activation_allowed()
+        ok_act, block = self._local_activation_allowed(now_capture_t=float(validate_capture_t))
         if not ok_act:
             self.local_replacement_block_reason = block
             self.local_acquisition_state = (
@@ -2508,7 +2556,9 @@ class ReferenceTracker:
                     "t_mono": time.monotonic(),
                     "reason": block,
                     "candidate_id": int(cand.frame_id),
-                    "cooldown_ms": self._local_reset_cooldown_remaining_ms(),
+                    "cooldown_ms": self._local_reset_cooldown_remaining_ms(
+                        now_capture_t=float(validate_capture_t)
+                    ),
                     "reset_count": int(self.local_reset_count),
                 }
             )
@@ -2516,17 +2566,27 @@ class ReferenceTracker:
 
         was_reacq = bool(self.local_reacquisition_started)
         linked = False
+        link_pose: Optional[SimilarityPose] = None
         if was_reacq:
-            linked = self._try_link_to_previous_local(cand)
+            linked, link_pose = self._try_link_to_previous_local(
+                cand, budget_deadline, cand_log=cand_log, breakdown=breakdown
+            )
         self.local_replacement_linked_to_previous = bool(linked)
         self.local_coordinate_reset = bool(was_reacq and not linked)
+        if linked and link_pose is not None:
+            # T_origin←new = T_origin←prev ∘ T_prev←new  (supports chained linked replacements).
+            self.local_pose_to_anchor = self.local_pose_to_anchor.compose(link_pose)
+        else:
+            # First acquisition or unlinked replacement → independent LOCAL origin.
+            self.local_pose_to_anchor = SimilarityPose()
         self.local_active = True
         self.local_ref_gray = cand.gray.copy()
         self.local_ref_id = cand.frame_id
-        self.local_ref_t = cand.capture_t
+        self.local_ref_t = cand.capture_t  # reference age uses candidate capture time
         self.local_ref_score = cand.score
         self.local_reset_count += 1
         self.local_last_reset_t = time.monotonic()
+        self.local_last_reset_capture_t = float(validate_capture_t)
         self.local_validation_streak = LOCAL_VALIDATE_FRAMES
         self.local_pending = None
         self.local_pending_last_fid = -1
@@ -2538,17 +2598,15 @@ class ReferenceTracker:
         self.local_acquisition_state = "ACQUIRED"
         self.local_tracking_state = LocalTrackingState.LOCAL_TRACKING.value
         self.local_consecutive_failures = 0
-        self.local_last_success_fid = int(cand.frame_id)
-        self.local_last_success_capture_t = float(cand.capture_t)
+        # Tracking-failure tolerance starts at the final validation frame, not candidate age.
+        self.local_last_success_fid = int(validate_fid)
+        self.local_last_success_capture_t = float(validate_capture_t)
         self.local_last_failure_fid = -1
         self.local_accept_generation = int(self.local_reference_generation)
         self.absolute_recovery_streak = 0
         self.diag_local_acquisitions += 1
         if was_reacq:
             self.local_reacquisition_success_count += 1
-            if self.local_reacquisition_start_capture_t is not None:
-                # Duration measured in capture-time for offline replay friendliness.
-                pass
             self.local_reacquisition_started = False
         if self.diag_t_local_acquired is None:
             self.diag_t_local_acquired = time.monotonic()
@@ -2569,7 +2627,7 @@ class ReferenceTracker:
             acquire_reason = "local_reference_acquired"
         # Diagnostic images for the acquisition episode (async-recorded by runtime).
         self._queue_diag_image(f"local_cand_f{cand.frame_id}_t{cand.capture_t:.2f}", cand.gray)
-        self._queue_diag_image(f"local_validate_f{self._frame_i}_t{time.monotonic():.2f}", validate_gray)
+        self._queue_diag_image(f"local_validate_f{validate_fid}_t{validate_capture_t:.2f}", validate_gray)
         self._queue_local_event(
             {
                 "event": "local_reference_acquired",
@@ -2582,6 +2640,8 @@ class ReferenceTracker:
                 "previous_local_id": int(self.local_previous_reference_id),
                 "coordinate_reset": bool(self.local_coordinate_reset),
                 "generation": int(self.local_reference_generation),
+                "validate_frame_id": int(validate_fid),
+                "validate_capture_t": float(validate_capture_t),
             }
         )
         return True
@@ -2707,7 +2767,16 @@ class ReferenceTracker:
         was_deadline = bool(self.force_immediate_local) or (
             "deadline" in (self.immediate_local_reason or "")
         )
-        accepted = self._accept_local_reference(pending, frame_bgr, g)
+        accepted = self._accept_local_reference(
+            pending,
+            frame_bgr,
+            g,
+            validate_capture_t=float(capture_t),
+            validate_fid=int(fid),
+            budget_deadline=budget_deadline,
+            cand_log=cand_log,
+            breakdown=breakdown,
+        )
         if not accepted:
             # Streak/validation succeeded but activation blocked by safety reset limits.
             self.local_tracking_state = LocalTrackingState.LOCAL_VALIDATING.value
@@ -3001,7 +3070,9 @@ class ReferenceTracker:
             self.local_reacquisition_started or self.local_pending is not None
         ) else 0
         m.local_replacement_block_reason = self.local_replacement_block_reason
-        m.local_reset_cooldown_remaining_ms = self._local_reset_cooldown_remaining_ms()
+        m.local_reset_cooldown_remaining_ms = self._local_reset_cooldown_remaining_ms(
+            now_capture_t=float(capture_t)
+        )
         m.absolute_watchdog_remaining_ms = self._absolute_watchdog_remaining_ms(capture_t)
         m.local_coordinate_reset = bool(self.local_coordinate_reset)
         self.local_coordinate_reset = False  # one-shot for controller filter reset
@@ -3351,7 +3422,8 @@ class ReferenceTracker:
                 self.consecutive_failures = 0
                 self.last_usable_visual_capture_t = capture_t
                 self._set_state(TrackingState.DEGRADED, "local_tracking")
-                x_out, y_out, s_out = float(hit_l["x"]), float(hit_l["y"]), float(hit_l["s"])
+                composed_l = self._compose_local_pose(hit_l["pose"])
+                x_out, y_out, s_out = composed_l.as_xy_s()
                 t_proc1 = time.monotonic()
                 breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
                 self.local_budget_used_ms = breakdown.get("local_ref_ms")
@@ -3385,8 +3457,8 @@ class ReferenceTracker:
                     tracking_state=self.state,
                     match_attempts=attempts,
                     latency_breakdown_ms=breakdown,
-                    theta_rad=float(hit_l["pose"].theta),
-                    theta_deg=float(np.degrees(hit_l["pose"].theta)),
+                    theta_rad=float(composed_l.theta),
+                    theta_deg=float(np.degrees(composed_l.theta)),
                     chain_depth=0,
                     chain_uncertainty=0.0,
                     candidate_log=cand_log,
@@ -3406,8 +3478,11 @@ class ReferenceTracker:
                     )
                 )
                 return self._snap(m)
-            # Actual LOCAL match failure (match was attempted). Budget skips never reach here.
-            lost = self._note_local_match_failure(fid, capture_t, why_l, budget_skipped=False)
+            # Budget skip: _try_match returns (None, 0). Only attempted matches count as failures.
+            budget_skipped = bool(a_l == 0 and hit_l is None)
+            lost = self._note_local_match_failure(
+                fid, capture_t, why_l, budget_skipped=budget_skipped
+            )
             if lost:
                 seeking_local = True
                 self.recovery_scheduling_mode = "RECOVERY_LOCAL_FIRST"
@@ -3451,11 +3526,13 @@ class ReferenceTracker:
                 self._finalize_frame_budget(t_proc0, budget_ms)
                 self.absolute_budget_allocated_ms = 0.0
                 self.absolute_budget_used_ms = 0.0
+                composed_acq = self._compose_local_pose(hit_loc_early["pose"])
+                x_acq, y_acq, s_acq = composed_acq.as_xy_s()
                 m = Measurement(
                     valid=True,
-                    x=0.0,
-                    y=0.0,
-                    s=1.0,
+                    x=float(x_acq),
+                    y=float(y_acq),
+                    s=float(s_acq),
                     n=int(hit_loc_early["n"]),
                     capture_t=capture_t,
                     process_start=t_proc0,
@@ -3463,7 +3540,7 @@ class ReferenceTracker:
                     frame_id=fid,
                     measurement_id=mid,
                     reference_id=self.local_ref_id,
-                    reference_age_ms=0.0,
+                    reference_age_ms=1000.0 * max(0.0, capture_t - self.local_ref_t),
                     match_method="local_ref_acquire",
                     inlier_count=int(hit_loc_early["n"]),
                     spatial_coverage=float(hit_loc_early["coverage"]),
@@ -3482,6 +3559,8 @@ class ReferenceTracker:
                     tracking_state=self.state,
                     match_attempts=attempts,
                     latency_breakdown_ms=breakdown,
+                    theta_rad=float(composed_acq.theta),
+                    theta_deg=float(np.degrees(composed_acq.theta)),
                     candidate_log=cand_log,
                     selected_ref_id=self.local_ref_id,
                 )
@@ -3739,7 +3818,6 @@ class ReferenceTracker:
             self.budget_remaining_after_local_ms = self._budget_left_ms(budget_deadline)
             attempts += a_loc
             if self.local_active and hit_loc is not None:
-                # New local origin: report identity in local coords.
                 self.consecutive_failures = 0
                 self.last_usable_visual_capture_t = capture_t
                 self._set_state(TrackingState.DEGRADED, "local_reference_acquired")
@@ -3747,11 +3825,13 @@ class ReferenceTracker:
                 breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
                 self._record_slowest_match(breakdown)
                 self._finalize_frame_budget(t_proc0, budget_ms)
+                composed_acq = self._compose_local_pose(hit_loc["pose"])
+                x_acq, y_acq, s_acq = composed_acq.as_xy_s()
                 m = Measurement(
                     valid=True,
-                    x=0.0,
-                    y=0.0,
-                    s=1.0,
+                    x=float(x_acq),
+                    y=float(y_acq),
+                    s=float(s_acq),
                     n=int(hit_loc["n"]),
                     capture_t=capture_t,
                     process_start=t_proc0,
@@ -3759,7 +3839,7 @@ class ReferenceTracker:
                     frame_id=fid,
                     measurement_id=mid,
                     reference_id=self.local_ref_id,
-                    reference_age_ms=0.0,
+                    reference_age_ms=1000.0 * max(0.0, capture_t - self.local_ref_t),
                     match_method="local_ref_acquire",
                     inlier_count=int(hit_loc["n"]),
                     spatial_coverage=float(hit_loc["coverage"]),
@@ -3778,6 +3858,8 @@ class ReferenceTracker:
                     tracking_state=self.state,
                     match_attempts=attempts,
                     latency_breakdown_ms=breakdown,
+                    theta_rad=float(composed_acq.theta),
+                    theta_deg=float(np.degrees(composed_acq.theta)),
                     candidate_log=cand_log,
                     selected_ref_id=self.local_ref_id,
                 )

@@ -1,0 +1,112 @@
+{
+  "flight": "/home/yaron/Projects/cave-drone-gz/real/ufo/results/20261215/20261215-140130-wallhover",
+  "baseline_sha": "0e11a4b7",
+  "frame_count": 105,
+  "recording_present": true,
+  "config": {
+    "LOCAL_MIN_RESET_INTERVAL_S": 1.5,
+    "TRACK_LOST_LAND_S": 1.0,
+    "STOP_CLIMB_Y_LOCK_TIMEOUT_S": 1.0,
+    "note": "reset interval and absolute watchdog unchanged"
+  },
+  "report": "/home/yaron/Projects/cave-drone-gz/real/ufo/results/20261215/local_reacquisition_replay_v2/COMPARE.md",
+  "current": {
+    "label": "current",
+    "frames": 105,
+    "local_pose_frames": 9,
+    "relative_frames": 13,
+    "genuine_local_fails": 2,
+    "budget_skips_logged": 0,
+    "reacq_started_frames": 8,
+    "activation_blocks": 8,
+    "linked_flags": 0,
+    "coord_resets": 0,
+    "proc_ms_median": 9.65,
+    "proc_ms_max": 44.7,
+    "events_sample": [
+      {
+        "t": 6.48,
+        "fid": 231,
+        "kind": "local_activate",
+        "local_reference_id": 228,
+        "local_replacement_linked_to_previous": 0,
+        "local_coordinate_reset": 0,
+        "local_replacement_block_reason": ""
+      },
+      {
+        "t": 6.88,
+        "fid": 242,
+        "kind": "local_loss_or_reacq",
+        "state": "LOCAL_REACQUIRING",
+        "failures": 0,
+        "rej": ""
+      },
+      {
+        "t": 6.9,
+        "fid": 243,
+        "kind": "local_loss_or_reacq",
+        "state": "LOCAL_REACQUIRING",
+        "failures": 0,
+        "rej": ""
+      },
+      {
+        "t": 6.94,
+        "fid": 244,
+        "kind": "local_loss_or_reacq",
+        "state": "LOCAL_REACQUIRING",
+        "failures": 0,
+        "rej": ""
+      }
+    ]
+  },
+  "baseline": {
+    "label": "baseline",
+    "frames": 105,
+    "local_pose_frames": 9,
+    "relative_frames": 13,
+    "genuine_local_fails": 2,
+    "budget_skips_logged": 0,
+    "reacq_started_frames": 8,
+    "activation_blocks": 8,
+    "linked_flags": 0,
+    "coord_resets": 0,
+    "proc_ms_median": 6.05,
+    "proc_ms_max": 32.68,
+    "events_sample": [
+      {
+        "t": 6.48,
+        "fid": 231,
+        "kind": "local_activate",
+        "local_reference_id": 228,
+        "local_replacement_linked_to_previous": 0,
+        "local_coordinate_reset": 0,
+        "local_replacement_block_reason": ""
+      },
+      {
+        "t": 6.88,
+        "fid": 242,
+        "kind": "local_loss_or_reacq",
+        "state": "LOCAL_REACQUIRING",
+        "failures": 0,
+        "rej": ""
+      },
+      {
+        "t": 6.9,
+        "fid": 243,
+        "kind": "local_loss_or_reacq",
+        "state": "LOCAL_REACQUIRING",
+        "failures": 0,
+        "rej": ""
+      },
+      {
+        "t": 6.94,
+        "fid": 244,
+        "kind": "local_loss_or_reacq",
+        "state": "LOCAL_REACQUIRING",
+        "failures": 0,
+        "rej": ""
+      }
+    ]
+  },
+  "conclusion": "REAL_REPLAY_PERFORMED"
+}
