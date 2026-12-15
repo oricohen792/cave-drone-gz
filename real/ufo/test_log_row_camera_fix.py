@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import py_compile
 import sys
 import tempfile
 import threading
@@ -267,6 +268,23 @@ def _textured(seed=0):
 
 
 class LogRowCameraFixTests(unittest.TestCase):
+    def test_py_compile_console_and_modified_modules(self):
+        """Regression: console.py must compile (global video before use)."""
+        mods = [
+            "console.py",
+            "wall_hover_runtime.py",
+            "wall_hover_vision.py",
+            "ufo_fly.py",
+            "test_log_row_camera_fix.py",
+            "test_reference_probation_invariants.py",
+            "test_camera_decoder_interface.py",
+            "compare_reference_probation_replay.py",
+        ]
+        for name in mods:
+            path = os.path.join(HERE, name)
+            self.assertTrue(os.path.isfile(path), path)
+            py_compile.compile(path, doraise=True)
+
     def test_header_has_exactly_217_columns(self):
         fields = _header_fields_from_runtime()
         self.assertEqual(len(fields), EXPECTED_CSV_COLUMNS, fields[-10:])

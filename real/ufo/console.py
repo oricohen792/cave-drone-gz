@@ -385,6 +385,8 @@ def run_flight(program):
 
 
 def _run_code(program, entry, mod, src, secs, trim):
+    # Must be before any read/write of module-level video / ufo_fly (SyntaxError otherwise).
+    global video, ufo_fly
     out_dir, reason = None, ""
     log(f"המראה: {entry['label']} | לפי הקוד: {secs:.0f} שניות, נטייה {trim:+d}")
     try:
@@ -448,7 +450,8 @@ def _run_code(program, entry, mod, src, secs, trim):
             # and recreate Video only (never recreate/disconnect Drone mid-session
             # beyond this pre-flight Video swap). After pulling ufo_fly.py changes,
             # restarting the console process remains the reliable requirement.
-            global video, ufo_fly
+            # (Does not implement commit-specific ufo_fly loading; keep compatible
+            # with simpler process-global driver refresh.)
             if not callable(getattr(video, "take_if_newer", None)) or not callable(
                 getattr(video, "camera_stats", None)
             ):
