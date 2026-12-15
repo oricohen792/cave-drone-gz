@@ -328,6 +328,11 @@ def run_control_loop(
             "local_reference_id local_reference_active local_reference_age_ms "
             "local_candidate_score local_validation_streak local_rejection_reason "
             "local_reset_count time_since_absolute_ms time_since_usable_visual_ms "
+            "degraded_hover_active degraded_hover_duration_ms active_control_source "
+            "degraded_hover_entry_reason degraded_hover_exit_reason "
+            "reliable_visual_age_ms relative_only_duration_ms "
+            "accumulated_relative_displacement accumulated_tracking_uncertainty "
+            "landing_trigger_reason "
             "absolute_recovery_attempts absolute_recovery_success "
             "local_x local_y local_scale "
             "local_acquisition_attempted local_acquisition_state "
@@ -1221,6 +1226,16 @@ def _log_row(
             int(float(info.get("local_reset_count", 0))),
             f"{float(info.get('time_since_absolute_ms', 0)):.1f}",
             f"{float(info.get('time_since_usable_visual_ms', 0)):.1f}",
+            int(float(info.get("degraded_hover_active", 0))),
+            f"{float(info.get('degraded_hover_duration_ms', 0)):.1f}",
+            info.get("active_control_source", "") or "",
+            info.get("degraded_hover_entry_reason", "") or "",
+            info.get("degraded_hover_exit_reason", "") or "",
+            f"{float(info.get('reliable_visual_age_ms', 0)):.1f}",
+            f"{float(info.get('relative_only_duration_ms', 0)):.1f}",
+            f"{float(info.get('accumulated_relative_displacement', 0)):.2f}",
+            f"{float(info.get('accumulated_tracking_uncertainty', 0)):.2f}",
+            info.get("landing_trigger_reason", "") or "",
             int(float(info.get("absolute_recovery_attempts", 0))),
             int(float(info.get("absolute_recovery_success", 0))),
             f"{float(info.get('local_x', 0)):.2f}",

@@ -21,6 +21,16 @@ TRACK_LOST_LAND_S = 1.0
 REF_ACQUIRE_TIMEOUT_S = 8.0
 POST_ARM_VALIDATE_S = 1.0  # fresh absolute meas required after arm; same scale as loss watchdog
 STOP_CLIMB_Y_LOCK_TIMEOUT_S = 1.0  # fallback Y-lock if normal calm lock has not fired
+# Degraded hover: continue LOCAL/RELATIVE stabilization after absolute timeout.
+# Independent of TRACK_LOST_LAND_S — do not substitute usable-visual age for absolute age.
+DEGRADED_HOVER_VISUAL_LOST_S = 1.0
+DEGRADED_HOVER_RELATIVE_ONLY_MAX_S = 4.0
+DEGRADED_HOVER_MAX_DISPLACEMENT_PX = 250.0
+DEGRADED_HOVER_MAX_UNCERTAINTY = 40.0
+DEGRADED_HOVER_MIN_STREAK = 2
+DEGRADED_HOVER_UNCERTAINTY_PER_REL = 0.35
+DEGRADED_HOVER_UNCERTAINTY_PER_LOCAL_RESET = 2.5
+DEGRADED_HOVER_UNCERTAINTY_PER_LOCAL = 0.05
 # Exact production arm gesture (wall_hover.arm_motors): thr byte, duration seconds
 ARM_STEPS: Tuple[Tuple[int, float], ...] = ((0, 1.0), (255, 0.35), (128, 1.0))
 ARM_TOTAL_S = sum(d for _, d in ARM_STEPS)
@@ -50,9 +60,11 @@ class Phase(str, Enum):
     COAST_CLIMB = "coast_climb"
     STOP_CLIMB = "stop_climb"
     HOLD = "hold"
+    DEGRADED_HOVER = "degraded_hover"
 
 
 # One-way flight progression rank (higher = later). TAKEOFF and TAKEOFF_WALL share a rank.
+# STOP_CLIMB / HOLD / DEGRADED_HOVER are peer hover modes (free lateral moves).
 _PHASE_RANK = {
     Phase.WAITING_FOR_REFERENCE: 0,
     Phase.ARMING: 1,
@@ -62,7 +74,9 @@ _PHASE_RANK = {
     Phase.COAST_CLIMB: 4,
     Phase.STOP_CLIMB: 5,
     Phase.HOLD: 6,
+    Phase.DEGRADED_HOVER: 6,
 }
+_HOVER_PEER_PHASES = frozenset({Phase.STOP_CLIMB, Phase.HOLD, Phase.DEGRADED_HOVER})
 
 
 class MeasEventKind(str, Enum):
@@ -150,6 +164,12 @@ class FlightConfig:
     # Evaluated on 180637: degradation began ~3.2s, float@3.59, abs loss@3.61, land@4.43.
     # 0.35s after first bad/degraded observation aborts before impact sequence (~4.0s+).
     unconfirmed_takeoff_abort_s: float = 0.35
+    # Degraded hover bounds (absolute loss with usable LOCAL/RELATIVE).
+    degraded_visual_lost_s: float = DEGRADED_HOVER_VISUAL_LOST_S
+    degraded_relative_only_max_s: float = DEGRADED_HOVER_RELATIVE_ONLY_MAX_S
+    degraded_max_displacement_px: float = DEGRADED_HOVER_MAX_DISPLACEMENT_PX
+    degraded_max_uncertainty: float = DEGRADED_HOVER_MAX_UNCERTAINTY
+    degraded_min_streak: int = DEGRADED_HOVER_MIN_STREAK
 
 
 @dataclass
@@ -316,6 +336,25 @@ class FlightState:
     t_track_loss: Optional[float] = None
     t_land_decision: Optional[float] = None
     t_safe_abort: Optional[float] = None
+    # Degraded hover (LOCAL/RELATIVE stabilization after absolute timeout).
+    degraded_hover_active: bool = False
+    degraded_hover_enter_t: Optional[float] = None
+    degraded_hover_entry_reason: str = ""
+    degraded_hover_exit_reason: str = ""
+    degraded_hover_duration_ms: float = 0.0
+    active_control_source: str = "NONE"  # ABSOLUTE | LOCAL | RELATIVE | NONE
+    reliable_visual_streak: int = 0
+    last_reliable_visual_capture_t: Optional[float] = None
+    last_reliable_visual_id: int = -1
+    reliable_visual_age_ms: float = float("inf")
+    relative_only_enter_t: Optional[float] = None
+    relative_only_duration_ms: float = 0.0
+    accumulated_relative_displacement: float = 0.0
+    accumulated_tracking_uncertainty: float = 0.0
+    landing_trigger_reason: str = ""
+    _degraded_prev_rel_xy: Optional[Tuple[float, float]] = None
+    _degraded_prev_local_reset_count: int = 0
+    _degraded_phase_before: Optional[Phase] = None
 
 
 @dataclass
@@ -485,6 +524,9 @@ class FlightCore:
         st.reason = reason
         st.safety = safety
         st.t_land_decision = now - st.t0
+        st.landing_trigger_reason = str(reason or "")
+        if st.degraded_hover_active and safety == SafetyAction.LAND:
+            st.degraded_hover_exit_reason = st.degraded_hover_exit_reason or f"land:{reason}"
         if "no usable" in reason or "tracking" in reason or "measurement" in reason or "reference loss" in reason or "camera freeze" in reason:
             if st.t_track_loss is None:
                 st.t_track_loss = now - st.t0
@@ -500,6 +542,184 @@ class FlightCore:
         if age is None:
             return False
         return age >= self.cfg.track_lost_s
+
+    def _note_reliable_visual(
+        self, st: FlightState, now: float, meas, *, source: str
+    ) -> None:
+        """Count a fresh quality-validated LOCAL/RELATIVE sample for degraded hover gates."""
+        cap = float(getattr(meas, "capture_t", now))
+        mid = int(getattr(meas, "measurement_id", -1) or -1)
+        # Reject duplicates / out-of-order captures.
+        if st.last_reliable_visual_capture_t is not None and cap + 1e-9 < float(
+            st.last_reliable_visual_capture_t
+        ):
+            return
+        if mid >= 0 and mid == int(st.last_reliable_visual_id) and source != "ABSOLUTE":
+            return
+        if st.last_reliable_visual_capture_t is not None and abs(
+            cap - float(st.last_reliable_visual_capture_t)
+        ) < 1e-9:
+            if mid < 0 or mid == int(st.last_reliable_visual_id):
+                return
+        st.reliable_visual_streak = int(st.reliable_visual_streak) + 1
+        st.last_reliable_visual_capture_t = cap
+        st.last_reliable_visual_id = mid
+        st.diag_last_usable_visual_capture_t = cap
+        st.reliable_visual_age_ms = 1000.0 * max(0.0, now - cap)
+        if source == "LOCAL":
+            st.active_control_source = "LOCAL"
+            if st.relative_only_enter_t is not None:
+                st.relative_only_enter_t = None
+                st.relative_only_duration_ms = 0.0
+            # Reference replacements must not erase accumulated motion / uncertainty.
+            resets = int(getattr(meas, "local_reset_count", 0) or 0)
+            if resets > int(st._degraded_prev_local_reset_count):
+                st.accumulated_tracking_uncertainty += float(
+                    DEGRADED_HOVER_UNCERTAINTY_PER_LOCAL_RESET
+                ) * float(resets - int(st._degraded_prev_local_reset_count))
+            st._degraded_prev_local_reset_count = resets
+            st.accumulated_tracking_uncertainty += float(DEGRADED_HOVER_UNCERTAINTY_PER_LOCAL)
+            st._degraded_prev_rel_xy = None
+        elif source == "RELATIVE":
+            st.active_control_source = "RELATIVE"
+            if st.degraded_hover_active and st.relative_only_enter_t is None:
+                st.relative_only_enter_t = now
+            x = float(getattr(meas, "x", 0.0) or 0.0)
+            y = float(getattr(meas, "y", 0.0) or 0.0)
+            if st._degraded_prev_rel_xy is not None:
+                dx = x - float(st._degraded_prev_rel_xy[0])
+                dy = y - float(st._degraded_prev_rel_xy[1])
+                st.accumulated_relative_displacement += float((dx * dx + dy * dy) ** 0.5)
+            st._degraded_prev_rel_xy = (x, y)
+            st.accumulated_tracking_uncertainty += float(DEGRADED_HOVER_UNCERTAINTY_PER_REL)
+        else:
+            st.active_control_source = "ABSOLUTE"
+
+    def _clear_reliable_visual_streak(self, st: FlightState) -> None:
+        st.reliable_visual_streak = 0
+
+    def _can_enter_degraded_hover(
+        self,
+        st: FlightState,
+        now: float,
+        local_meas,
+        rel_meas,
+    ) -> bool:
+        """Enter only after lift with consecutive quality-validated LOCAL/RELATIVE samples."""
+        if not (st.armed and st.post_arm_ok and st.lifted and st.stopping):
+            return False
+        if st.degraded_hover_active:
+            return True
+        cfg = self.cfg
+        have = False
+        if local_meas is not None and self._local_pd_ok(local_meas, now, cfg):
+            have = True
+        elif rel_meas is not None and self._relative_damping_ok(rel_meas, now, cfg):
+            have = True
+        if not have:
+            return False
+        if int(st.reliable_visual_streak) < int(cfg.degraded_min_streak):
+            return False
+        if st.last_reliable_visual_capture_t is None:
+            return False
+        age_s = now - float(st.last_reliable_visual_capture_t)
+        if age_s > float(cfg.stale_ms) / 1000.0:
+            return False
+        return True
+
+    def _enter_degraded_hover(self, st: FlightState, now: float, reason: str) -> None:
+        st._degraded_phase_before = st.phase
+        st.degraded_hover_active = True
+        st.degraded_hover_enter_t = now
+        st.degraded_hover_entry_reason = reason
+        st.degraded_hover_exit_reason = ""
+        st.degraded_hover_duration_ms = 0.0
+        if st.hover_thr is None:
+            st.hover_thr = self.cfg.float_thr
+        st.stopping = True
+        # Avoid derivative spikes on mode switch; do not restart climb / takeoff.
+        self.ctrl.reset_motion()
+        self._prev_pd_capture = None
+        st.obs_vx = st.obs_vy = st.obs_vs = 0.0
+        st.last_obs_capture_t = None
+        st.last_obs_x = st.last_obs_y = st.last_obs_s = None
+        self._set_phase(st, Phase.DEGRADED_HOVER)
+        st.flight_events.append(
+            {"event": "degraded_hover_enter", "t": now - st.t0, "reason": reason}
+        )
+
+    def _exit_degraded_hover(self, st: FlightState, now: float, reason: str) -> None:
+        if not st.degraded_hover_active:
+            return
+        st.degraded_hover_active = False
+        st.degraded_hover_exit_reason = reason
+        if st.degraded_hover_enter_t is not None:
+            st.degraded_hover_duration_ms = 1000.0 * max(
+                0.0, now - float(st.degraded_hover_enter_t)
+            )
+        st.relative_only_enter_t = None
+        st.relative_only_duration_ms = 0.0
+        # Absolute recovery clears episode drift accounting.
+        if reason.startswith("absolute"):
+            st.accumulated_relative_displacement = 0.0
+            st.accumulated_tracking_uncertainty = 0.0
+            st._degraded_prev_rel_xy = None
+        self.ctrl.reset_motion()
+        self._prev_pd_capture = None
+        if st.alt_locked:
+            self._set_phase(st, Phase.HOLD)
+        else:
+            # Remain in hover peer STOP_CLIMB so Y-lock fallback can still fire.
+            self._set_phase(st, Phase.STOP_CLIMB)
+        st.flight_events.append(
+            {"event": "degraded_hover_exit", "t": now - st.t0, "reason": reason}
+        )
+
+    def _refresh_degraded_diagnostics(self, st: FlightState, now: float) -> None:
+        if st.last_reliable_visual_capture_t is not None:
+            st.reliable_visual_age_ms = 1000.0 * max(
+                0.0, now - float(st.last_reliable_visual_capture_t)
+            )
+        if st.degraded_hover_active and st.degraded_hover_enter_t is not None:
+            st.degraded_hover_duration_ms = 1000.0 * max(
+                0.0, now - float(st.degraded_hover_enter_t)
+            )
+        if st.degraded_hover_active and st.relative_only_enter_t is not None:
+            st.relative_only_duration_ms = 1000.0 * max(
+                0.0, now - float(st.relative_only_enter_t)
+            )
+        elif not st.degraded_hover_active:
+            st.relative_only_duration_ms = 0.0
+
+    def _degraded_hover_should_land(self, st: FlightState, now: float) -> Optional[str]:
+        """Independent visual / drift bounds while absolute is already timed out."""
+        cfg = self.cfg
+        if st.last_reliable_visual_capture_t is None:
+            return "degraded hover: no reliable visual measurement"
+        vis_age = now - float(st.last_reliable_visual_capture_t)
+        if vis_age >= float(cfg.degraded_visual_lost_s):
+            return (
+                f"degraded hover: no reliable visual for {cfg.degraded_visual_lost_s:.1f}s "
+                f"(visual_age={vis_age:.2f}s)"
+            )
+        if st.relative_only_enter_t is not None:
+            rel_only = now - float(st.relative_only_enter_t)
+            if rel_only >= float(cfg.degraded_relative_only_max_s):
+                return (
+                    f"degraded hover: relative-only exceeded "
+                    f"{cfg.degraded_relative_only_max_s:.1f}s"
+                )
+        if st.accumulated_relative_displacement >= float(cfg.degraded_max_displacement_px):
+            return (
+                f"degraded hover: accumulated relative displacement "
+                f"{st.accumulated_relative_displacement:.1f}px"
+            )
+        if st.accumulated_tracking_uncertainty >= float(cfg.degraded_max_uncertainty):
+            return (
+                f"degraded hover: tracking uncertainty "
+                f"{st.accumulated_tracking_uncertainty:.1f}"
+            )
+        return None
 
     def _revoke_hover(self, st: FlightState) -> None:
         st.hover_confirm_meas_streak = 0
@@ -693,6 +913,10 @@ class FlightCore:
             msg = f"invalid backward phase {old.value}→{new_phase.value} blocked (initial_climb_started)"
             st.last_invalid_phase_transition = msg
             return msg
+        # STOP_CLIMB / HOLD / DEGRADED_HOVER are peer modes — allow free lateral moves.
+        if old in _HOVER_PEER_PHASES and new_phase in _HOVER_PEER_PHASES:
+            st.phase = new_phase
+            return None
         old_rank = _PHASE_RANK.get(old, -1)
         new_rank = _PHASE_RANK.get(new_phase, -1)
         if new_rank < old_rank and not (
@@ -902,11 +1126,15 @@ class FlightCore:
             st.last_usable_capture_t = float(meas.capture_t)
             st.diag_last_absolute_capture_t = float(meas.capture_t)
             st.diag_last_usable_visual_capture_t = float(meas.capture_t)
+            self._note_reliable_visual(st, now, meas, source="ABSOLUTE")
             self._clear_relative_damping_state(st)
             # Avoid a derivative spike when absolute returns after relative/local tracking.
-            if was_rel or was_local:
+            if was_rel or was_local or st.degraded_hover_active:
                 self.ctrl.prev = None
                 self.ctrl.vel[:] = 0.0
+            if st.degraded_hover_active:
+                self._exit_degraded_hover(st, now, "absolute_recovered")
+                note = ((note + "; ") if note else "") + "degraded hover exit: absolute recovered"
             if was_local:
                 self._on_absolute_restored_from_local(st, now, meas)
                 note = ((note + "; ") if note else "") + "absolute recovered from local"
@@ -936,6 +1164,7 @@ class FlightCore:
                 getattr(local_meas, "capture_t", now)
             ) - float(getattr(local_meas, "local_reference_age_ms", 0.0) or 0.0) / 1000.0
             self._clear_relative_damping_state(st)
+            self._note_reliable_visual(st, now, local_meas, source="LOCAL")
             self._apply_pd(st, cfg, local_meas, now, local_mode=True)
             st.cmd_fresh = True
             st.attitude_suppress_reason = ""
@@ -951,6 +1180,7 @@ class FlightCore:
         elif rel_meas is not None:
             # Temporary damping only — does not refresh absolute watchdog or enable lock/hover.
             self._apply_relative_damping(st, cfg, rel_meas, now)
+            self._note_reliable_visual(st, now, rel_meas, source="RELATIVE")
             st.cmd_fresh = True
             st.relative_damping_active = True
             st.attitude_suppress_reason = ""
@@ -976,6 +1206,8 @@ class FlightCore:
                 st.cmd_thr_pd = 0
                 st.cmd_thr_att = 0
                 st.attitude_suppress_reason = "no_usable_absolute_or_relative"
+                st.active_control_source = "NONE"
+                self._clear_reliable_visual_streak(st)
                 self.ctrl.reset_motion()
                 st.last_obs_capture_t = None
                 st.last_obs_x = st.last_obs_y = st.last_obs_s = None
@@ -991,6 +1223,7 @@ class FlightCore:
                     "relative_damping_hold" if rel_hold else "tracking_gap_or_invalid"
                 )
         # NO_NEW_BUT_FRESH: keep cmd_* and streaks; do not re-step PD; do not refresh watchdog.
+        self._refresh_degraded_diagnostics(st, now)
 
         # --- ARMING (non-blocking schedule; vision/watchdog continue) ---
         if st.phase == Phase.ARMING:
@@ -1042,7 +1275,7 @@ class FlightCore:
                 self._terminate(st, now, "camera freeze after arming", SafetyAction.LAND)
             return self._decision(st, now, note=note)
 
-        # --- Flight phases: capture-time watchdog on usable absolute ---
+        # --- Flight phases: absolute capture watchdog, with degraded-hover escape ---
         if st.armed and st.post_arm_ok:
             if st.last_usable_capture_t is None:
                 t_takeoff = st.takeoff_t0 if st.takeoff_t0 is not None else st.t0
@@ -1051,14 +1284,26 @@ class FlightCore:
                     return self._decision(st, now)
             elif self._watchdog_expired(st, now):
                 cam_age = now - st.last_frame_mono
-                self._terminate(
-                    st,
-                    now,
+                abs_reason = (
                     f"no usable absolute measurement for {cfg.track_lost_s:.1f}s "
-                    f"(camera_age={cam_age:.2f}s)",
-                    SafetyAction.LAND,
+                    f"(camera_age={cam_age:.2f}s)"
                 )
-                return self._decision(st, now)
+                if st.degraded_hover_active:
+                    land_why = self._degraded_hover_should_land(st, now)
+                    if land_why:
+                        self._terminate(st, now, land_why, SafetyAction.LAND)
+                        return self._decision(st, now, note=note)
+                    # Stay in degraded hover; absolute recovery continues in vision.
+                elif self._can_enter_degraded_hover(st, now, local_meas, rel_meas):
+                    self._enter_degraded_hover(st, now, abs_reason)
+                    note = ((note + "; ") if note else "") + "enter degraded hover"
+                    land_why = self._degraded_hover_should_land(st, now)
+                    if land_why:
+                        self._terminate(st, now, land_why, SafetyAction.LAND)
+                        return self._decision(st, now, note=note)
+                else:
+                    self._terminate(st, now, abs_reason, SafetyAction.LAND)
+                    return self._decision(st, now)
 
         # Unconfirmed takeoff: early safe-abort when visual feedback is unreliable.
         # Relative-only / invalid / stale / DEGRADED must not be treated as healthy hover.
@@ -1243,8 +1488,9 @@ class FlightCore:
 
         # Phase bookkeeping only — final sticks computed once in _decision from base PD.
         # One-way: TAKEOFF → COAST_CLIMB → STOP_CLIMB → HOLD. Never back to TAKEOFF.
+        # DEGRADED_HOVER is a peer hover mode; do not force STOP_CLIMB over it.
         closing_hard = st.close_since is not None and not st.close_relieved
-        if st.armed and st.post_arm_ok and not st.alt_locked:
+        if st.armed and st.post_arm_ok and not st.alt_locked and not st.degraded_hover_active:
             if not st.initial_climb_started:
                 want = Phase.TAKEOFF_WALL if closing_hard else Phase.TAKEOFF
                 bad = self._set_phase(st, want)
@@ -1279,7 +1525,7 @@ class FlightCore:
                             SafetyAction.LAND,
                         )
                         return self._decision(st, now)
-        elif st.armed and st.alt_locked:
+        elif st.armed and st.alt_locked and not st.degraded_hover_active:
             bad = self._set_phase(st, Phase.HOLD)
             if bad:
                 note = ((note + "; ") if note else "") + bad
@@ -1629,6 +1875,12 @@ class FlightCore:
             alt = float(st.cmd_thr_pd) if st.cmd_fresh else 0.0
             st.thr_phase_base = base
             thr = base + alt + float(att)
+        elif st.phase == Phase.DEGRADED_HOVER:
+            # Float throttle + LOCAL PD or RELATIVE damping; never climb_thr / TAKEOFF.
+            base = float(st.hover_thr if st.hover_thr is not None else cfg.float_thr)
+            alt = float(st.cmd_thr_pd) if (st.cmd_fresh and st.alt_locked and st.local_tracking_active) else 0.0
+            st.thr_phase_base = base
+            thr = base + alt + float(att)
         elif st.phase == Phase.STOP_CLIMB:
             base = float(st.hover_thr if st.hover_thr is not None else cfg.float_thr)
             st.thr_phase_base = base
@@ -1761,6 +2013,16 @@ class FlightCore:
         info["budget_remaining_after_local_ms"] = st.budget_remaining_after_local_ms
         info["local_skipped_due_to_budget"] = 1.0 if st.local_skipped_due_to_budget else 0.0
         info["local_acquisition_attempt_count"] = float(st.local_acquisition_attempt_count)
+        info["degraded_hover_active"] = 1.0 if st.degraded_hover_active else 0.0
+        info["degraded_hover_duration_ms"] = float(st.degraded_hover_duration_ms)
+        info["active_control_source"] = st.active_control_source
+        info["degraded_hover_entry_reason"] = st.degraded_hover_entry_reason
+        info["degraded_hover_exit_reason"] = st.degraded_hover_exit_reason
+        info["reliable_visual_age_ms"] = float(st.reliable_visual_age_ms)
+        info["relative_only_duration_ms"] = float(st.relative_only_duration_ms)
+        info["accumulated_relative_displacement"] = float(st.accumulated_relative_displacement)
+        info["accumulated_tracking_uncertainty"] = float(st.accumulated_tracking_uncertainty)
+        info["landing_trigger_reason"] = st.landing_trigger_reason or (st.reason or "")
 
         return TickDecision(
             phase=st.phase,
