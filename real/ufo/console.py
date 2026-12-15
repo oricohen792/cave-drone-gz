@@ -651,6 +651,40 @@ class ReplyRec:
                     viewers=max(r[7] for r in self.rows))
 
 
+def use_commit_video(sha):
+    """A commit that brings its own video reader (ufo_fly.Video with take_if_newer: numbered frames, decode time,
+    overwritten-frame count; Yaron 7a14c761) gets it for the run: the console's reader is replaced by his before the
+    flight (Ori 15/12 13:50). His reader still sets .frame, so the preview, recording and cam_watch keep working."""
+    global video
+    path = os.path.join(HERE, "_yaron", sha, "ufo_fly.py")
+    if not os.path.isfile(path):
+        return
+    name = f"_yaron_ufo_fly_{sha}"
+    if getattr(type(video), "__module__", "") == name:
+        return                                           # already his reader of this commit
+    try:
+        import sys
+        m = sys.modules.get(name)
+        if m is None:
+            spec = importlib.util.spec_from_file_location(name, path)
+            m = importlib.util.module_from_spec(spec); sys.modules[name] = m; spec.loader.exec_module(m)
+        if not hasattr(getattr(m, "Video", None), "take_if_newer"):
+            return
+        old = video                                      # the drone's stream: one reader at a time
+        try:
+            old.stop.set()
+        except Exception:
+            pass
+        time.sleep(0.3)
+        video = m.Video()
+        t = time.time()
+        while video.frame is None and time.time() - t < 5:
+            time.sleep(0.05)
+        log(f"קורא הווידאו של {sha} בשימוש (take_if_newer): " + ("יש תמונה" if video.frame is not None else "עוד אין תמונה אחרי 5 שניות"))
+    except Exception as e:
+        log("קורא הווידאו של הקומיט לא נטען, נשאר הקודם: " + repr(e)[:150])
+
+
 def run_flight_safe(program, params=None):
     """run_flight, but a failure before the flight starts never leaves the console stuck as 'running'."""
     try:
@@ -681,6 +715,7 @@ def run_flight(program, params=None):
         secs, trim = 0, 0                                       # chancheck: fixed plan
     else:
         mod, src = load_commit(program)
+        use_commit_video(program)
         secs, trim = code_default(src, "--fly", 10.0), int(code_default(src, "--pitch-trim", 0.0))
     entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, commit=our_sha.get(program, program),
                  label=label_of(program), secs=secs, trim=trim,
