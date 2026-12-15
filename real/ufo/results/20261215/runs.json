@@ -21374,5 +21374,42 @@
   "log": "20261215/20261215-121413-wallhover-log.json",
   "flow_video": "20261215/20261215-121413-wallhover-refnow.mp4",
   "reply_csv": "20261215/20261215-121413-wallhover-reply.csv"
+ },
+ {
+  "id": "20261215-121514-wallhover",
+  "when": "2026-12-15 12:15:13",
+  "program": "e0041342",
+  "commit": "e0041342",
+  "label": "e0041342 | 15/12 12:10 | ירון | Fix LOCAL candidate selection with age limits, exclusions, and recency scoring.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "vision worker failed",
+  "held": "0.0s/120s",
+  "airtime": 5.3,
+  "csv": "20261215/20261215-121514-wallhover.csv",
+  "reference": "20261215/20261215-121514-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261215/20261215-121514-wallhover-ref00.jpg"
+   ]
+  ],
+  "dec_frames": [
+   "00001_t0000.00.jpg",
+   "00002_t0000.08.jpg"
+  ],
+  "timing": {
+   "decisions": 5,
+   "per_s": 50.0,
+   "gap_med_ms": 20,
+   "gap_p90_ms": 20,
+   "proc_med_ms": 4,
+   "proc_p95_ms": 4,
+   "age_med_ms": 41,
+   "age_p95_ms": 61
+  },
+  "log": "20261215/20261215-121514-wallhover-log.json",
+  "flow_video": "20261215/20261215-121514-wallhover-refnow.mp4",
+  "reply_csv": "20261215/20261215-121514-wallhover-reply.csv"
  }
 ]
