@@ -40,7 +40,7 @@ REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa":
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
 drone = video = None
-S = dict(upload=None, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
+S = dict(upload=None, last=None, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -589,7 +589,10 @@ def pack(entry, out_dir):
         sh(["git", "add", "real/ufo/results"], cwd=REPO)
         sh(["git", "commit", "-q", "-m", f"Toy drone flight {name} ({entry['program']})"], cwd=REPO)
         code, _ = sh(["git", "push", "-q"], cwd=REPO, timeout=60)
-        S["note"] = f"הטיסה {name} נארזה ליומן" + (" ועלתה למאגר" if code == 0 else ", ההעלאה למאגר נכשלה (אין אינטרנט?)")
+        note = f"הטיסה {name} נארזה ליומן" + (" ועלתה למאגר" if code == 0 else ", ההעלאה למאגר נכשלה (אין אינטרנט?)")
+        if S["running"]:                                 # a newer run already flies: keep its page clean
+            log(note); return
+        S["note"] = note
     except Exception as e:
         S["note"] = "אריזת הטיסה נכשלה: " + repr(e)
     log(S["note"])
@@ -648,7 +651,8 @@ def run_flight(program, params=None):
                  result="", held="")
     keys.q.clear()
     rrec = ReplyRec()
-    S.update(running=True, pre=True, tele={}, note="", current=dict(entry, started=time.time() + 1.0, dir=None))
+    # a new run starts clean: no lines, note or result of the previous one on the page (Ori 15/12 11:50)
+    S.update(running=True, pre=True, tele={}, note="", log=[], last=None, current=dict(entry, started=time.time() + 1.0, dir=None))
     log("מצלם שנייה לפני ההמראה")
     t_pre = time.time()
     while time.time() - t_pre < 1.0:                     # camera only: no packets beyond the usual keep-alive
@@ -729,6 +733,7 @@ def _run_code(program, entry, mod, src, secs, trim, rrec=None):
     out_dir = out_dir or (S["current"] or {}).get("dir")
     held = next((ln.split("held", 1)[1].split("|")[0].strip() for ln in reversed(S["log"]) if "held" in ln), "")
     entry.update(result=str(reason), held=held, id=os.path.basename(out_dir) if out_dir else "", airtime=round(time.time() - S["current"]["started"], 1))
+    S["last"] = dict(id=entry["id"], airtime=entry["airtime"], result=entry["result"], held=held)   # shown when it ends
     try:
         if rrec:
             rrec.save(out_dir)
@@ -1128,7 +1133,7 @@ function viewTick(s){
  const lamp=(on,tx)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+tx+(on?' ✓':' ✗')+'</span>';
  $('lamps').innerHTML=lamp(pc,'מחשב הרחפן')+lamp(ok,'רחפן');
  $('net').textContent='צפייה בלבד';
- $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim}):'<b>עוד לא הורצה טיסה</b><span></span>';
+ $('cur').innerHTML=c?kv(Object.assign({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when},s.running?{'רץ כבר':Math.floor(s.elapsed)+' שניות'}:(!s.running&&s.last?{'הריצה נגמרה אחרי':s.last.airtime+' שניות','איך נגמרה':s.last.result,'החזיק':s.last.held||'0'}:{}))):'<b>עוד לא הורצה טיסה</b><span></span>';
  if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
  $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
     'סיבוב שנשלח':t.out_yaw,'גלגול שנשלח':t.out_roll,'עלרוד שנשלח':t.out_pitch,'גז שנשלח':t.out_thr}):'<b>יופיע בזמן הטיסה</b><span></span>';
@@ -1210,7 +1215,7 @@ async function tick(){
   const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
   $('lamps').innerHTML=lamp(ok,'רחפן')+lamp(s.internet,'אינטרנט');
   $('net').textContent=onD?(ok?'':'מחכה לתשובה ולווידאו מהרחפן...'):'המחשב לא מחובר לרשת של הרחפן';
-  $('cur').innerHTML=c?kv({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when,'שניות':c.secs,'נטייה אחורה':c.trim,'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()}):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
+  $('cur').innerHTML=c?kv(Object.assign({'קומיט':c.commit,'מה רץ':c.label,'התחיל':c.when},s.running?{'רץ כבר':Math.floor(s.elapsed)+' שניות'}:(!s.running&&s.last?{'הריצה נגמרה אחרי':s.last.airtime+' שניות','איך נגמרה':s.last.result,'החזיק':s.last.held||'0'}:{}),{'תיקייה':(c.dir||'').split(/[\\\\/]/).pop()})):'<b>עוד לא הורצה טיסה מאז שהאתר עלה</b><span></span>';
   const t=s.tele||{};
   if(s.running) drawMix(t.out_roll,t.out_pitch,t.out_thr,t.out_yaw); else drawMix();
   $('tele').innerHTML=Object.keys(t).length?kv({'זמן':t.t,'שלב':t.phase,'יש תמונה':t.ok==='1'?'כן':(t.ok==='0'?'לא':''),'הצידה (px)':t.x,'גובה (px)':t.y,'גודל':t.s,'נקודות':t.n,
