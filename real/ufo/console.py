@@ -817,7 +817,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <span id="selp" class="selp"></span>
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
- <a href="/?decisions" target="_blank" style="font-size:14px">טבלת החלטות ↗</a>
+ <a id="histlink" href="/?decisions" target="_blank" style="font-size:14px">הסרטונים, הלוגים וההחלטות ↗</a>
  <button class="small" onclick="post('/refresh')">רענן קומיטים</button>
  <button class="small" id="calib" onclick="post('/calibrate')" title="רק על משטח ישר, מנועים כבויים. 3 שניות לא להזיז">כייל (על הרצפה)</button>
  <button class="small" id="w_drone" onclick="post('/wifi',{to:'drone'})">התחבר לרחפן</button>
@@ -846,10 +846,11 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
-  <h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
+  <div id="curlink" style="margin-top:6px"></div>
+  <div id="histbits"><h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
 
-  <div id="log"></div></div>
+  <div id="log"></div></div></div>
 </div>
 <div class="card" id="mancard" style="margin-top:10px;display:none"><h2>הטסה בערכים קבועים + נעילה על השטיח</h2>
  <div class="mixnote">1) ARM. 2) הערכים הקבועים למשך "שניות לפני הנעילה". 3) נעילה: כשהתמונה חדה (באוויר) הפריים הוא הייחוס ומרכזו נקודת הנעילה (צלב ירוק בווידאו). 4) ריחוף: הקוד מחזיק את הנקודה במרכז התמונה, נקודה מימין = roll ימינה (kx), נקודה למטה = pitch אחורה (ky), מעל הערכים הקבועים; גז = "גז בריחוף". אם הרחפן מתקן לכיוון ההפוך, שים ערך שלילי. אין נעילה תוך 2 שניות = נחיתה. הנקודה אבדה = נעילה חדשה על הנקודה הבאה שחדה (המטרה ריחוף יציב); שנייה שלמה בלי נקודה = נחיתה. 5) נחיתה אוטומטית. </div>
@@ -870,9 +871,9 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  </div>
 </div>
 <div id="decpage" style="display:none">
- <div class="bar"><a href="/">← חזרה לקונסולה</a><b>החלטות לכל טיסה</b>
+ <div class="bar"><a href="/">← למסך ההרצה</a><b>ריצות: סרטון, לוג, קופסה שחורה והחלטות</b>
   <select id="decrun" style="flex:1;min-width:300px"></select>
-  <span class="mixnote">רק טיסות שהקוד שלהן רושם לכל החלטה את התמונה והייחוס (frame_id, reference_id). חצים למעלה / למטה = החלטה קודמת / הבאה</span></div>
+  <span class="mixnote">בחירת ריצה פותחת את הסרטון, הלוג והקופסה השחורה, ואת ההחלטות (בריצות שהקוד שלהן רושם אותן). חצים למעלה / למטה = החלטה קודמת / הבאה</span></div>
  </div>
 <div id="decview" style="display:none">
  <div class="card" style="margin-top:10px"><h2>כל ההחלטות של הריצה <span class="mixnote">(לחיצה על שורה: התמונה שנמדדה, הייחוס, והסרטון קופץ לרגע הזה. חצים למעלה / למטה = החלטה קודמת / הבאה)</span></h2></div>
@@ -904,13 +905,14 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <h2 style="margin-top:12px">היסטוריית כיול</h2>
  <table><thead><tr><th>טיסה</th><th>גז</th><th>פיזי</th><th>ראייה</th><th>כשירות</th><th>TX</th></tr></thead><tbody id="calhist"></tbody></table>
 </div>
-<div class="card" style="margin-top:10px"><h2>תוכניות</h2>
+<div class="card" id="progcard" style="margin-top:10px"><h2>תוכניות</h2>
  <div class="mixnote">שורה לכל גרסה. לחיצה על תוכנית בוחרת אותה להרצה ופותחת את כל ההרצות שלה. לחיצה על הרצה מנגנת אותה.</div>
  <table class="pt"><thead><tr><th>קומיט</th><th>מתי</th><th>של מי</th><th>מה</th><th>הרצות</th><th>הכי טוב</th><th>אחרונה</th></tr></thead><tbody id="progs"></tbody></table>
  </div>
 </div>
 <script>
 const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
+const DECMODE=location.search.indexOf('decisions')>=0;
 let API='', CTL='';   // CTL: the console on this PC, only for commands and the live run state (server page on the drone PC)
 const post=(u,b)=>fetch((CTL||API)+u,{method:'POST',body:JSON.stringify(b||{})});
 async function calLabel(physical){ const pend=(window._calPend||{}); const trial_id=pend.trial_id; if(!trial_id){ alert('אין trial לסימון'); return; }
@@ -954,7 +956,7 @@ function manualRun(){
 let flyHold=0, flyWas=false;                                             // after a press the button waits for the server (Ori 15/12 09:46)
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused&&!stepTimer) playPause(); else live(); return; }   // Play, or Stop = back to live
- if(VIEW) return;
+ if(VIEW||DECMODE) return;                                // the history screen never flies
  if(Date.now()<flyHold) return;                           // a second press right after the first: ignored
  flyHold=Date.now()+2000; flyWas=isRunning; $('fly').disabled=true;
  if(isRunning){ $('fly').textContent='עוצר...';
@@ -994,7 +996,7 @@ document.addEventListener('keydown',e=>{ if(mode!=='replay'||['INPUT','SELECT'].
  else if(e.code==='KeyP'){ e.preventDefault(); playPause(); } });
 async function openRun(i){
  const x=RUNS[i]; if(!x||!x.video){ alert('לריצה הזו אין סרטון'); return; }
- if(isRunning) return;                                   // never while something flies
+ if(isRunning&&!DECMODE) return;                        // the run screen never replays while something flies
  mode='replay'; rec=x; const v=$('rv'); $('cam').style.display='none'; v.style.display='block'; $('rctl').style.display='flex'; $('rvo').style.display='block';
  v.src=API+'/media/'+x.video;                      // the flight's own video (nothing computed again)
  recLog=[]; if(x.log){ try{ let r=await fetch(API+'/media/'+x.log); if(!r.ok) r=await fetch(API+'/media/'+x.log+'.csv'); recLog=await r.json(); }catch(e){} }
@@ -1088,7 +1090,7 @@ function runRow(x,i){
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reply_csv?'<a href="'+API+'/media/'+x.reply_csv+'" target="_blank" onclick="event.stopPropagation()" title="תשובות הרחפן בזמן הריצה">תשובות</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
 function pickProg(k){                                    // choose the program to run, and open / close its runs
- if(isRunning) return;
+ if(isRunning&&!DECMODE) return;
  const sel=$('prog'); const p=PROGS.find(p=>progKey(p)===k||p.key===k);
  if(p&&[...sel.options].some(o=>o.value===p.key)){ sel.value=p.key; userPicked=true; }
  openP=(openP===k)?null:k; if(mode==='replay') live(); drawProgs();
@@ -1182,6 +1184,7 @@ let wasDown=false, lastVideoOk=true;
 async function tick(){
  try{
   const s=await (await fetch((CTL||API)+'/state')).json();
+  $('curlink').innerHTML=!DECMODE&&!s.running&&s.last&&s.last.id?'<a href="/?decisions#'+encodeURIComponent(s.last.id)+'" target="_blank">הסרטון, הלוג וההחלטות של הריצה הזו ↗</a>':'';
   const u=s.upload; $('upl').textContent=!u?'':u.retry?('⚠ ההעלאה לשרת נכשלה, מנסה שוב: '+u.left+' קבצים'):
     ('⬆ מעלה לשרת את הריצה '+(u.run||'').slice(9)+': עוד '+u.left+' קבצים'+(u.video_up?'':' — הסרטון עוד לא עלה')+(u.runs>1?' (ועוד '+(u.runs-1)+' ריצות בתור)':''));
   // the picture stream ends when the console restarts or the video drops: reopen it when it comes back
@@ -1195,12 +1198,13 @@ async function tick(){
 
   const ok=s.drone_age<2&&s.video_age<2, c=s.current;
   isRunning=s.running;
-  if(s.running&&mode==='replay') live();                   // a run started: back to the live picture
+  if(s.running&&mode==='replay'&&!DECMODE) live();                   // a run started: back to the live picture
   if(mode==='replay'){ const v=$('rv'); const pz=v.paused&&!stepTimer; $('fly').style.display=''; $('fly').textContent=pz?'Play':'Stop'; $('fly').style.background=pz?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
   if(VIEW){ viewTick(s); runs(); setTimeout(tick,300); return; }
   $('fly').style.display='';
   if(flyHold&&s.running!==flyWas&&Date.now()>flyHold-1300) flyHold=0;   // (but at least 0.7 s after the press)              // the server took the press: the button follows it again
   const held=Date.now()<flyHold;
+  if(DECMODE) $('fly').style.display='none';
   if(!held){ $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f'; }
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
@@ -1230,12 +1234,23 @@ async function tick(){
 window.addEventListener('load',()=>setTimeout(()=>{$('cam').src=(CTL||API)+'/stream';},50));
 // ---- decisions mode (?decisions): every decision with its measured picture and its reference picture.
 // Computed here from the flight's own black box (csv) and saved frames, so it works on the server page as well.
-const DECMODE=location.search.indexOf('decisions')>=0; let DD=null, dcur=0;
-if(DECMODE){ const pg=document.querySelector('.page'); [...pg.children].forEach(c=>{ if(c.id!=='decpage'&&c.id!=='decview') c.style.display='none'; }); $('decpage').style.display='block'; $('decview').style.display='block'; decInit(); }
+let DD=null, dcur=0;
+// two screens (Ori 15/12): "/" runs the drone and nothing else; "/?decisions" has every run's video, log, black box and decisions
+if(DECMODE){
+ ['fly','stop','calib','w_drone','lamps','net','histlink'].forEach(i=>$(i)&&($(i).style.display='none'));
+ document.querySelectorAll('.bar button.small').forEach(b=>b.style.display='none');
+ const pg=document.querySelector('.page'); pg.insertBefore($('decpage'),pg.firstChild); $('decpage').style.display='block'; decInit();
+} else {
+ ['progcard','decview','histbits','rctl','decs','rref'].forEach(i=>$(i)&&($(i).style.display='none'));
+ $('prog').style.display=''; $('prog').style.maxWidth='420px';
+}
 async function decInit(){
- const r=(await (await fetch(API+'/runs')).json()).filter(x=>x.dec_frames&&x.csv).reverse();
- $('decrun').innerHTML=r.map((x,k)=>'<option value="'+k+'">'+esc(x.when+' | '+(x.commit||x.program)+' | '+(x.result||''))+'</option>').join('')||'<option>אין עדיין טיסות עם הלוג הזה</option>';
- $('decrun').onchange=()=>decLoad(r[+$('decrun').value]); if(r.length) decLoad(r[0]);
+ RUNS=await (await fetch(API+'/runs')).json(); lastRuns=JSON.stringify(RUNS); drawProgs();
+ const r=RUNS.map((x,i)=>[x,i]).filter(([x])=>x.video||x.csv).reverse();
+ $('decrun').innerHTML=r.map(([x,i])=>'<option value="'+i+'">'+esc(x.when+' | '+(x.commit||x.program)+' | '+(x.result||'')+(x.airtime?' | '+x.airtime+'s':''))+'</option>').join('')||'<option>אין עדיין ריצות</option>';
+ $('decrun').onchange=()=>openRun(+$('decrun').value);
+ const want=decodeURIComponent(location.hash.slice(1)), k=r.findIndex(([x])=>x.id===want);
+ if(r.length){ const i=r[k>=0?k:0][1]; $('decrun').value=String(i); openRun(i); }
 }
 async function decLoad(x){
  const res=await fetch(API+'/media/'+x.csv);
