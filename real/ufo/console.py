@@ -962,7 +962,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
   <div class="card"><h2>התמונה שעליה נמדדה ההחלטה</h2><div style="position:relative"><img id="dfimg" onload="decArrow()" style="display:block"><canvas id="dfarr" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none"></canvas></div><div class="dinfo" id="dfinfo"></div></div>
   <div class="card"><h2>תמונת הייחוס שאליה הושוותה</h2><img id="drimg"><div class="dinfo" id="drinfo"></div></div>
  </div>
- <div class="card dtw"><table class="dtab"><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>phase</th><th title="pose_mode: ABSOLUTE / RELATIVE / LOCAL">pose</th><th title="time_since_absolute_ms: 1000 = the code lands">since abs ms</th><th title="time_since_usable_visual_ms">since visual ms</th></tr></thead><tbody id="drows"></tbody></table></div>
+ <div class="card dtw"><table class="dtab"><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>phase</th><th title="pose_mode: ABSOLUTE / RELATIVE / LOCAL">pose</th><th title="time_since_absolute_ms: 1000 = the code lands">since abs ms</th><th title="time_since_usable_visual_ms">since visual ms</th><th title="the sticks in words: pitch - = back, roll + = right, thr + = up, yaw + = turn right; slight under 20, strong from 50">מה ביקש</th></tr></thead><tbody id="drows"></tbody></table></div>
  <div class="mixnote" id="dsum"></div>
 </div>
 <div class="card" style="margin-top:10px;border:2px solid #b7791f;display:none" id="calpanel"><!-- hidden: a different algorithm (Ori 15/12) -->
@@ -1370,6 +1370,14 @@ const msCell=v=>{ if(v===undefined||v==='') return '<td></td>'; const n=+v; retu
 // in the air or on the floor (Ori 15/12): the code's own liftoff_confirmed; older versions without it: arming/post_arm = floor
 const airOf=z=>{ if(z.liftoff_confirmed!==undefined&&z.liftoff_confirmed!=='') return z.liftoff_confirmed==='1'||z.liftoff_confirmed==='True';
   if(['arming','post_arm'].includes(z.phase)) return false; return null; };
+// each decision in words (Ori 15/12): pitch negative = back, roll positive = right, throttle + = up, yaw + = turn right
+function inWords(z){
+ if(['arming','post_arm'].includes(z.phase)) return 'הנעת מנועים';
+ const amt=v=>{ const a=Math.abs(v); return a>=50?' חזק':a<20?' קל':''; };
+ const part=(v,pos,neg)=>{ v=+v; if(isNaN(v)||Math.abs(v)<5) return ''; return (v>0?pos:neg)+amt(v); };
+ const w=[part(z.pitch,'קדימה','אחורה'),part(z.roll,'ימינה','שמאלה'),part(z.thr,'למעלה','למטה'),part(z.yaw,'סיבוב ימינה','סיבוב שמאלה')].filter(Boolean);
+ return w.length?w.join(' + '):'להישאר במקום';
+}
 function decDraw(){ let prev=null;
  $('drows').innerHTML=DD.rows.map((z,k)=>{ const nr=prev!==null&&z.reference_id!==prev; prev=z.reference_id; const age=+z.measurement_age_ms, pr=+z.processing_duration_ms;
   const air=airOf(z);
@@ -1377,7 +1385,7 @@ function decDraw(){ let prev=null;
    +'<td'+(pr>100?' class="bad"':'')+'>'+(isNaN(pr)?'':Math.round(pr))+'</td><td'+(nr?' class="newref"':'')+'>'+esc(z.reference_id)+'</td><td>'+esc(z.reason_for_reference_change)+'</td>'
    +'<td'+(z.tracking_state!=='TRACKING'?' class="bad"':'')+'>'+esc(z.tracking_state)+'</td><td'+(z.measurement_valid!=='1'?' class="bad"':'')+'>'+esc(z.measurement_valid)+'</td>'
    +'<td>'+esc(z.match_method)+'</td><td>'+esc(z.inlier_count)+'</td><td>'+esc(z.x)+'</td><td>'+esc(z.y)+'</td><td>'+esc(z.s)+'</td><td>'+esc(z.roll)+'</td><td>'+esc(z.pitch)+'</td><td>'+esc(z.thr)+'</td>'+(z.yaw!==undefined&&z.yaw!==''?'<td>'+esc(z.yaw)+'</td>':'<td style="color:#8b93a3" title="fixed by the code: yaw=128 (center), not a decision">0*</td>')+'<td>'+esc(z.phase)+'</td>'
-   +'<td>'+esc(z.pose_mode||'')+'</td>'+msCell(z.time_since_absolute_ms)+msCell(z.time_since_usable_visual_ms)+'</tr>'; }).join('');
+   +'<td>'+esc(z.pose_mode||'')+'</td>'+msCell(z.time_since_absolute_ms)+msCell(z.time_since_usable_visual_ms)+'<td dir="rtl" style="white-space:nowrap">'+esc(inWords(z))+'</td></tr>'; }).join('');
  const ages=DD.rows.map(z=>+z.measurement_age_ms).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
  $('dsum').textContent=(DD.rows.length&&DD.rows[0].yaw===undefined?'*yaw = 0 קבוע: הקוד שולח תמיד 128 (מרכז, בלי סיבוב), זו לא החלטה | ':'')+DD.rows.length+' החלטות | גיל תמונה חציוני '+Math.round(ages[Math.floor(ages.length/2)]||0)+' ms | '+Object.keys(DD.refs).length+' תמונות ייחוס';
 }
