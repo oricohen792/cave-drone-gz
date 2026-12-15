@@ -1242,7 +1242,7 @@ if(DECMODE){
  const pg=document.querySelector('.page'); pg.insertBefore($('decpage'),pg.firstChild); $('decpage').style.display='block'; decInit();
 } else {
  ['progcard','decview','histbits','rctl','decs','rref'].forEach(i=>$(i)&&($(i).style.display='none'));
- $('prog').style.display=''; $('prog').style.maxWidth='420px';
+ $('prog').style.display=''; Object.assign($('prog').style,{flex:'1 1 100%',width:'100%',maxWidth:'none',fontSize:'15px',padding:'6px'}); $('selp').style.display='none';   // full width, the whole line readable (Ori)
 }
 async function decInit(){
  RUNS=await (await fetch(API+'/runs')).json(); lastRuns=JSON.stringify(RUNS); drawProgs();
