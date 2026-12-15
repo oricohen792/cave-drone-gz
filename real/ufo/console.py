@@ -884,9 +884,10 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  </div>
 </div>
 <div id="decpage" style="display:none">
- <div class="bar"><a href="/">← למסך ההרצה</a><b>ריצות: סרטון, לוג, קופסה שחורה והחלטות</b>
-  <select id="decrun" dir="ltr" style="flex:1 1 100%;width:100%;font-size:15px;padding:6px"></select>
-  <span class="mixnote">בחירת ריצה פותחת את הסרטון, הלוג והקופסה השחורה, ואת ההחלטות (בריצות שהקוד שלהן רושם אותן). חצים למעלה / למטה = החלטה קודמת / הבאה</span></div>
+ <div class="bar"><a href="/">← למסך ההרצה</a><b>כל הריצות</b><span class="mixnote">לחיצה על ריצה: הסרטון, הלוג וההחלטות שלה מופיעים מתחת לטבלה</span></div>
+ <div class="card" style="max-height:38vh;overflow:auto;padding:0"><table class="pt" id="runtab" dir="ltr" style="width:100%">
+  <thead><tr><th>run</th><th>length</th><th>result</th><th>git</th><th>version date</th><th>description</th><th>video</th></tr></thead><tbody id="runrows"></tbody></table></div>
+ <div id="runhead" class="selp" style="margin:10px 0 4px"></div>
  </div>
 <div id="decview" style="display:none">
  <div class="card" style="margin-top:10px"><h2>כל ההחלטות של הריצה <span class="mixnote">(לחיצה על שורה: התמונה שנמדדה, הייחוס, והסרטון קופץ לרגע הזה. חצים למעלה / למטה = החלטה קודמת / הבאה)</span></h2></div>
@@ -1017,7 +1018,7 @@ async function openRun(i){
  $('rref').style.display=x.refs&&x.refs.length?'block':'none'; v.currentTime=0;
  recRows=[]; recHead=[];
  if(x.csv){ const t=await (await fetch(API+'/media/'+x.csv)).text(); const L=t.trim().split(/\\r?\\n/); recHead=L[0].split(','); recRows=L.slice(1).map(l=>l.split(',')); }
- showRec(); window.scrollTo({top:0,behavior:'smooth'});
+ showRec(); if(!DECMODE) window.scrollTo({top:0,behavior:'smooth'});
  if(x.dec_frames&&x.csv){ $('decview').style.display='block'; decLoad(x); } else { $('decview').style.display='none'; DD=null; }
 }
 function recRow(){ if(!recRows.length) return null; const i=Math.min(recRows.length-1,Math.floor($('rv').currentTime*20)); const o={}; recHead.forEach((h,k)=>o[h]=recRows[i][k]); return o; }
@@ -1253,18 +1254,27 @@ let DD=null, dcur=0;
 if(DECMODE){
  ['fly','stop','calib','w_drone','lamps','net','histlink'].forEach(i=>$(i)&&($(i).style.display='none'));
  document.querySelectorAll('.bar button.small').forEach(b=>b.style.display='none');
+ ['progcard','prog','selp','upl','status','cur','curlink'].forEach(i=>$(i)&&($(i).style.display='none'));
+ document.querySelectorAll('.page > .bar').forEach(b=>b.style.display='none');            // no run controls here at all
+ document.querySelectorAll('h2').forEach(h=>{ if(h.textContent==='הריצה הנוכחית') h.style.display='none'; });
  const pg=document.querySelector('.page'); pg.insertBefore($('decpage'),pg.firstChild); $('decpage').style.display='block'; decInit();
 } else {
  ['progcard','decview','histbits','rctl','decs','rref'].forEach(i=>$(i)&&($(i).style.display='none'));
  $('prog').style.display=''; Object.assign($('prog').style,{flex:'1 1 100%',width:'100%',maxWidth:'none',fontSize:'15px',padding:'6px'}); $('selp').style.display='none';   // full width, the whole line readable (Ori)
 }
-async function decInit(){
- RUNS=await (await fetch(API+'/runs')).json(); lastRuns=JSON.stringify(RUNS); drawProgs();
+async function decInit(){                                // the runs screen: one table of every run, newest first (Ori)
+ RUNS=await (await fetch(API+'/runs')).json(); lastRuns=JSON.stringify(RUNS);
  const r=RUNS.map((x,i)=>[x,i]).filter(([x])=>x.video||x.csv).reverse();
- $('decrun').innerHTML=r.map(([x,i])=>'<option value="'+i+'">'+esc(String(x.label||x.commit||x.program).replace(' | ירון | ',' | ')+'   —   run '+x.when.slice(5,16)+(x.airtime?' ('+x.airtime+'s)':'')+': '+(x.result||''))+'</option>').join('')||'<option>אין עדיין ריצות</option>';
- $('decrun').onchange=()=>openRun(+$('decrun').value);
+ $('runrows').innerHTML=r.map(([x,i])=>{ const L=String(x.label||'').split(' | '), sha=x.commit||x.program||L[0]||'', when=L[1]||'', desc=L.slice(L.length>3?3:2).join(' | ');
+   return '<tr class="pr" id="run'+i+'" onclick="pickRun('+i+')"><td class="num">'+esc(String(x.when||'').slice(5,16))+'</td><td class="num">'+esc(x.airtime!==undefined?x.airtime+'s':'')+
+     '</td><td>'+esc(x.result||'')+'</td><td class="num">'+esc(String(sha).slice(0,8))+'</td><td class="num">'+esc(when)+'</td><td>'+esc(desc)+'</td><td>'+(x.video?'▶':'')+'</td></tr>'; }).join('')||'<tr><td colspan="7">אין עדיין ריצות</td></tr>';
  const want=decodeURIComponent(location.hash.slice(1)), k=r.findIndex(([x])=>x.id===want);
- if(r.length){ const i=r[k>=0?k:0][1]; $('decrun').value=String(i); openRun(i); }
+ if(r.length) pickRun(r[k>=0?k:0][1], k>=0);
+}
+function pickRun(i,scroll=true){
+ document.querySelectorAll('#runrows tr.sel').forEach(t=>t.classList.remove('sel')); const row=$('run'+i); if(row) row.classList.add('sel');
+ const x=RUNS[i]||{}; $('runhead').textContent='ריצה '+String(x.when||'').slice(0,16)+'  ·  '+(x.commit||x.program||'')+'  ·  '+(x.result||'');
+ openRun(i); if(scroll) setTimeout(()=>$('runhead').scrollIntoView({behavior:'smooth'}),300);
 }
 async function decLoad(x){
  const res=await fetch(API+'/media/'+x.csv);
