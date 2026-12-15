@@ -70,9 +70,14 @@ class AsyncRecorder:
         except Exception:
             pass
 
-    def submit(self, frame, t_rel: float) -> None:
-        self.frame_i += 1
-        item = ("frame", self.frame_i, t_rel, frame.copy())
+    def submit(self, frame, t_rel: float, *, frame_id: Optional[int] = None) -> None:
+        if frame_id is None:
+            self.frame_i += 1
+            idx = self.frame_i
+        else:
+            idx = int(frame_id)
+            self.frame_i = max(self.frame_i, idx)
+        item = ("frame", idx, t_rel, frame.copy())
         try:
             self._q.put_nowait(item)
         except queue.Full:
@@ -249,7 +254,16 @@ def run_control_loop(
             "background_recovery_result_discarded "
             "immediate_local_recovery_triggered immediate_local_recovery_reason "
             "buffered_reference_candidates_available buffered_validation_frames_used "
-            "selected_reference_age_ms"
+            "selected_reference_age_ms "
+            "primary_reference_id backup_reference_id candidate_reference_id "
+            "candidate_age_ms candidate_sharpness candidate_feature_count "
+            "candidate_validation_streak candidate_validation_inliers "
+            "candidate_validation_coverage candidate_rejection_reason "
+            "candidate_promotion_reason candidate_transform_consistency_error "
+            "reference_used_for_measurement reference_change_reason "
+            "camera_decode_timestamp camera_interframe_ms camera_read_duration_ms "
+            "camera_publish_age_ms camera_fps_rolling camera_frames_decoded "
+            "camera_frames_consumed camera_frames_overwritten vision_input_age_ms"
         ).split()
     )
 
@@ -325,6 +339,18 @@ def run_control_loop(
     )
 
     last_frame = None
+    last_camera_frame_id = 0
+    last_cam_meta = {
+        "camera_decode_timestamp": 0.0,
+        "camera_interframe_ms": None,
+        "camera_read_duration_ms": None,
+        "camera_publish_age_ms": None,
+        "camera_fps_rolling": None,
+        "camera_frames_decoded": 0,
+        "camera_frames_consumed": 0,
+        "camera_frames_overwritten": 0,
+        "vision_input_age_ms": None,
+    }
     safety_initiated = False
     safety_t = None
     prev_tick = t_start
@@ -435,23 +461,77 @@ def run_control_loop(
                     pass
             ev = ExternalEvents(key=key, worker_ok=worker_ok)
 
-            fr = getattr(video, "frame", None)
-            if fr is not None and fr is not last_frame:
+            # Prefer decoder-side snapshot (id + monotonic decode time). Fallback: object identity.
+            cam_snap = None
+            if hasattr(video, "take_if_newer"):
+                try:
+                    cam_snap = video.take_if_newer(last_camera_frame_id)
+                except Exception:
+                    cam_snap = None
+            if cam_snap is not None:
+                fr = cam_snap.image
+                cam_id = int(cam_snap.frame_id)
+                decode_t = float(cam_snap.decode_t)
+                last_camera_frame_id = cam_id
                 last_frame = fr
-                last_new_frame_mono = now
+                last_new_frame_mono = decode_t
                 ev.new_frame = True
-                ev.frame_capture_t = now
+                ev.frame_capture_t = decode_t
+                last_cam_meta = {
+                    "camera_decode_timestamp": decode_t,
+                    "camera_interframe_ms": float(cam_snap.interframe_ms),
+                    "camera_read_duration_ms": float(cam_snap.read_duration_ms),
+                    "camera_publish_age_ms": 1000.0 * max(0.0, now - decode_t),
+                    "camera_fps_rolling": float(getattr(video, "fps", 0.0) or 0.0),
+                    "camera_frames_decoded": int(getattr(video, "frames_decoded", cam_id) or cam_id),
+                    "camera_frames_consumed": int(getattr(vision, "frames_consumed", 0) or 0),
+                    "camera_frames_overwritten": int(
+                        getattr(video, "frames_overwritten", 0) or 0
+                    ),
+                    "vision_input_age_ms": 1000.0 * max(0.0, now - decode_t),
+                }
                 t_rec0 = mono()
-                recorder.submit(fr, t_rel)
+                recorder.submit(fr, t_rel, frame_id=cam_id)
                 timing["recording_enqueue_ms"] += 1000.0 * (mono() - t_rec0)
                 if not core.state.origin_locked:
-                    # Origin lock is rare (pre-flight); may briefly take vision lock.
-                    ok, n = vision.lock_origin(fr, now)
+                    ok, n = vision.lock_origin(fr, decode_t, camera_frame_id=cam_id)
                     ev.origin_lock_result = (ok, n)
                 else:
                     t_sub0 = mono()
-                    vision.submit(fr, now)
+                    vision.submit(fr, decode_t, camera_frame_id=cam_id)
                     timing["vision_submit_ms"] = 1000.0 * (mono() - t_sub0)
+            else:
+                fr = getattr(video, "frame", None)
+                if fr is not None and fr is not last_frame:
+                    last_frame = fr
+                    last_new_frame_mono = now
+                    ev.new_frame = True
+                    ev.frame_capture_t = now
+                    last_camera_frame_id += 1
+                    cam_id = last_camera_frame_id
+                    last_cam_meta = {
+                        "camera_decode_timestamp": now,
+                        "camera_interframe_ms": None,
+                        "camera_read_duration_ms": None,
+                        "camera_publish_age_ms": 0.0,
+                        "camera_fps_rolling": float(getattr(video, "fps", 0.0) or 0.0),
+                        "camera_frames_decoded": cam_id,
+                        "camera_frames_consumed": int(getattr(vision, "frames_consumed", 0) or 0),
+                        "camera_frames_overwritten": int(
+                            getattr(video, "frames_overwritten", 0) or 0
+                        ),
+                        "vision_input_age_ms": 0.0,
+                    }
+                    t_rec0 = mono()
+                    recorder.submit(fr, t_rel, frame_id=cam_id)
+                    timing["recording_enqueue_ms"] += 1000.0 * (mono() - t_rec0)
+                    if not core.state.origin_locked:
+                        ok, n = vision.lock_origin(fr, now, camera_frame_id=cam_id)
+                        ev.origin_lock_result = (ok, n)
+                    else:
+                        t_sub0 = mono()
+                        vision.submit(fr, now, camera_frame_id=cam_id)
+                        timing["vision_submit_ms"] = 1000.0 * (mono() - t_sub0)
 
             # Runtime camera-freeze signal for core (capture cadence, not enum)
             if core.state.origin_locked and (now - last_new_frame_mono) >= TRACK_LOST_LAND_S:
@@ -532,6 +612,25 @@ def run_control_loop(
                 timing["control_deadline_overrun_ms"] = overrun
 
             snap_for_log = new_snap if new_snap is not None else ev.latest_snap
+            # Refresh rolling camera stats each control tick (acquisition-thread counters).
+            if hasattr(video, "camera_stats"):
+                try:
+                    cs = video.camera_stats() or {}
+                    last_cam_meta["camera_fps_rolling"] = cs.get(
+                        "camera_fps_rolling", last_cam_meta.get("camera_fps_rolling")
+                    )
+                    last_cam_meta["camera_frames_decoded"] = cs.get(
+                        "camera_frames_decoded", last_cam_meta.get("camera_frames_decoded")
+                    )
+                    last_cam_meta["camera_frames_overwritten"] = cs.get(
+                        "camera_frames_overwritten",
+                        last_cam_meta.get("camera_frames_overwritten"),
+                    )
+                except Exception:
+                    pass
+            last_cam_meta["camera_frames_consumed"] = int(
+                getattr(vision, "frames_consumed", 0) or 0
+            )
             _log_row(
                 log,
                 t_rel,
@@ -543,6 +642,7 @@ def run_control_loop(
                 dt_loop,
                 drone,
                 timing=timing,
+                cam_meta=last_cam_meta,
             )
             # Drain UDP replies from the shared TX socket (no second consumer).
             if hasattr(drone, "drain_reply_events"):
@@ -639,6 +739,23 @@ def run_control_loop(
             summary["flight_events"] = flight_events
             summary["wifi"] = wifi_summary
             summary["control_timing"] = control_timing_summary
+            if hasattr(video, "camera_stats"):
+                try:
+                    cam_sum = dict(video.camera_stats() or {})
+                    cam_sum["camera_frames_consumed"] = int(
+                        getattr(vision, "frames_consumed", 0) or 0
+                    )
+                    decoded = int(cam_sum.get("camera_frames_decoded", 0) or 0)
+                    processed = int(
+                        getattr(tracker.camera_buffer, "frames_processed", 0) or 0
+                    )
+                    cam_sum["camera_frames_processed_by_vision"] = processed
+                    cam_sum["vision_vs_camera_rate"] = (
+                        None if decoded <= 0 else float(processed) / float(decoded)
+                    )
+                    summary["camera"] = cam_sum
+                except Exception as e:
+                    summary["camera"] = {"error": repr(e)}
             with open(os.path.join(out, "flight_local_summary.json"), "w") as sf:
                 json.dump(summary, sf, indent=2, default=str)
         except Exception as e:
@@ -765,10 +882,13 @@ def _control_timing_summary(
     }
 
 
-def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone, timing=None):
+def _log_row(
+    log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone, timing=None, cam_meta=None
+):
     tl = _tx_snapshot(drone)
     link = _link_snapshot(drone, now)
     timing = timing or {}
+    cam_meta = cam_meta or {}
     drone_tx = {
         "roll": tl.get("roll", ""),
         "pitch": tl.get("pitch", ""),
@@ -967,5 +1087,40 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone, tim
             int(getattr(meas, "buffered_reference_candidates_available", 0) or 0) if meas else "",
             int(getattr(meas, "buffered_validation_frames_used", 0) or 0) if meas else "",
             _fmt_opt(getattr(meas, "selected_reference_age_ms", None) if meas else None, "{:.1f}"),
+            int(getattr(meas, "primary_reference_id", -1) if meas else getattr(tracker, "current_ref_id", -1)),
+            int(getattr(meas, "backup_reference_id", -1) if meas else getattr(tracker, "backup_ref_id", -1)),
+            int(getattr(meas, "candidate_reference_id", -1) if meas else -1),
+            _fmt_opt(getattr(meas, "candidate_age_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(getattr(meas, "candidate_sharpness", None) if meas else None, "{:.1f}"),
+            ""
+            if not meas or getattr(meas, "candidate_feature_count", None) is None
+            else int(meas.candidate_feature_count),
+            int(getattr(meas, "candidate_validation_streak", 0) or 0) if meas else 0,
+            ""
+            if not meas or getattr(meas, "candidate_validation_inliers", None) is None
+            else int(meas.candidate_validation_inliers),
+            _fmt_opt(getattr(meas, "candidate_validation_coverage", None) if meas else None, "{:.4f}"),
+            getattr(meas, "candidate_rejection_reason", "") if meas else "",
+            getattr(meas, "candidate_promotion_reason", "") if meas else "",
+            _fmt_opt(
+                getattr(meas, "candidate_transform_consistency_error", None) if meas else None,
+                "{:.2f}",
+            ),
+            int(getattr(meas, "reference_used_for_measurement", -1) if meas else -1),
+            (
+                getattr(meas, "reference_change_reason", "")
+                or getattr(tracker, "ref_change_reason", "")
+                if meas is not None or tracker is not None
+                else ""
+            ),
+            _fmt_opt(cam_meta.get("camera_decode_timestamp"), "{:.4f}"),
+            _fmt_opt(cam_meta.get("camera_interframe_ms"), "{:.1f}"),
+            _fmt_opt(cam_meta.get("camera_read_duration_ms"), "{:.1f}"),
+            _fmt_opt(cam_meta.get("camera_publish_age_ms"), "{:.1f}"),
+            _fmt_opt(cam_meta.get("camera_fps_rolling"), "{:.2f}"),
+            int(cam_meta.get("camera_frames_decoded", 0) or 0),
+            int(cam_meta.get("camera_frames_consumed", 0) or 0),
+            int(cam_meta.get("camera_frames_overwritten", 0) or 0),
+            _fmt_opt(cam_meta.get("vision_input_age_ms"), "{:.1f}"),
         ]
     )

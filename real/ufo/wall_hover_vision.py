@@ -88,6 +88,13 @@ MIN_LK_BUDGET_MS = 5.0
 MIN_WIDE_BUDGET_MS = 12.0
 MIN_RELOC_BUDGET_MS = 8.0
 
+# Probationary soft-rekey: never promote an unproven current frame immediately.
+SOFT_REKEY_VALIDATION_STREAK = 2
+SOFT_REKEY_MAX_CANDIDATE_AGE_MS = 250.0
+SOFT_REKEY_CONSISTENCY_PX = 28.0
+SOFT_REKEY_MIN_SHARPNESS = LOCAL_MIN_SHARPNESS
+SOFT_REKEY_MIN_FEATURES = LOCAL_MIN_FEATURES
+
 
 @dataclass
 class SimilarityPose:
@@ -251,6 +258,31 @@ class Measurement:
     buffered_reference_candidates_available: int = 0
     buffered_validation_frames_used: int = 0
     selected_reference_age_ms: Optional[float] = None
+    # Probationary absolute-reference roles.
+    primary_reference_id: int = -1
+    backup_reference_id: int = -1
+    candidate_reference_id: int = -1
+    candidate_age_ms: Optional[float] = None
+    candidate_sharpness: Optional[float] = None
+    candidate_feature_count: Optional[int] = None
+    candidate_validation_streak: int = 0
+    candidate_validation_inliers: Optional[int] = None
+    candidate_validation_coverage: Optional[float] = None
+    candidate_rejection_reason: str = ""
+    candidate_promotion_reason: str = ""
+    candidate_transform_consistency_error: Optional[float] = None
+    reference_used_for_measurement: int = -1
+    reference_change_reason: str = ""
+    # Camera acquisition diagnostics (filled by runtime when available).
+    camera_decode_timestamp: float = 0.0
+    camera_interframe_ms: Optional[float] = None
+    camera_read_duration_ms: Optional[float] = None
+    camera_publish_age_ms: Optional[float] = None
+    camera_fps_rolling: Optional[float] = None
+    camera_frames_decoded: int = 0
+    camera_frames_consumed: int = 0
+    camera_frames_overwritten: int = 0
+    vision_input_age_ms: Optional[float] = None
 
     @property
     def processing_duration_ms(self) -> float:
@@ -309,6 +341,37 @@ class LocalCandidate:
     sharpness: float
     feature_count: int
     score: float  # quality-only score (no recency)
+
+
+@dataclass
+class SoftRekeyCandidate:
+    """Probationary absolute reference awaiting validation against later frames."""
+
+    frame_id: int
+    capture_t: float
+    gray: np.ndarray
+    pose_to_origin: SimilarityPose
+    sharpness: float
+    feature_count: int
+    inliers: int
+    coverage: float
+    reproj: float
+    conf_track: float
+    nomination_reason: str
+    validation_streak: int = 0
+    last_validation_fid: int = -1
+    consistency_error: Optional[float] = None
+
+
+@dataclass
+class ProvenReference:
+    """Primary or backup absolute reference with transform to origin."""
+
+    frame_id: int
+    capture_t: float
+    gray: np.ndarray
+    pose_to_origin: SimilarityPose
+    linked: bool = True
 
 
 @dataclass
@@ -647,6 +710,25 @@ class ReferenceTracker:
         # Whether the *current reference image* sits on an absolute chain to origin.
         # Survives temporary LOST so rematching that ref can restore ABSOLUTE pose.
         self.current_ref_linked = False
+        # Probationary soft-rekey roles (PRIMARY=current_*, CANDIDATE, BACKUP).
+        self.backup_ref_gray: Optional[np.ndarray] = None
+        self.backup_ref_id: int = -1
+        self.backup_ref_t: float = 0.0
+        self.backup_pose_to_origin = SimilarityPose()
+        self.backup_ref_linked = False
+        self.soft_candidate: Optional[SoftRekeyCandidate] = None
+        self.soft_failed_candidate_ids: Deque[int] = deque(maxlen=32)
+        self.soft_failed_candidate_set: Set[int] = set()
+        self.candidate_rejection_reason: str = ""
+        self.candidate_promotion_reason: str = ""
+        self.candidate_validation_inliers: Optional[int] = None
+        self.candidate_validation_coverage: Optional[float] = None
+        self.candidate_transform_consistency_error: Optional[float] = None
+        self.diag_soft_candidates_created = 0
+        self.diag_soft_candidates_promoted = 0
+        self.diag_soft_candidates_rejected = 0
+        self.diag_soft_candidates_expired = 0
+        self.diag_backup_recoveries = 0
 
         self.state = TrackingState.WAITING_FOR_REFERENCE
         self.consecutive_failures = 0
@@ -659,6 +741,7 @@ class ReferenceTracker:
         self.ref_change_reason = ""
         self._frame_i = 0
         self._meas_i = 0
+        self._camera_id_hint: Optional[int] = None
         self.chain_depth = 0
         self.chain_uncertainty = 0.0
         self._prev_theta_rad: Optional[float] = None
@@ -764,9 +847,13 @@ class ReferenceTracker:
             self.origin_generation += 1
             g = _gray(frame)
             n = count_features(g)
-            self._frame_i += 1
             self._meas_i += 1
-            fid = self._frame_i
+            if self._camera_id_hint is not None:
+                fid = int(self._camera_id_hint)
+                self._frame_i = max(self._frame_i, fid)
+            else:
+                self._frame_i += 1
+                fid = self._frame_i
             if n < self.min_origin_features:
                 self.origin_gray = None
                 self.origin_ok = False
@@ -802,6 +889,12 @@ class ReferenceTracker:
             self.pose_to_origin = SimilarityPose()
             self.linked_to_origin = True
             self.current_ref_linked = True
+            self.backup_ref_gray = None
+            self.backup_ref_id = -1
+            self.backup_ref_t = 0.0
+            self.backup_pose_to_origin = SimilarityPose()
+            self.backup_ref_linked = False
+            self._clear_soft_candidate("origin_lock", count_reject=False)
             self.chain_depth = 0
             self.chain_uncertainty = 0.0
             self._prev_theta_rad = None
@@ -897,22 +990,336 @@ class ReferenceTracker:
             }
         )
 
-    def ingest_camera_frame(self, frame: np.ndarray, capture_t: float) -> CameraFrame:
+    def ingest_camera_frame(
+        self,
+        frame: np.ndarray,
+        capture_t: float,
+        *,
+        camera_frame_id: Optional[int] = None,
+    ) -> CameraFrame:
         """Push a camera frame into the independent buffer (gray copy only; no matching).
 
         Quality metrics are filled later on the vision worker when processing/seeding
         so the control/submit path stays non-blocking.
         """
         g = _gray(frame)
-        return self.camera_buffer.push(g, capture_t)
+        return self.camera_buffer.push(g, capture_t, frame_id=camera_frame_id)
 
-    def process_frame(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
+    def process_frame(
+        self,
+        frame: np.ndarray,
+        capture_t: float,
+        *,
+        camera_frame_id: Optional[int] = None,
+    ) -> TrackerSnapshot:
         """Process one frame. Holds _lock only for exclusive mutation vs lock_origin.
 
         Diagnostic drains use independent queues and never wait on this lock.
         """
         with self._lock:
-            return self._process_frame_locked(frame, capture_t)
+            self._camera_id_hint = camera_frame_id
+            try:
+                return self._process_frame_locked(frame, capture_t)
+            finally:
+                self._camera_id_hint = None
+
+    def _clear_soft_candidate(self, reason: str, *, count_reject: bool = False) -> None:
+        if self.soft_candidate is not None and count_reject:
+            self.diag_soft_candidates_rejected += 1
+            fid = int(self.soft_candidate.frame_id)
+            if fid not in self.soft_failed_candidate_set:
+                self.soft_failed_candidate_ids.append(fid)
+                self.soft_failed_candidate_set.add(fid)
+                self.soft_failed_candidate_set = set(self.soft_failed_candidate_ids)
+            self.candidate_rejection_reason = reason
+        elif count_reject:
+            self.candidate_rejection_reason = reason
+        else:
+            # Administrative clear (origin lock / history rekey) — not a validation failure.
+            self.candidate_rejection_reason = ""
+        self.soft_candidate = None
+        self.candidate_validation_inliers = None
+        self.candidate_validation_coverage = None
+        self.candidate_transform_consistency_error = None
+
+    def _stash_primary_as_backup(self) -> None:
+        if self.current_ref_gray is None or self.current_ref_id < 0:
+            return
+        self.backup_ref_gray = self.current_ref_gray.copy()
+        self.backup_ref_id = int(self.current_ref_id)
+        self.backup_ref_t = float(self.current_ref_t)
+        self.backup_pose_to_origin = self.pose_to_origin
+        self.backup_ref_linked = bool(self.current_ref_linked)
+
+    def _set_primary_proven(
+        self,
+        *,
+        gray: np.ndarray,
+        frame_id: int,
+        capture_t: float,
+        pose_to_origin: SimilarityPose,
+        reason: str,
+        stash_backup: bool = True,
+        bump_soft_rekey: bool = False,
+        chain_step: float = 0.0,
+    ) -> None:
+        """Install a proven absolute reference as PRIMARY (history/origin/promoted candidate)."""
+        if stash_backup:
+            self._stash_primary_as_backup()
+        self.current_ref_gray = gray.copy()
+        self.current_ref_id = int(frame_id)
+        self.current_ref_t = float(capture_t)
+        self.pose_to_origin = pose_to_origin
+        self.current_ref_linked = True
+        self.linked_to_origin = True
+        self.ref_change_reason = reason
+        if bump_soft_rekey:
+            self.soft_rekeys += 1
+            if chain_step > 0.0:
+                self.chain_depth += 1
+                self.chain_uncertainty = min(
+                    MAX_CHAIN_UNCERTAINTY, self.chain_uncertainty + chain_step
+                )
+
+    def _candidate_quality_ok(
+        self,
+        *,
+        sharpness: float,
+        feature_count: int,
+        hit: Dict[str, Any],
+    ) -> Tuple[bool, str]:
+        if sharpness < float(SOFT_REKEY_MIN_SHARPNESS):
+            return False, "candidate_blur"
+        if feature_count < int(SOFT_REKEY_MIN_FEATURES):
+            return False, "candidate_sparse_features"
+        if int(hit.get("n", 0)) < self.min_ok:
+            return False, "candidate_few_inliers"
+        if float(hit.get("coverage", 0.0)) < MIN_ABS_COVERAGE:
+            return False, "candidate_low_coverage"
+        if float(hit.get("reproj", 99.0)) > MAX_ABS_REPROJ_PX:
+            return False, "candidate_high_reproj"
+        if float(hit.get("conf_track", 0.0)) < self.degraded_conf:
+            return False, "candidate_low_confidence"
+        return True, ""
+
+    def _nominate_soft_candidate(
+        self,
+        *,
+        fid: int,
+        capture_t: float,
+        gray: np.ndarray,
+        composed: SimilarityPose,
+        hit: Dict[str, Any],
+        reason: str,
+    ) -> bool:
+        if fid in self.soft_failed_candidate_set:
+            self.candidate_rejection_reason = "previously_failed_candidate"
+            return False
+        if self.soft_candidate is not None and self.soft_candidate.frame_id == fid:
+            return False
+        sharp = image_sharpness(gray)
+        n_feat = count_features(gray)
+        ok_q, why = self._candidate_quality_ok(sharpness=sharp, feature_count=n_feat, hit=hit)
+        if not ok_q:
+            self.candidate_rejection_reason = why
+            if fid not in self.soft_failed_candidate_set:
+                self.soft_failed_candidate_ids.append(fid)
+                self.soft_failed_candidate_set.add(fid)
+                self.diag_soft_candidates_rejected += 1
+            return False
+        # Do not replace an in-progress candidate solely because soft-rekey stays true.
+        if self.soft_candidate is not None:
+            age = 1000.0 * max(0.0, capture_t - self.soft_candidate.capture_t)
+            if age <= float(SOFT_REKEY_MAX_CANDIDATE_AGE_MS):
+                self.candidate_rejection_reason = "candidate_already_pending"
+                return False
+            self.diag_soft_candidates_expired += 1
+            self._clear_soft_candidate("candidate_expired_replaced", count_reject=False)
+        self.soft_candidate = SoftRekeyCandidate(
+            frame_id=fid,
+            capture_t=float(capture_t),
+            gray=gray.copy(),
+            pose_to_origin=composed,
+            sharpness=float(sharp),
+            feature_count=int(n_feat),
+            inliers=int(hit["n"]),
+            coverage=float(hit["coverage"]),
+            reproj=float(hit["reproj"]),
+            conf_track=float(hit["conf_track"]),
+            nomination_reason=reason,
+        )
+        self.diag_soft_candidates_created += 1
+        self.candidate_rejection_reason = ""
+        self.candidate_promotion_reason = ""
+        self.ref_change_reason = f"soft_rekey_candidate_{reason}_{fid}"
+        return True
+
+    def _expire_soft_candidate_if_needed(self, capture_t: float) -> None:
+        cand = self.soft_candidate
+        if cand is None:
+            return
+        age = 1000.0 * max(0.0, float(capture_t) - float(cand.capture_t))
+        if age > float(SOFT_REKEY_MAX_CANDIDATE_AGE_MS):
+            self.diag_soft_candidates_expired += 1
+            self._clear_soft_candidate("candidate_expired", count_reject=True)
+
+    def _promote_soft_candidate(self, *, step_u: float) -> None:
+        cand = self.soft_candidate
+        if cand is None:
+            return
+        self._set_primary_proven(
+            gray=cand.gray,
+            frame_id=cand.frame_id,
+            capture_t=cand.capture_t,
+            pose_to_origin=cand.pose_to_origin,
+            reason=f"soft_rekey_promoted_{cand.nomination_reason}_{cand.frame_id}",
+            stash_backup=True,
+            bump_soft_rekey=True,
+            chain_step=step_u,
+        )
+        self.candidate_promotion_reason = self.ref_change_reason
+        self.diag_soft_candidates_promoted += 1
+        self.soft_candidate = None
+        self.candidate_rejection_reason = ""
+
+    def _annotate_reference_roles(self, m: Measurement, capture_t: float) -> None:
+        m.primary_reference_id = int(self.current_ref_id)
+        m.backup_reference_id = int(self.backup_ref_id)
+        cand = self.soft_candidate
+        if cand is None:
+            m.candidate_reference_id = -1
+            m.candidate_age_ms = None
+            m.candidate_sharpness = None
+            m.candidate_feature_count = None
+            m.candidate_validation_streak = 0
+        else:
+            m.candidate_reference_id = int(cand.frame_id)
+            m.candidate_age_ms = 1000.0 * max(0.0, float(capture_t) - float(cand.capture_t))
+            m.candidate_sharpness = float(cand.sharpness)
+            m.candidate_feature_count = int(cand.feature_count)
+            m.candidate_validation_streak = int(cand.validation_streak)
+        m.candidate_validation_inliers = self.candidate_validation_inliers
+        m.candidate_validation_coverage = self.candidate_validation_coverage
+        m.candidate_rejection_reason = self.candidate_rejection_reason
+        m.candidate_promotion_reason = self.candidate_promotion_reason
+        m.candidate_transform_consistency_error = self.candidate_transform_consistency_error
+        m.reference_used_for_measurement = int(m.reference_id)
+        m.reference_change_reason = self.ref_change_reason
+
+    def _validate_soft_candidate(
+        self,
+        g: np.ndarray,
+        fid: int,
+        capture_t: float,
+        *,
+        primary_hit: Optional[Dict[str, Any]],
+        primary_composed: Optional[SimilarityPose],
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+    ) -> None:
+        """Match pending soft-rekey candidate against a later frame when budget allows."""
+        self._expire_soft_candidate_if_needed(capture_t)
+        cand = self.soft_candidate
+        if cand is None:
+            return
+        if fid == cand.frame_id or fid == cand.last_validation_fid:
+            return  # never validate against itself / never double-count
+        if self._budget_left_ms(budget_deadline) < MIN_LK_BUDGET_MS:
+            self.candidate_rejection_reason = "validation_skipped_budget"
+            return
+        hit, _a = self._try_match(
+            cand.gray,
+            g,
+            allow_wide=False,
+            ref_id=cand.frame_id,
+            method="soft_candidate_lk",
+            budget_deadline=budget_deadline,
+            cand_log=cand_log,
+            breakdown=breakdown,
+            breakdown_key="soft_candidate_lk_ms",
+        )
+        if hit is None or not self._hit_usable(hit, min_conf=0.25):
+            self.candidate_validation_inliers = 0 if hit is None else int(hit.get("n", 0))
+            self.candidate_validation_coverage = (
+                None if hit is None else float(hit.get("coverage", 0.0))
+            )
+            self._clear_soft_candidate("candidate_validation_failed", count_reject=True)
+            return
+        ok_q, why = self._absolute_quality_ok(
+            hit, self.chain_uncertainty + self._uncertainty_step(hit)
+        )
+        self.candidate_validation_inliers = int(hit["n"])
+        self.candidate_validation_coverage = float(hit["coverage"])
+        if not ok_q:
+            self._clear_soft_candidate(f"candidate_quality_{why}", count_reject=True)
+            return
+        # Consistency vs primary estimate when both are available.
+        # cand.pose_to_origin is the candidate image's transform to origin (fixed at nomination).
+        cand_pose = hit["pose"]
+        frame_via_cand = cand.pose_to_origin.compose(cand_pose)
+        if primary_hit is not None and primary_composed is not None:
+            err = math.hypot(
+                float(frame_via_cand.tx - primary_composed.tx),
+                float(frame_via_cand.ty - primary_composed.ty),
+            )
+            self.candidate_transform_consistency_error = err
+            if err > float(SOFT_REKEY_CONSISTENCY_PX):
+                self._clear_soft_candidate("candidate_inconsistent_transform", count_reject=True)
+                return
+        else:
+            self.candidate_transform_consistency_error = None
+        cand.validation_streak += 1
+        cand.last_validation_fid = fid
+        cand.consistency_error = self.candidate_transform_consistency_error
+        if cand.validation_streak >= int(SOFT_REKEY_VALIDATION_STREAK):
+            self._promote_soft_candidate(step_u=self._uncertainty_step(hit))
+
+    def _try_backup_lk(
+        self,
+        g: np.ndarray,
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+    ) -> Tuple[Optional[Dict[str, Any]], int, SimilarityPose]:
+        """Inexpensive LK against proven backup reference."""
+        if self.backup_ref_gray is None or self.backup_ref_id < 0 or not self.backup_ref_linked:
+            return None, self.current_ref_id, self.pose_to_origin
+        if self.backup_ref_id == self.current_ref_id:
+            return None, self.current_ref_id, self.pose_to_origin
+        if self._budget_left_ms(budget_deadline) < MIN_LK_BUDGET_MS:
+            return None, self.current_ref_id, self.pose_to_origin
+        hit, _a = self._try_match(
+            self.backup_ref_gray,
+            g,
+            allow_wide=False,
+            ref_id=self.backup_ref_id,
+            method="backup_lk",
+            budget_deadline=budget_deadline,
+            cand_log=cand_log,
+            breakdown=breakdown,
+            breakdown_key="backup_lk_ms",
+        )
+        if not self._hit_usable(hit, min_conf=0.25):
+            return None, self.current_ref_id, self.pose_to_origin
+        ok_q, why = self._absolute_quality_ok(
+            hit, self.chain_uncertainty + self._uncertainty_step(hit)
+        )
+        if cand_log:
+            cand_log[-1]["decision"] = why
+        if not ok_q:
+            return None, self.current_ref_id, self.pose_to_origin
+        self._set_primary_proven(
+            gray=self.backup_ref_gray,
+            frame_id=self.backup_ref_id,
+            capture_t=self.backup_ref_t,
+            pose_to_origin=self.backup_pose_to_origin,
+            reason=f"backup_recovery_{self.backup_ref_id}",
+            stash_backup=False,
+            bump_soft_rekey=True,
+        )
+        self.diag_backup_recoveries += 1
+        return hit, self.current_ref_id, self.pose_to_origin
 
     def _log_attempt(
         self,
@@ -1105,6 +1512,11 @@ class ReferenceTracker:
                 "camera_buffer": self.camera_buffer.snapshot_stats(),
                 "vision_processing_ms": _pct_summary(self.diag_vision_process_ms),
                 "vision_total_age_ms": _pct_summary(self.diag_vision_age_ms),
+                "soft_rekey_candidates_created": int(self.diag_soft_candidates_created),
+                "soft_rekey_candidates_promoted": int(self.diag_soft_candidates_promoted),
+                "soft_rekey_candidates_rejected": int(self.diag_soft_candidates_rejected),
+                "soft_rekey_candidates_expired": int(self.diag_soft_candidates_expired),
+                "backup_recoveries": int(self.diag_backup_recoveries),
                 "ms_abs_loss_to_first_local_attempt": (
                     None
                     if t_loss is None or t_attempt is None
@@ -1348,6 +1760,7 @@ class ReferenceTracker:
             m.selected_reference_age_ms = 1000.0 * max(0.0, capture_t - self.local_ref_t)
         else:
             m.selected_reference_age_ms = None
+        self._annotate_reference_roles(m, capture_t)
         self.diag_vision_process_ms.append(float(m.processing_duration_ms))
         self.diag_vision_age_ms.append(float(total_age))
         if len(self.diag_vision_process_ms) > 4000:
@@ -2259,12 +2672,17 @@ class ReferenceTracker:
         # Absolute sub-deadline (may be tightened further in recovery after LOCAL runs).
         abs_deadline = budget_deadline
         local_first_done = False
-        self._frame_i += 1
         self._meas_i += 1
-        fid = self._frame_i
         mid = self._meas_i
+        if self._camera_id_hint is not None:
+            fid = int(self._camera_id_hint)
+            self._frame_i = max(self._frame_i, fid)
+        else:
+            self._frame_i += 1
+            fid = self._frame_i
         g = _gray(frame)
         self.ref_change_reason = ""
+        self.candidate_promotion_reason = ""
         attempts = 0
         breakdown: Dict[str, float] = {}
         cand_log: List[Dict[str, Any]] = []
@@ -2277,6 +2695,7 @@ class ReferenceTracker:
         queue_age_ms = self._capture_age_ms(capture_t, t_proc0)
         deadline_exceeded = False
         immediate_reason = self.immediate_local_reason if self.force_immediate_local else ""
+        self._expire_soft_candidate_if_needed(capture_t)
 
         # Fill quality on the matching camera-buffer entry (submitted earlier, no match yet).
         self._fill_camera_buffer_quality(g, capture_t, frame_id=fid)
@@ -2677,15 +3096,30 @@ class ReferenceTracker:
                     selected_ref = rec.frame_id
                     pose_base = rec.pose_from_origin
                     ref_linked = True
-                    # Proactive rekey onto this linked frame before adopting current image.
-                    self.current_ref_gray = rec.gray.copy()
-                    self.current_ref_id = rec.frame_id
-                    self.current_ref_t = rec.capture_t
-                    self.pose_to_origin = rec.pose_from_origin
-                    self.current_ref_linked = True
-                    self.soft_rekeys += 1
-                    self.ref_change_reason = f"proactive_rekey_frame_{rec.frame_id}"
+                    # Proactive rekey onto a *proven* linked history frame (not an unvalidated current).
+                    self._set_primary_proven(
+                        gray=rec.gray,
+                        frame_id=rec.frame_id,
+                        capture_t=rec.capture_t,
+                        pose_to_origin=rec.pose_from_origin,
+                        reason=f"proactive_rekey_frame_{rec.frame_id}",
+                        stash_backup=True,
+                        bump_soft_rekey=True,
+                    )
+                    self._clear_soft_candidate("cleared_for_history_rekey", count_reject=False)
                     break
+
+        # --- 2b) Proven backup LK when primary/history still weak ---
+        if (not self._hit_usable(hit)) and not self.absolute_skipped_due_to_budget:
+            h_b, sel_b, pose_b = self._try_backup_lk(g, abs_deadline, cand_log, breakdown)
+            if self._hit_usable(h_b):
+                hit = h_b
+                method = "backup_lk"
+                recovered = True
+                selected_ref = sel_b
+                pose_base = pose_b
+                ref_linked = True
+                self._clear_soft_candidate("cleared_for_backup_recovery", count_reject=False)
 
         # --- 3) Wide matching: live path skips (unbounded OpenCV). Offline replay may run it. ---
         if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
@@ -3105,7 +3539,7 @@ class ReferenceTracker:
         )
         self._annotate_local_fields(m, capture_t, abs_ok=abs_recovery_success)
 
-        # Soft rekey onto current frame when LK absolute is healthy but thinning / moving.
+        # Soft rekey: nominate a probationary CANDIDATE instead of replacing PRIMARY.
         # Never soft-rekey onto wide-only matches. Never treat soft-rekey as a LOCAL origin.
         large_motion = abs(local_pose.tx) > 25.0 or abs(local_pose.ty) > 25.0
         if (
@@ -3113,19 +3547,39 @@ class ReferenceTracker:
             and composed is not None
             and conf_track >= self.degraded_conf
             and not hit.get("wide")
+            and method in ("current_ref", "current_lk", "history_lk", "backup_lk")
+            and selected_ref == self.current_ref_id
             and (hit["n"] < self.soft_rekey_below or large_motion)
         ):
-            self.pose_to_origin = composed
-            self.current_ref_gray = g.copy()
-            self.current_ref_id = fid
-            self.current_ref_t = capture_t
-            self.current_ref_linked = True
-            self.chain_depth += 1
-            self.chain_uncertainty = min(MAX_CHAIN_UNCERTAINTY, self.chain_uncertainty + step_u)
-            self.soft_rekeys += 1
-            self.ref_change_reason = (
-                "soft_rekey_thin_inliers" if hit["n"] < self.soft_rekey_below else "soft_rekey_large_motion"
+            nom_reason = (
+                "soft_rekey_thin_inliers"
+                if hit["n"] < self.soft_rekey_below
+                else "soft_rekey_large_motion"
             )
+            self._nominate_soft_candidate(
+                fid=fid,
+                capture_t=capture_t,
+                gray=g,
+                composed=composed,
+                hit=hit,
+                reason=nom_reason,
+            )
+
+        # Validate pending soft-rekey candidate against this later frame (budget permitting).
+        if absolute and composed is not None and not hit.get("wide"):
+            self._validate_soft_candidate(
+                g,
+                fid,
+                capture_t,
+                primary_hit=hit if selected_ref == self.current_ref_id else None,
+                primary_composed=composed if selected_ref == self.current_ref_id else None,
+                budget_deadline=abs_deadline,
+                cand_log=cand_log,
+                breakdown=breakdown,
+            )
+            # Measurement still reflects the primary match; role IDs refreshed via freshness annotate.
+            m.reference_change_reason = self.ref_change_reason
+            self._annotate_reference_roles(m, capture_t)
 
         self.history.append(
             FrameRecord(
@@ -3181,15 +3635,18 @@ class ReferenceTracker:
                 ok_q, why = self._absolute_quality_ok(hit, 0.0)
                 cand_log[-1]["decision"] = why
                 if ok_q:
-                    self.current_ref_gray = self.origin_gray.copy()
-                    self.current_ref_id = self.origin_id
-                    self.current_ref_t = self.origin_t
-                    self.pose_to_origin = SimilarityPose()
-                    self.linked_to_origin = True
-                    self.current_ref_linked = True
+                    self._set_primary_proven(
+                        gray=self.origin_gray,
+                        frame_id=self.origin_id,
+                        capture_t=self.origin_t,
+                        pose_to_origin=SimilarityPose(),
+                        reason="relocalize_via_origin",
+                        stash_backup=True,
+                        bump_soft_rekey=False,
+                    )
                     self.chain_depth = 0
                     self.chain_uncertainty = 0.0
-                    self.ref_change_reason = "relocalize_via_origin"
+                    self._clear_soft_candidate("cleared_for_origin_reloc", count_reject=False)
                     return hit, "origin_relocalize", False, attempts, self.origin_id, SimilarityPose()
         elif origin_is_current:
             self._log_attempt(
@@ -3232,13 +3689,16 @@ class ReferenceTracker:
                 cand_log[-1]["decision"] = why
                 if not ok_q:
                     continue
-                self.current_ref_gray = rec.gray.copy()
-                self.current_ref_id = rec.frame_id
-                self.current_ref_t = rec.capture_t
-                self.pose_to_origin = rec.pose_from_origin
-                self.linked_to_origin = True
-                self.current_ref_linked = True
-                self.ref_change_reason = f"relocalize_via_frame_{rec.frame_id}"
+                self._set_primary_proven(
+                    gray=rec.gray,
+                    frame_id=rec.frame_id,
+                    capture_t=rec.capture_t,
+                    pose_to_origin=rec.pose_from_origin,
+                    reason=f"relocalize_via_frame_{rec.frame_id}",
+                    stash_backup=True,
+                    bump_soft_rekey=False,
+                )
+                self._clear_soft_candidate("cleared_for_history_reloc", count_reject=False)
                 return hit, "history_relocalize", False, attempts, rec.frame_id, rec.pose_from_origin
             self.ref_change_reason = f"relative_only_via_frame_{rec.frame_id}"
             cand_log[-1]["decision"] = "accept_relative_only"
@@ -3252,6 +3712,10 @@ class ReferenceTracker:
             self.current_ref_gray = None
             self.linked_to_origin = False
             self.current_ref_linked = False
+            self.backup_ref_gray = None
+            self.backup_ref_id = -1
+            self.backup_ref_linked = False
+            self._clear_soft_candidate("origin_cleared", count_reject=False)
             self.state = TrackingState.WAITING_FOR_REFERENCE
             self.state_reason = "origin_cleared"
 
@@ -3278,19 +3742,25 @@ class ReferenceTracker:
 class LatestFrameQueue:
     def __init__(self):
         self._lock = threading.Lock()
-        self._item: Optional[Tuple[int, float, np.ndarray]] = None
+        self._item: Optional[Tuple[int, float, np.ndarray, Optional[int]]] = None
         self._seq = 0
         self.dropped = 0
 
-    def push(self, frame: np.ndarray, capture_t: float) -> int:
+    def push(
+        self,
+        frame: np.ndarray,
+        capture_t: float,
+        *,
+        camera_frame_id: Optional[int] = None,
+    ) -> int:
         with self._lock:
             if self._item is not None:
                 self.dropped += 1
             self._seq += 1
-            self._item = (self._seq, capture_t, frame.copy())
+            self._item = (self._seq, capture_t, frame.copy(), camera_frame_id)
             return self._seq
 
-    def take(self) -> Optional[Tuple[int, float, np.ndarray]]:
+    def take(self) -> Optional[Tuple[int, float, np.ndarray, Optional[int]]]:
         with self._lock:
             item = self._item
             self._item = None
@@ -3315,6 +3785,7 @@ class VisionWorker:
         self._thread = threading.Thread(target=self._loop, name="wall_hover_vision", daemon=True)
         self._error: Optional[str] = None
         self._error_traceback: Optional[str] = None
+        self.frames_consumed = 0
 
     def start(self) -> None:
         self._thread.start()
@@ -3324,15 +3795,21 @@ class VisionWorker:
         self._stop.set()
         self._thread.join(timeout=join_timeout)
 
-    def submit(self, frame: np.ndarray, capture_t: Optional[float] = None) -> int:
+    def submit(
+        self,
+        frame: np.ndarray,
+        capture_t: Optional[float] = None,
+        *,
+        camera_frame_id: Optional[int] = None,
+    ) -> int:
         """Enqueue latest frame only (non-blocking). Dropped frames are counted as skipped."""
         t = time.monotonic() if capture_t is None else float(capture_t)
         # Lightweight buffer ingest without matching (copy + quality metrics).
         try:
-            self.tracker.ingest_camera_frame(frame, t)
+            self.tracker.ingest_camera_frame(frame, t, camera_frame_id=camera_frame_id)
         except Exception:
             pass
-        seq = self.queue.push(frame, t)
+        seq = self.queue.push(frame, t, camera_frame_id=camera_frame_id)
         skipped = self.queue.drain_dropped()
         if skipped:
             self.tracker.camera_buffer.note_skipped(skipped)
@@ -3360,10 +3837,21 @@ class VisionWorker:
         """Full traceback from a crashed vision worker (diagnostics / flight log)."""
         return self._error_traceback
 
-    def lock_origin(self, frame: np.ndarray, capture_t: float) -> Tuple[bool, int]:
+    def lock_origin(
+        self,
+        frame: np.ndarray,
+        capture_t: float,
+        *,
+        camera_frame_id: Optional[int] = None,
+    ) -> Tuple[bool, int]:
         """Synchronized with worker: pause processing overwrite during lock."""
         with self.tracker._lock:
-            ok, n, m = self.tracker.lock_origin(frame, capture_t)
+            if camera_frame_id is not None:
+                self.tracker._camera_id_hint = int(camera_frame_id)
+            try:
+                ok, n, m = self.tracker.lock_origin(frame, capture_t)
+            finally:
+                self.tracker._camera_id_hint = None
             snap = self.tracker._snap(m)
         with self._lock:
             self._latest = snap
@@ -3377,13 +3865,16 @@ class VisionWorker:
                 if item is None:
                     time.sleep(0.001)
                     continue
-                _seq, capture_t, frame = item
+                _seq, capture_t, frame, cam_id = item
+                self.frames_consumed += 1
                 # Skip processing if origin not ready — avoid overwriting failed lock
                 if not self.tracker.has_origin():
                     continue
                 with self.tracker._lock:
                     gen = self.tracker.origin_generation
-                snap = self.tracker.process_frame(frame, capture_t)
+                snap = self.tracker.process_frame(
+                    frame, capture_t, camera_frame_id=cam_id
+                )
                 # Discard if lock_origin ran (failed or new) while we processed.
                 with self.tracker._lock:
                     still = self.tracker.origin_generation == gen and self.tracker.origin_ok

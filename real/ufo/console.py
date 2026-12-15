@@ -951,6 +951,31 @@ class H(BaseHTTPRequestHandler):
                 pass
         elif self.path == "/calibration":
             self._send(200, json.dumps(calibration_public_state(), ensure_ascii=False).encode("utf-8"))
+        elif self.path == "/decisions":
+            self.send_response(302)
+            self.send_header("Location", "/?decisions")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/dec/runs":
+            import decisions
+            self._send(200, json.dumps(decisions.runs(load_runs), ensure_ascii=False).encode("utf-8"))
+        elif self.path.startswith("/dec/data"):
+            import decisions
+            from urllib.parse import parse_qs, urlparse
+            rid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
+            run = next((r for r in decisions.runs(load_runs) if r["id"] == rid), None)
+            if run is None:
+                self.send_error(404)
+                return
+            self._send(200, json.dumps(decisions.data(run), ensure_ascii=False).encode("utf-8"))
+        elif self.path.startswith("/frames/"):
+            # Serve saved decision/reference frames for the decisions viewer.
+            rel = self.path[len("/frames/"):].split("?")[0]
+            path = os.path.join(HERE, "results", *rel.split("/"))
+            if ".." in rel.split("/") or not os.path.isfile(path):
+                self.send_error(404)
+                return
+            self._send(200, open(path, "rb").read(), "image/jpeg")
         else:
             self.send_error(404)
 

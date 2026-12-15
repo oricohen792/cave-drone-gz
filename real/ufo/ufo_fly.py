@@ -404,28 +404,143 @@ class Drone:
             pass
 
 
+class CameraSnapshot:
+    """One decoded RTSP frame: id + monotonic decode time + image (acquisition thread only)."""
+
+    __slots__ = (
+        "frame_id",
+        "decode_t",
+        "image",
+        "read_duration_ms",
+        "interframe_ms",
+    )
+
+    def __init__(self, frame_id, decode_t, image, read_duration_ms, interframe_ms):
+        self.frame_id = int(frame_id)
+        self.decode_t = float(decode_t)
+        self.image = image
+        self.read_duration_ms = float(read_duration_ms)
+        self.interframe_ms = float(interframe_ms)
+
+
 class Video:
+    """Continuous RTSP reader. No artificial sleep between successful reads.
+
+    Publishes the newest frame only (latest-wins). Web preview / relay sleeps are
+    independent consumers and must never gate this loop.
+    """
+
     def __init__(self):
         self.frame, self.fps, self.stop = None, 0.0, threading.Event()
-        threading.Thread(target=self._loop, daemon=True).start()
+        self._lock = threading.Lock()
+        self._latest = None  # CameraSnapshot
+        self._frame_id = 0
+        self._last_decode_t = None
+        self._consumed_id = 0
+        self.frames_decoded = 0
+        self.frames_overwritten = 0
+        self._interframe_ms = deque(maxlen=120)
+        self._read_ms = deque(maxlen=120)
+        threading.Thread(target=self._loop, daemon=True, name="ufo_video").start()
+
+    def latest_snapshot(self):
+        with self._lock:
+            return self._latest
+
+    def take_if_newer(self, last_id=0):
+        """Return latest snapshot if frame_id > last_id; mark it consumed for overwrite stats."""
+        with self._lock:
+            snap = self._latest
+            if snap is None or snap.frame_id <= int(last_id):
+                return None
+            self._consumed_id = max(self._consumed_id, snap.frame_id)
+            return snap
+
+    def camera_stats(self):
+        with self._lock:
+            intervals = list(self._interframe_ms)
+            reads = list(self._read_ms)
+            fps = float(self.fps)
+            decoded = int(self.frames_decoded)
+            overwritten = int(self.frames_overwritten)
+            latest = self._latest
+        def _pct(xs, p):
+            if not xs:
+                return None
+            ys = sorted(xs)
+            i = min(len(ys) - 1, max(0, int(round((p / 100.0) * (len(ys) - 1)))))
+            return ys[i]
+        below_50 = (
+            100.0 * sum(1 for v in intervals if v < 50.0) / len(intervals) if intervals else None
+        )
+        above_100 = (
+            100.0 * sum(1 for v in intervals if v > 100.0) / len(intervals) if intervals else None
+        )
+        return {
+            "camera_fps_rolling": fps,
+            "camera_frames_decoded": decoded,
+            "camera_frames_overwritten": overwritten,
+            "camera_interframe_ms_median": _pct(intervals, 50),
+            "camera_interframe_ms_p95": _pct(intervals, 95),
+            "camera_interframe_ms_max": max(intervals) if intervals else None,
+            "camera_interframe_pct_below_50ms": below_50,
+            "camera_interframe_pct_above_100ms": above_100,
+            "camera_read_duration_ms_median": _pct(reads, 50),
+            "camera_latest_frame_id": None if latest is None else int(latest.frame_id),
+            "camera_latest_decode_t": None if latest is None else float(latest.decode_t),
+        }
+
+    def _publish(self, image, decode_t, read_duration_ms, interframe_ms):
+        with self._lock:
+            if self._latest is not None and self._latest.frame_id > self._consumed_id:
+                self.frames_overwritten += 1
+            self._frame_id += 1
+            snap = CameraSnapshot(
+                self._frame_id, decode_t, image, read_duration_ms, interframe_ms
+            )
+            self._latest = snap
+            self.frame = image  # compat for console preview / legacy readers
+            self.frames_decoded += 1
+            if interframe_ms == interframe_ms and interframe_ms > 0:
+                self._interframe_ms.append(float(interframe_ms))
+            self._read_ms.append(float(read_duration_ms))
+            return snap
 
     def _loop(self):
         while not self.stop.is_set():
             cap = cv2.VideoCapture(RTSP, cv2.CAP_FFMPEG)
+            try:
+                # Prefer a tiny decode buffer when the backend honors it (not all do).
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
             n, t0 = 0, time.time()
             while cap.isOpened() and not self.stop.is_set():
+                t_read0 = time.monotonic()
                 ok, f = cap.read()
+                t_read1 = time.monotonic()
                 if not ok:
                     break
                 # the camera sensor is mounted on its side: the raw 240x320 picture is the scene turned 90 degrees
                 # counter-clockwise (a TV standing on a cabinet shows up left of it). Turn it upright ONCE here, so
                 # the display, the recording and the vision hold all use true up/down/left/right.
-                self.frame = cv2.rotate(f, cv2.ROTATE_90_CLOCKWISE)
+                image = cv2.rotate(f, cv2.ROTATE_90_CLOCKWISE)
+                decode_t = t_read1  # arrival after decode; sensor PTS unavailable on this RTSP
+                inter = 0.0
+                if self._last_decode_t is not None:
+                    inter = 1000.0 * max(0.0, decode_t - self._last_decode_t)
+                self._last_decode_t = decode_t
+                self._publish(
+                    image,
+                    decode_t,
+                    1000.0 * max(0.0, t_read1 - t_read0),
+                    inter,
+                )
                 n += 1
                 if time.time() - t0 > 1:
                     self.fps, n, t0 = n / (time.time() - t0), 0, time.time()
             cap.release()
-            time.sleep(0.5)
+            time.sleep(0.5)  # reconnect backoff only; never sleep between successful reads
 
 
 def main():
