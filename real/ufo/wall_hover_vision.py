@@ -6,13 +6,14 @@ Never invents ok measurements. Origin lock requires enough features.
 from __future__ import annotations
 
 import importlib.util
+import math
 import queue
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -63,6 +64,12 @@ LOCAL_ABS_RECOVERY_INTERVAL_S = 0.40
 LOCAL_ABS_RELOC_BUDGET_MS = 25.0
 LOCAL_MATCH_BUDGET_MS = 45.0
 LOCAL_ABS_RECOVERY_STREAK = 2
+# Candidate lifecycle: age limits, failed-ID exclusion, recency scoring.
+LOCAL_MAX_CANDIDATE_AGE_MS = 250.0
+LOCAL_MAX_PENDING_AGE_MS = 500.0
+LOCAL_RECENCY_DECAY_MS = 150.0
+LOCAL_FAILED_CANDIDATE_MAX = 32
+LOCAL_MAX_VALIDATE_TRIES_PER_FRAME = 2  # primary + one optional retry after failure
 # Recovery-mode budgets: LOCAL reserved first; unused LOCAL may feed absolute recovery.
 RECOVERY_TOTAL_BUDGET_MS = 45.0
 LOCAL_RESERVED_BUDGET_MS = 25.0
@@ -198,6 +205,19 @@ class Measurement:
     local_processed_before_absolute: bool = False
     slowest_matching_operation: str = ""
     slowest_matching_operation_ms: Optional[float] = None
+    # Candidate lifecycle / episode diagnostics.
+    local_recovery_episode_id: int = 0
+    local_loss_start_time: Optional[float] = None
+    local_candidate_quality_score: Optional[float] = None
+    local_candidate_recency_weight: Optional[float] = None
+    local_candidate_final_score: Optional[float] = None
+    local_eligible_candidate_count: int = 0
+    local_expired_candidate_count: int = 0
+    local_failed_candidate_count: int = 0
+    local_candidate_from_current_episode: bool = False
+    local_pending_age_ms: Optional[float] = None
+    local_validation_attempted: bool = False
+    local_immediate_validation: bool = False
 
     @property
     def processing_duration_ms(self) -> float:
@@ -251,7 +271,7 @@ class LocalCandidate:
     gray: np.ndarray
     sharpness: float
     feature_count: int
-    score: float
+    score: float  # quality-only score (no recency)
 
 
 @dataclass
@@ -481,6 +501,11 @@ class ReferenceTracker:
 
         # Independent local reference (orthogonal to soft-rekey / origin chain).
         self.local_candidates: Deque[LocalCandidate] = deque(maxlen=LOCAL_CANDIDATE_BUFFER)
+        self.local_failed_candidate_ids: Deque[int] = deque(maxlen=LOCAL_FAILED_CANDIDATE_MAX)
+        self.local_failed_candidate_set: Set[int] = set()
+        self.local_recovery_episode_id: int = 0
+        self.local_loss_start_capture_t: Optional[float] = None
+        self.local_recovery_active: bool = False
         self.local_active = False
         self.local_ref_gray: Optional[np.ndarray] = None
         self.local_ref_id: int = -1
@@ -494,7 +519,16 @@ class ReferenceTracker:
         self.local_rejection_reason: str = ""
         self.local_rejection_value: Optional[float] = None
         self.local_rejection_threshold: Optional[float] = None
-        self.local_candidate_score: Optional[float] = None
+        self.local_candidate_score: Optional[float] = None  # selected quality score
+        self.local_candidate_quality_score: Optional[float] = None
+        self.local_candidate_recency_weight: Optional[float] = None
+        self.local_candidate_final_score: Optional[float] = None
+        self.local_eligible_candidate_count: int = 0
+        self.local_expired_candidate_count: int = 0
+        self.local_candidate_from_current_episode: bool = False
+        self.local_pending_age_ms: Optional[float] = None
+        self.local_validation_attempted: bool = False
+        self.local_immediate_validation: bool = False
         self.local_acquisition_state: str = "NOT_NEEDED"
         self.local_acquisition_attempted: bool = False
         self.local_acquisition_attempt_count: int = 0
@@ -841,6 +875,12 @@ class ReferenceTracker:
                 "rejection_reason_histogram": dict(self.diag_rejection_hist),
                 "diagnostic_images_dropped": int(self.diag_images_dropped),
                 "diagnostic_events_dropped": int(self.diag_events_dropped),
+                "local_recovery_episode_id": int(self.local_recovery_episode_id),
+                "local_expired_candidate_count": int(self.local_expired_candidate_count),
+                "local_failed_candidate_count": len(self.local_failed_candidate_set),
+                "local_max_candidate_age_ms": float(LOCAL_MAX_CANDIDATE_AGE_MS),
+                "local_max_pending_age_ms": float(LOCAL_MAX_PENDING_AGE_MS),
+                "local_recency_decay_ms": float(LOCAL_RECENCY_DECAY_MS),
                 "ms_abs_loss_to_first_local_attempt": (
                     None
                     if t_loss is None or t_attempt is None
@@ -932,6 +972,170 @@ class ReferenceTracker:
         else:
             self.local_acquisition_state = "NOT_NEEDED"
 
+    def _start_recovery_episode(self, loss_capture_t: float) -> None:
+        """Begin a fresh tracking-loss recovery episode (does not inherit prior pending state)."""
+        self.local_recovery_episode_id += 1
+        self.local_loss_start_capture_t = float(loss_capture_t)
+        self.local_recovery_active = True
+        self.local_pending = None
+        self.local_pending_last_fid = -1
+        self.local_validation_streak = 0
+        self._clear_failed_candidates()
+        self._clear_selected_candidate_diag()
+        self.local_expired_candidate_count = 0
+        self._queue_local_event(
+            {
+                "event": "local_recovery_episode_start",
+                "t_mono": time.monotonic(),
+                "episode_id": self.local_recovery_episode_id,
+                "loss_start_capture_t": self.local_loss_start_capture_t,
+            }
+        )
+
+    def _end_recovery_episode(self, *, reason: str) -> None:
+        """End recovery episode after absolute restore; clear pending/exclusions."""
+        if not self.local_recovery_active and self.local_pending is None and not self.local_failed_candidate_set:
+            self.local_pending = None
+            self.local_pending_last_fid = -1
+            self.local_validation_streak = 0
+            return
+        ep = self.local_recovery_episode_id
+        self.local_recovery_active = False
+        self.local_pending = None
+        self.local_pending_last_fid = -1
+        self.local_validation_streak = 0
+        self._clear_failed_candidates()
+        self._clear_selected_candidate_diag()
+        self.local_pending_age_ms = None
+        self._queue_local_event(
+            {
+                "event": "local_recovery_episode_end",
+                "t_mono": time.monotonic(),
+                "episode_id": ep,
+                "reason": reason,
+            }
+        )
+
+    def _clear_failed_candidates(self) -> None:
+        self.local_failed_candidate_ids.clear()
+        self.local_failed_candidate_set.clear()
+
+    def _clear_selected_candidate_diag(self) -> None:
+        self.local_candidate_score = None
+        self.local_candidate_quality_score = None
+        self.local_candidate_recency_weight = None
+        self.local_candidate_final_score = None
+        self.local_candidate_frame_id = -1
+        self.local_candidate_age_ms = None
+        self.local_candidate_sharpness = None
+        self.local_candidate_feature_count = None
+        self.local_candidate_spatial_coverage = None
+        self.local_candidate_from_current_episode = False
+        self.local_eligible_candidate_count = 0
+
+    def _blacklist_failed_candidate(self, frame_id: int) -> None:
+        if frame_id < 0:
+            return
+        if frame_id in self.local_failed_candidate_set:
+            return
+        if len(self.local_failed_candidate_ids) >= LOCAL_FAILED_CANDIDATE_MAX:
+            old = self.local_failed_candidate_ids.popleft()
+            self.local_failed_candidate_set.discard(old)
+        self.local_failed_candidate_ids.append(frame_id)
+        self.local_failed_candidate_set.add(frame_id)
+        self.local_candidates = deque(
+            (c for c in self.local_candidates if c.frame_id != frame_id),
+            maxlen=LOCAL_CANDIDATE_BUFFER,
+        )
+        self._queue_local_event(
+            {
+                "event": "local_candidate_failed",
+                "t_mono": time.monotonic(),
+                "episode_id": self.local_recovery_episode_id,
+                "frame_id": frame_id,
+            }
+        )
+
+    def _candidate_age_ms(self, cand: LocalCandidate, now_capture_t: float) -> float:
+        return 1000.0 * max(0.0, float(now_capture_t) - float(cand.capture_t))
+
+    def _recency_weight(self, age_ms: float) -> float:
+        return float(math.exp(-max(0.0, age_ms) / float(LOCAL_RECENCY_DECAY_MS)))
+
+    def _prune_expired_candidates(self, now_capture_t: float) -> int:
+        """Remove candidates older than LOCAL_MAX_CANDIDATE_AGE_MS. Returns expired count."""
+        kept: List[LocalCandidate] = []
+        expired = 0
+        for c in self.local_candidates:
+            age = self._candidate_age_ms(c, now_capture_t)
+            if age > LOCAL_MAX_CANDIDATE_AGE_MS:
+                expired += 1
+            else:
+                kept.append(c)
+        if expired:
+            self.local_candidates = deque(kept, maxlen=LOCAL_CANDIDATE_BUFFER)
+            self.local_expired_candidate_count += expired
+            self._queue_local_event(
+                {
+                    "event": "local_candidates_expired",
+                    "t_mono": time.monotonic(),
+                    "episode_id": self.local_recovery_episode_id,
+                    "expired_count": expired,
+                    "now_capture_t": now_capture_t,
+                }
+            )
+        return expired
+
+    def _expire_pending_if_needed(self, now_capture_t: float) -> bool:
+        """Expire pending candidate that is too old. Returns True if expired."""
+        pending = self.local_pending
+        if pending is None:
+            self.local_pending_age_ms = None
+            return False
+        age = self._candidate_age_ms(pending, now_capture_t)
+        self.local_pending_age_ms = age
+        if age <= LOCAL_MAX_PENDING_AGE_MS:
+            return False
+        self.local_pending = None
+        self.local_pending_last_fid = -1
+        self.local_validation_streak = 0
+        self.local_acquisition_state = "SEARCHING"
+        self._note_rejection("pending_candidate_expired", age, float(LOCAL_MAX_PENDING_AGE_MS))
+        self._queue_local_event(
+            {
+                "event": "local_pending_expired",
+                "t_mono": time.monotonic(),
+                "episode_id": self.local_recovery_episode_id,
+                "frame_id": pending.frame_id,
+                "age_ms": age,
+            }
+        )
+        return True
+
+    def _set_selected_candidate_diag(
+        self,
+        cand: LocalCandidate,
+        now_capture_t: float,
+        *,
+        quality: float,
+        recency: float,
+        final: float,
+    ) -> None:
+        age = self._candidate_age_ms(cand, now_capture_t)
+        self.local_candidate_frame_id = cand.frame_id
+        self.local_candidate_age_ms = age
+        self.local_candidate_sharpness = cand.sharpness
+        self.local_candidate_feature_count = cand.feature_count
+        self.local_candidate_score = quality
+        self.local_candidate_quality_score = quality
+        self.local_candidate_recency_weight = recency
+        self.local_candidate_final_score = final
+        loss_t = self.local_loss_start_capture_t
+        self.local_candidate_from_current_episode = bool(
+            loss_t is not None and cand.capture_t >= float(loss_t) - 1e-9
+        )
+        self.local_pending_age_ms = age
+
     def _time_since_absolute_ms(self, capture_t: float) -> float:
         if self.last_absolute_capture_t is None:
             return float("inf")
@@ -943,6 +1147,7 @@ class ReferenceTracker:
         return 1000.0 * max(0.0, capture_t - self.last_usable_visual_capture_t)
 
     def _push_candidate(self, fid: int, capture_t: float, gray: np.ndarray) -> LocalCandidate:
+        """Buffer a frame as a possible LOCAL reference. Does not overwrite selection diags."""
         sharp = image_sharpness(gray)
         n_feat = count_features(gray)
         score = score_reference_candidate(sharpness=sharp, feature_count=n_feat)
@@ -955,34 +1160,122 @@ class ReferenceTracker:
             score=score,
         )
         self.diag_candidates_evaluated += 1
+        self._prune_expired_candidates(capture_t)
         # Reject obvious blur / empty frames from the buffer.
         if sharp >= LOCAL_MIN_SHARPNESS * 0.5 and n_feat >= max(8, LOCAL_MIN_FEATURES // 2):
-            self.local_candidates.append(cand)
-        self.local_candidate_score = score
+            if fid not in self.local_failed_candidate_set:
+                self.local_candidates.append(cand)
         return cand
 
     def _best_local_candidate(
-        self, *, exclude_id: int = -1
-    ) -> Tuple[Optional[LocalCandidate], str, Optional[float], Optional[float]]:
-        """Return (candidate, reject_reason, value, threshold)."""
-        if not self.local_candidates:
-            return None, "no_candidate", 0.0, 1.0
+        self,
+        *,
+        exclude_id: int = -1,
+        now_capture_t: float,
+        allow_current_as_pending: bool = True,
+        current_cand: Optional[LocalCandidate] = None,
+    ) -> Tuple[Optional[LocalCandidate], str, Optional[float], Optional[float], float, float, float]:
+        """Return (candidate, reject_reason, value, threshold, quality, recency, final).
+
+        Prefers recent post-loss candidates. Never returns a failed or aged-out ID.
+        """
+        self._prune_expired_candidates(now_capture_t)
         best = None
-        best_reject = ("no_candidate", None, None)
-        for c in self.local_candidates:
+        best_quality = 0.0
+        best_recency = 0.0
+        best_final = -1.0
+        eligible = 0
+        saw_old = False
+        saw_pre_episode = False
+        saw_failed = False
+        saw_quality_fail = False
+        quality_reject = ("no_eligible_candidate", None, None)
+        loss_t = self.local_loss_start_capture_t
+
+        def _consider(c: LocalCandidate) -> None:
+            nonlocal best, best_quality, best_recency, best_final, eligible
+            nonlocal saw_old, saw_pre_episode, saw_failed, saw_quality_fail, quality_reject
             if c.frame_id == exclude_id:
-                continue
+                return
+            if c.frame_id in self.local_failed_candidate_set:
+                saw_failed = True
+                return
+            age = self._candidate_age_ms(c, now_capture_t)
+            if age > LOCAL_MAX_CANDIDATE_AGE_MS:
+                saw_old = True
+                return
+            if loss_t is not None and c.capture_t < float(loss_t) - 1e-9:
+                saw_pre_episode = True
+                return
             if c.sharpness < LOCAL_MIN_SHARPNESS:
-                best_reject = ("insufficient_sharpness", c.sharpness, LOCAL_MIN_SHARPNESS)
-                continue
+                saw_quality_fail = True
+                quality_reject = ("insufficient_sharpness", c.sharpness, LOCAL_MIN_SHARPNESS)
+                return
             if c.feature_count < LOCAL_MIN_FEATURES:
-                best_reject = ("insufficient_features", float(c.feature_count), float(LOCAL_MIN_FEATURES))
-                continue
-            if best is None or c.score > best.score:
+                saw_quality_fail = True
+                quality_reject = (
+                    "insufficient_features",
+                    float(c.feature_count),
+                    float(LOCAL_MIN_FEATURES),
+                )
+                return
+            eligible += 1
+            recency = self._recency_weight(age)
+            final = float(c.score) * recency
+            better = False
+            if best is None:
+                better = True
+            elif final > best_final + 1e-9:
+                better = True
+            elif abs(final - best_final) <= 1e-9 and c.capture_t > best.capture_t:
+                better = True
+            if better:
                 best = c
-        if best is None:
-            return None, best_reject[0], best_reject[1], best_reject[2]
-        return best, "", None, None
+                best_quality = float(c.score)
+                best_recency = recency
+                best_final = final
+
+        for c in self.local_candidates:
+            _consider(c)
+
+        self.local_eligible_candidate_count = eligible
+
+        if best is not None:
+            return best, "", None, None, best_quality, best_recency, best_final
+
+        # No prior eligible candidate: optionally park the current frame as pending
+        # for validation against a *subsequent* distinct frame (never against itself).
+        if (
+            allow_current_as_pending
+            and current_cand is not None
+            and current_cand.frame_id == exclude_id
+            and current_cand.frame_id not in self.local_failed_candidate_set
+            and current_cand.sharpness >= LOCAL_MIN_SHARPNESS
+            and current_cand.feature_count >= LOCAL_MIN_FEATURES
+        ):
+            # Age of current vs itself is 0 — eligible as pending seed only.
+            recency = 1.0
+            return (
+                current_cand,
+                "",
+                None,
+                None,
+                float(current_cand.score),
+                recency,
+                float(current_cand.score),
+            )
+
+        if saw_old and not saw_pre_episode and not saw_failed and not saw_quality_fail:
+            return None, "candidate_too_old", float(LOCAL_MAX_CANDIDATE_AGE_MS), float(LOCAL_MAX_CANDIDATE_AGE_MS), 0.0, 0.0, 0.0
+        if saw_pre_episode and not saw_failed and not saw_quality_fail:
+            return None, "candidate_precedes_current_episode", None, None, 0.0, 0.0, 0.0
+        if saw_failed and not saw_quality_fail:
+            return None, "candidate_previously_failed", None, None, 0.0, 0.0, 0.0
+        if saw_quality_fail:
+            return None, quality_reject[0], quality_reject[1], quality_reject[2], 0.0, 0.0, 0.0
+        if not self.local_candidates:
+            return None, "no_recent_candidate", 0.0, 1.0, 0.0, 0.0, 0.0
+        return None, "no_eligible_candidate", 0.0, 1.0, 0.0, 0.0, 0.0
 
     def _local_hit_ok(
         self, hit: Optional[Dict[str, Any]]
@@ -1068,8 +1361,9 @@ class ReferenceTracker:
             }
         )
 
-    def _try_advance_local_acquisition(
+    def _validate_pending_against_frame(
         self,
+        pending: LocalCandidate,
         g: np.ndarray,
         fid: int,
         capture_t: float,
@@ -1077,83 +1371,46 @@ class ReferenceTracker:
         budget_deadline: float,
         cand_log: List[Dict[str, Any]],
         breakdown: Dict[str, float],
-    ) -> Tuple[Optional[Dict[str, Any]], int]:
-        """Validate a buffered candidate against subsequent frames; accept independent local ref.
+        *,
+        immediate: bool,
+    ) -> Tuple[Optional[Dict[str, Any]], int, str]:
+        """Run one validation match of pending vs current frame.
 
-        Budget-skipped work is NOT counted as an executed acquisition/validation attempt.
+        Returns (hit_or_none, match_attempts, status) where status is:
+        ok | failed | budget_skip | need_distinct_frame
         """
-        attempts = 0
-
-        if not self._budget_remaining(budget_deadline):
-            self.local_acquisition_state = "BLOCKED_BY_BUDGET"
-            self.local_skipped_due_to_budget = True
-            self.diag_budget_skips += 1
-            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
-            return None, 0
-
-        if self.local_reset_count >= LOCAL_MAX_RESETS:
-            self.local_acquisition_state = "BLOCKED_BY_RESET_LIMIT"
-            self._note_rejection("maximum_resets_reached", float(self.local_reset_count), float(LOCAL_MAX_RESETS))
-            return None, 0
-        if self.local_last_reset_t > 0 and (time.monotonic() - self.local_last_reset_t) < LOCAL_MIN_RESET_INTERVAL_S:
-            self.local_acquisition_state = "BLOCKED_BY_RESET_INTERVAL"
-            age = time.monotonic() - self.local_last_reset_t
-            self._note_rejection("minimum_reset_interval", age, LOCAL_MIN_RESET_INTERVAL_S)
-            return None, 0
-
-        if self.local_pending is None:
-            # Candidate selection executes under the LOCAL budget (not a validation match).
-            self.local_acquisition_attempted = True
-            self.local_acquisition_attempt_count += 1
-            self.diag_local_acquire_attempts += 1
-            if self.diag_t_first_local_attempt is None:
-                self.diag_t_first_local_attempt = time.monotonic()
-            t_sel0 = time.monotonic()
-            best, why, val, thr = self._best_local_candidate(exclude_id=fid)
-            self.local_candidate_selection_duration_ms = 1000.0 * (time.monotonic() - t_sel0)
-            if best is None:
-                self.local_acquisition_state = "SEARCHING"
-                self._note_rejection(why or "no_candidate", val, thr)
-                return None, 0
-            self.local_pending = best
-            self.local_validation_streak = 0
-            self.local_pending_last_fid = best.frame_id
-            self.local_candidate_score = best.score
-            self.local_candidate_frame_id = best.frame_id
-            self.local_candidate_age_ms = 1000.0 * max(0.0, capture_t - best.capture_t)
-            self.local_candidate_sharpness = best.sharpness
-            self.local_candidate_feature_count = best.feature_count
-            self.local_candidate_spatial_coverage = None
-            self.local_acquisition_state = "CANDIDATE_SELECTED"
-            self.diag_candidates_selected += 1
-            self.local_rejection_reason = ""
-            self.local_rejection_value = None
-            self.local_rejection_threshold = None
-            return None, 0
-
-        pending = self.local_pending
-        self.local_candidate_frame_id = pending.frame_id
-        self.local_candidate_score = pending.score
-        self.local_candidate_sharpness = pending.sharpness
-        self.local_candidate_feature_count = pending.feature_count
-        self.local_candidate_age_ms = 1000.0 * max(0.0, capture_t - pending.capture_t)
-        if fid == self.local_pending_last_fid:
+        if pending.frame_id == fid or fid == self.local_pending_last_fid:
             self.local_acquisition_state = "VALIDATING"
-            return None, 0  # need a distinct subsequent frame
+            return None, 0, "need_distinct_frame"
         if self._budget_left_ms(budget_deadline) < MIN_LK_BUDGET_MS:
             self.local_acquisition_state = "BLOCKED_BY_BUDGET"
             self.local_skipped_due_to_budget = True
             self.diag_budget_skips += 1
-            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
-            return None, 0
+            self._note_rejection(
+                "insufficient_validation_budget",
+                self._budget_left_ms(budget_deadline),
+                float(MIN_LK_BUDGET_MS),
+            )
+            return None, 0, "budget_skip"
 
-        # Executed validation attempt (distinct frame + budget available).
         self.local_acquisition_attempted = True
+        self.local_validation_attempted = True
+        self.local_immediate_validation = bool(immediate)
         self.local_acquisition_attempt_count += 1
         self.diag_local_acquire_attempts += 1
         self.diag_local_validation_executed += 1
         if self.diag_t_first_local_attempt is None:
             self.diag_t_first_local_attempt = time.monotonic()
+
+        age = self._candidate_age_ms(pending, capture_t)
+        recency = self._recency_weight(age)
+        self._set_selected_candidate_diag(
+            pending,
+            capture_t,
+            quality=float(pending.score),
+            recency=recency,
+            final=float(pending.score) * recency,
+        )
 
         t_v0 = time.monotonic()
         hit, a = self._try_match(
@@ -1167,47 +1424,62 @@ class ReferenceTracker:
             breakdown=breakdown,
             breakdown_key="local_validate_ms",
         )
-        self.local_validation_duration_ms = 1000.0 * (time.monotonic() - t_v0)
-        attempts += a
+        self.local_validation_duration_ms = (
+            (self.local_validation_duration_ms or 0.0) + 1000.0 * (time.monotonic() - t_v0)
+        )
         self.local_pending_last_fid = fid
         self._record_validation_metrics(hit)
         if hit is not None:
             self.local_candidate_spatial_coverage = float(hit.get("coverage", float("nan")))
-        # Match itself skipped for budget — count as skip, not a completed validation.
-        if a == 0 and hit is None and not self._budget_remaining(budget_deadline):
+
+        if a == 0 and hit is None and (
+            not self._budget_remaining(budget_deadline)
+            or self._budget_left_ms(budget_deadline) < MIN_LK_BUDGET_MS
+        ):
+            # Budget skip — do NOT blacklist the candidate.
             self.local_acquisition_state = "BLOCKED_BY_BUDGET"
             self.local_skipped_due_to_budget = True
             self.diag_budget_skips += 1
-            # Undo executed counters: match never ran.
             self.diag_local_validation_executed = max(0, self.diag_local_validation_executed - 1)
             self.local_acquisition_attempt_count = max(0, self.local_acquisition_attempt_count - 1)
             self.diag_local_acquire_attempts = max(0, self.diag_local_acquire_attempts - 1)
             self.local_acquisition_attempted = False
-            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
-            return None, 0
+            self.local_validation_attempted = False
+            self._note_rejection(
+                "insufficient_validation_budget",
+                self._budget_left_ms(budget_deadline),
+                float(MIN_LK_BUDGET_MS),
+            )
+            return None, 0, "budget_skip"
+
         ok, why, val, thr = self._local_hit_ok(hit)
         if not ok:
+            failed_id = pending.frame_id
             self.local_validation_streak = 0
             self.local_pending = None
+            self.local_pending_last_fid = -1
             self.local_acquisition_state = "VALIDATION_FAILED"
+            self._blacklist_failed_candidate(failed_id)
             self._note_rejection(
                 "validation_streak_reset" if why == "ok" else why,
                 val,
                 thr,
             )
-            # Save failing validation frame for analysis.
             self._queue_diag_image(f"local_valfail_f{fid}_t{capture_t:.2f}", g)
-            return None, attempts
+            return None, a, "failed"
+
         self.local_validation_streak += 1
-        self.diag_max_validation_streak = max(self.diag_max_validation_streak, self.local_validation_streak)
+        self.diag_max_validation_streak = max(
+            self.diag_max_validation_streak, self.local_validation_streak
+        )
         self.local_acquisition_state = "VALIDATING"
         if self.local_validation_streak < LOCAL_VALIDATE_FRAMES:
             self.local_rejection_reason = ""
             self.local_rejection_value = float(self.local_validation_streak)
             self.local_rejection_threshold = float(LOCAL_VALIDATE_FRAMES)
-            return None, attempts
+            return hit, a, "ok"
+
         self._accept_local_reference(pending, frame_bgr, g)
-        # Overlay inliers if available (best-effort; matcher may not expose points).
         if hit is not None:
             vis = g.copy()
             if vis.ndim == 2:
@@ -1223,7 +1495,165 @@ class ReferenceTracker:
                 cv2.LINE_AA,
             )
             self._queue_diag_image(f"local_inliers_f{fid}_t{capture_t:.2f}", vis)
-        return hit, attempts
+        return hit, a, "ok"
+
+    def _select_pending_candidate(
+        self,
+        fid: int,
+        capture_t: float,
+        current_cand: Optional[LocalCandidate],
+    ) -> Tuple[Optional[LocalCandidate], bool]:
+        """Select a pending LOCAL candidate. Returns (pending, is_current_seed)."""
+        t_sel0 = time.monotonic()
+        best, why, val, thr, quality, recency, final = self._best_local_candidate(
+            exclude_id=fid,
+            now_capture_t=capture_t,
+            allow_current_as_pending=True,
+            current_cand=current_cand,
+        )
+        self.local_candidate_selection_duration_ms = 1000.0 * (time.monotonic() - t_sel0)
+        if best is None:
+            self.local_acquisition_state = "SEARCHING"
+            self._note_rejection(why or "no_eligible_candidate", val, thr)
+            self._queue_local_event(
+                {
+                    "event": "local_candidate_rejected",
+                    "t_mono": time.monotonic(),
+                    "episode_id": self.local_recovery_episode_id,
+                    "reason": why or "no_eligible_candidate",
+                    "value": val,
+                    "threshold": thr,
+                }
+            )
+            return None, False
+
+        is_current_seed = best.frame_id == fid
+        self.local_pending = best
+        self.local_validation_streak = 0
+        # Seed pending against itself must wait for a later distinct frame.
+        self.local_pending_last_fid = fid if is_current_seed else -1
+        self._set_selected_candidate_diag(
+            best, capture_t, quality=quality, recency=recency, final=final
+        )
+        self.local_candidate_spatial_coverage = None
+        self.local_acquisition_state = "CANDIDATE_SELECTED"
+        self.diag_candidates_selected += 1
+        self.local_rejection_reason = ""
+        self.local_rejection_value = None
+        self.local_rejection_threshold = None
+        self._queue_local_event(
+            {
+                "event": "local_candidate_selected",
+                "t_mono": time.monotonic(),
+                "episode_id": self.local_recovery_episode_id,
+                "frame_id": best.frame_id,
+                "age_ms": self.local_candidate_age_ms,
+                "quality_score": quality,
+                "recency_weight": recency,
+                "final_score": final,
+                "from_current_episode": self.local_candidate_from_current_episode,
+                "current_seed": is_current_seed,
+            }
+        )
+        return best, is_current_seed
+
+    def _try_advance_local_acquisition(
+        self,
+        g: np.ndarray,
+        fid: int,
+        capture_t: float,
+        frame_bgr: np.ndarray,
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+        current_cand: Optional[LocalCandidate] = None,
+    ) -> Tuple[Optional[Dict[str, Any]], int]:
+        """Select/validate LOCAL reference with age limits, exclusions, and immediate validate.
+
+        Budget-skipped work is NOT counted as an executed validation attempt and does
+        not blacklist candidates.
+        """
+        attempts = 0
+        self.local_immediate_validation = False
+        self.local_validation_attempted = False
+
+        self._prune_expired_candidates(capture_t)
+        self._expire_pending_if_needed(capture_t)
+
+        if not self._budget_remaining(budget_deadline):
+            self.local_acquisition_state = "BLOCKED_BY_BUDGET"
+            self.local_skipped_due_to_budget = True
+            self.diag_budget_skips += 1
+            self._note_rejection("insufficient_validation_budget", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
+            return None, 0
+
+        if self.local_reset_count >= LOCAL_MAX_RESETS:
+            self.local_acquisition_state = "BLOCKED_BY_RESET_LIMIT"
+            self._note_rejection("maximum_resets_reached", float(self.local_reset_count), float(LOCAL_MAX_RESETS))
+            return None, 0
+        if self.local_last_reset_t > 0 and (time.monotonic() - self.local_last_reset_t) < LOCAL_MIN_RESET_INTERVAL_S:
+            self.local_acquisition_state = "BLOCKED_BY_RESET_INTERVAL"
+            age = time.monotonic() - self.local_last_reset_t
+            self._note_rejection("minimum_reset_interval", age, LOCAL_MIN_RESET_INTERVAL_S)
+            return None, 0
+
+        tries = 0
+        while tries < LOCAL_MAX_VALIDATE_TRIES_PER_FRAME:
+            tries += 1
+            newly_selected = False
+            is_current_seed = False
+
+            if self.local_pending is None:
+                self.local_acquisition_attempted = True
+                if self.diag_t_first_local_attempt is None:
+                    self.diag_t_first_local_attempt = time.monotonic()
+                pending, is_current_seed = self._select_pending_candidate(fid, capture_t, current_cand)
+                newly_selected = True
+                if pending is None:
+                    return None, attempts
+                if is_current_seed:
+                    # Current frame seeded as pending — wait for a later distinct frame.
+                    return None, attempts
+            else:
+                pending = self.local_pending
+                age = self._candidate_age_ms(pending, capture_t)
+                recency = self._recency_weight(age)
+                self._set_selected_candidate_diag(
+                    pending,
+                    capture_t,
+                    quality=float(pending.score),
+                    recency=recency,
+                    final=float(pending.score) * recency,
+                )
+
+            immediate = bool(newly_selected and pending.frame_id != fid)
+            hit, a, status = self._validate_pending_against_frame(
+                pending,
+                g,
+                fid,
+                capture_t,
+                frame_bgr,
+                budget_deadline,
+                cand_log,
+                breakdown,
+                immediate=immediate,
+            )
+            attempts += a
+            if status == "need_distinct_frame":
+                return None, attempts
+            if status == "budget_skip":
+                return None, attempts
+            if status == "failed":
+                # Try one additional eligible candidate in this iteration if budget remains.
+                if tries < LOCAL_MAX_VALIDATE_TRIES_PER_FRAME and self._budget_left_ms(budget_deadline) >= MIN_LK_BUDGET_MS:
+                    continue
+                return None, attempts
+            # ok
+            if self.local_active and hit is not None:
+                return hit, attempts
+            return hit, attempts
+
+        return None, attempts
 
     def _match_local_ref(
         self,
@@ -1298,6 +1728,18 @@ class ReferenceTracker:
         m.local_processed_before_absolute = bool(self.local_processed_before_absolute)
         m.slowest_matching_operation = self.slowest_matching_operation
         m.slowest_matching_operation_ms = self.slowest_matching_operation_ms
+        m.local_recovery_episode_id = int(self.local_recovery_episode_id)
+        m.local_loss_start_time = self.local_loss_start_capture_t
+        m.local_candidate_quality_score = self.local_candidate_quality_score
+        m.local_candidate_recency_weight = self.local_candidate_recency_weight
+        m.local_candidate_final_score = self.local_candidate_final_score
+        m.local_eligible_candidate_count = int(self.local_eligible_candidate_count)
+        m.local_expired_candidate_count = int(self.local_expired_candidate_count)
+        m.local_failed_candidate_count = len(self.local_failed_candidate_set)
+        m.local_candidate_from_current_episode = bool(self.local_candidate_from_current_episode)
+        m.local_pending_age_ms = self.local_pending_age_ms
+        m.local_validation_attempted = bool(self.local_validation_attempted)
+        m.local_immediate_validation = bool(self.local_immediate_validation)
         if m.pose_mode == PoseMode.LOCAL:
             m.local_x, m.local_y, m.local_scale = float(m.x), float(m.y), float(m.s)
         if self.local_active and self.local_acquisition_state in ("ACQUIRED", "VALIDATING", "CANDIDATE_SELECTED"):
@@ -1330,6 +1772,10 @@ class ReferenceTracker:
         self.local_processed_before_absolute = False
         self.slowest_matching_operation = ""
         self.slowest_matching_operation_ms = None
+        self.local_validation_attempted = False
+        self.local_immediate_validation = False
+        # Per-frame expired count is cumulative within the episode; expose running total.
+        # eligible/failed counts are refreshed during selection.
 
     def _record_slowest_match(self, breakdown: Dict[str, float]) -> None:
         skip = {"total_ms", "budget_left_ms"}
@@ -1364,6 +1810,12 @@ class ReferenceTracker:
             self.diag_t_abs_loss = t_proc0
             self.diag_t_first_local_attempt = None
             self.diag_t_local_acquired = None
+            loss_t = (
+                float(self.last_absolute_capture_t)
+                if self.last_absolute_capture_t is not None
+                else float(t_proc0) - abs_lost_ms / 1000.0
+            )
+            self._start_recovery_episode(loss_t)
         seeking_local = (not self.local_active) and abs_lost_ms >= 1000.0 * LOCAL_ACQUIRE_DELAY_S
         if self.local_active:
             self.local_acquisition_state = "TRACKING_LOCAL"
@@ -1388,6 +1840,14 @@ class ReferenceTracker:
             self.recovery_scheduling_mode = "NORMAL"
         else:
             self.recovery_scheduling_mode = "NORMAL"
+        if seeking_local and not self.local_recovery_active:
+            if self.last_absolute_capture_t is not None:
+                loss_t = float(self.last_absolute_capture_t)
+            elif abs_lost_ms < float("inf"):
+                loss_t = float(capture_t) - abs_lost_ms / 1000.0
+            else:
+                loss_t = float(capture_t)
+            self._start_recovery_episode(loss_t)
         # Budgets: healthy tracking uses match_budget_ms; recovery reserves LOCAL time first.
         if self.local_active:
             budget_ms = float(LOCAL_MATCH_BUDGET_MS)
@@ -1417,7 +1877,7 @@ class ReferenceTracker:
         abs_recovery_success = False
 
         # Always score recent frames for possible independent local reference.
-        self._push_candidate(fid, capture_t, g)
+        current_cand = self._push_candidate(fid, capture_t, g)
 
         if not self.origin_ok or self.current_ref_gray is None:
             self._set_state(TrackingState.WAITING_FOR_REFERENCE, "no_origin")
@@ -1473,6 +1933,7 @@ class ReferenceTracker:
                             else self.current_ref_gray
                         )
                         self._clear_local_reference(reason="absolute_recovered")
+                        self._end_recovery_episode(reason="absolute_recovered_from_local")
                         abs_recovery_success = True
                         self.last_absolute_capture_t = capture_t
                         self.last_usable_visual_capture_t = capture_t
@@ -1611,7 +2072,14 @@ class ReferenceTracker:
             self.budget_remaining_before_local_ms = self._budget_left_ms(local_deadline)
             t_local0 = time.monotonic()
             hit_loc_early, a_loc_early = self._try_advance_local_acquisition(
-                g, fid, capture_t, frame, local_deadline, cand_log, breakdown
+                g,
+                fid,
+                capture_t,
+                frame,
+                local_deadline,
+                cand_log,
+                breakdown,
+                current_cand=current_cand,
             )
             self.local_budget_used_ms = 1000.0 * (time.monotonic() - t_local0)
             self.budget_remaining_after_local_ms = self._budget_left_ms(local_deadline)
@@ -1834,7 +2302,14 @@ class ReferenceTracker:
         ):
             self.budget_remaining_before_local_ms = self._budget_left_ms(budget_deadline)
             hit_loc, a_loc = self._try_advance_local_acquisition(
-                g, fid, capture_t, frame, budget_deadline, cand_log, breakdown
+                g,
+                fid,
+                capture_t,
+                frame,
+                budget_deadline,
+                cand_log,
+                breakdown,
+                current_cand=current_cand,
             )
             self.budget_remaining_after_local_ms = self._budget_left_ms(budget_deadline)
             attempts += a_loc
@@ -2044,6 +2519,14 @@ class ReferenceTracker:
             self.local_rejection_reason = ""
             self.local_rejection_value = None
             self.local_rejection_threshold = None
+            if (
+                self.local_recovery_active
+                or self.local_pending is not None
+                or self.local_failed_candidate_set
+            ):
+                self._end_recovery_episode(
+                    reason=("absolute_restored" if abs_recovery_success else "absolute_ok")
+                )
         elif relative_only:
             # Relative still counts as usable visual for diagnostics, not abs watchdog.
             pass

@@ -233,7 +233,13 @@ def run_control_loop(
             "control_loop_execution_ms vision_submit_ms vision_snapshot_read_ms "
             "control_decision_ms command_application_ms diagnostic_collection_ms "
             "recording_enqueue_ms control_deadline_missed control_deadline_overrun_ms "
-            "diagnostic_images_dropped diagnostic_events_dropped"
+            "diagnostic_images_dropped diagnostic_events_dropped "
+            "local_recovery_episode_id local_loss_start_time "
+            "local_candidate_quality_score local_candidate_recency_weight "
+            "local_candidate_final_score local_eligible_candidate_count "
+            "local_expired_candidate_count local_failed_candidate_count "
+            "local_candidate_from_current_episode local_pending_age_ms "
+            "local_validation_attempted local_immediate_validation"
         ).split()
     )
 
@@ -889,5 +895,17 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone, tim
             _fmt_opt(timing.get("control_deadline_overrun_ms"), "{:.2f}"),
             int(timing.get("diagnostic_images_dropped", 0) or 0),
             int(timing.get("diagnostic_events_dropped", 0) or 0),
+            int(getattr(meas, "local_recovery_episode_id", 0) or 0) if meas else "",
+            _fmt_opt(getattr(meas, "local_loss_start_time", None) if meas else None, "{:.4f}"),
+            _fmt_opt(getattr(meas, "local_candidate_quality_score", None) if meas else None, "{:.4f}"),
+            _fmt_opt(getattr(meas, "local_candidate_recency_weight", None) if meas else None, "{:.4f}"),
+            _fmt_opt(getattr(meas, "local_candidate_final_score", None) if meas else None, "{:.4f}"),
+            int(getattr(meas, "local_eligible_candidate_count", 0) or 0) if meas else "",
+            int(getattr(meas, "local_expired_candidate_count", 0) or 0) if meas else "",
+            int(getattr(meas, "local_failed_candidate_count", 0) or 0) if meas else "",
+            int(bool(getattr(meas, "local_candidate_from_current_episode", False))) if meas else "",
+            _fmt_opt(getattr(meas, "local_pending_age_ms", None) if meas else None, "{:.1f}"),
+            int(bool(getattr(meas, "local_validation_attempted", False))) if meas else "",
+            int(bool(getattr(meas, "local_immediate_validation", False))) if meas else "",
         ]
     )
