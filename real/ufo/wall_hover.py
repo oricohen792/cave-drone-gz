@@ -76,11 +76,11 @@ class WallHoverControl:
         roll_limit_max=70,
         roll_push_rate=35.0,
         roll_push_decay=50.0,
-        # Attitude-over-altitude: when roll/pitch demand is high, weaken thr PD so
-        # cutting engines for height does not strip authority for lateral/pitch drift.
+        # Attitude-over-altitude: when roll/pitch demand is high, suppress altitude
+        # thr cuts and add thr so motors keep authority for lateral/pitch correction.
         att_priority_start=0.25,
         att_priority_full=0.80,
-        thr_cut_priority=1.25,
+        att_thr_boost=18.0,
     ):
         self.kp, self.kv = kp, kv
         self.kp_y, self.kv_y = kp_y, kv_y
@@ -95,7 +95,7 @@ class WallHoverControl:
         self.roll_push_decay = float(roll_push_decay)
         self.att_priority_start = float(att_priority_start)
         self.att_priority_full = float(att_priority_full)
-        self.thr_cut_priority = float(thr_cut_priority)
+        self.att_thr_boost = float(att_thr_boost)
         self.roll_push = 0.0
         self.trim = np.array(trim, dtype=float)  # roll, pitch, thr offsets
         if self.trim.shape != (3,):
@@ -162,8 +162,8 @@ class WallHoverControl:
         )
         thr_cmd = -(self.kp_y * ey + self.kv_y * vy) + self.trim[2]
 
-        # Prioritize roll/pitch over altitude: scale thr PD down when attitude demand is high.
-        # Throttle cuts (thr_cmd < 0) are attenuated more — low thrust kills attitude authority.
+        # Prioritize roll/pitch over altitude: if attitude needs work, do not cut thr for
+        # being too high — keep/boost motors so roll and pitch still have authority.
         roll_dem = abs(roll) / max(roll_lim, 1.0)
         pitch_dem = abs(pitch - self.pitch_bias) / max(float(self.limit), 1.0)
         att_demand = max(roll_dem, pitch_dem)
@@ -174,10 +174,12 @@ class WallHoverControl:
             att_yield = 1.0
         else:
             att_yield = (att_demand - lo) / (hi - lo)
-        thr_scale = 1.0 - att_yield
-        if thr_cmd < 0.0:
-            thr_scale = max(0.0, 1.0 - min(1.0, att_yield * self.thr_cut_priority))
-        thr = clamp(thr_cmd * thr_scale, self.thr_limit)
+        thr_out = float(thr_cmd)
+        if thr_out < 0.0 and att_yield > 0.0:
+            thr_out *= 1.0 - att_yield  # cancel altitude thr-cut as att demand rises
+        if att_yield > 0.0:
+            thr_out += self.att_thr_boost * att_yield  # extra thr for attitude authority
+        thr = clamp(thr_out, self.thr_limit)
         return (roll, pitch, thr), dict(
             x=float(x),
             y=float(y),
@@ -193,7 +195,7 @@ class WallHoverControl:
             pitch=pitch,
             thr=thr,
             att_demand=float(att_demand),
-            thr_scale=float(thr_scale),
+            att_yield=float(att_yield),
             thr_cmd=float(thr_cmd),
         )
 
