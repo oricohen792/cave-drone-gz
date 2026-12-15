@@ -825,7 +825,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .farr{text-align:center;color:#6b7383;font-size:14px;line-height:12px;margin:2px 0}
 </style></head><body><div class="page">
 <div class="bar">
- <select id="prog" style="display:none"></select>
+ <select id="prog" dir="ltr" style="display:none"></select>
  <span id="selp" class="selp"></span>
  <button id="fly" onclick="runStop()">הרצה</button>
  <button id="stop" onclick="key('stop')">כבה מנועים (רווח)</button>
@@ -885,7 +885,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <div id="decpage" style="display:none">
  <div class="bar"><a href="/">← למסך ההרצה</a><b>ריצות: סרטון, לוג, קופסה שחורה והחלטות</b>
-  <select id="decrun" style="flex:1;min-width:300px"></select>
+  <select id="decrun" dir="ltr" style="flex:1 1 100%;width:100%;font-size:15px;padding:6px"></select>
   <span class="mixnote">בחירת ריצה פותחת את הסרטון, הלוג והקופסה השחורה, ואת ההחלטות (בריצות שהקוד שלהן רושם אותן). חצים למעלה / למטה = החלטה קודמת / הבאה</span></div>
  </div>
 <div id="decview" style="display:none">
@@ -1261,7 +1261,7 @@ if(DECMODE){
 async function decInit(){
  RUNS=await (await fetch(API+'/runs')).json(); lastRuns=JSON.stringify(RUNS); drawProgs();
  const r=RUNS.map((x,i)=>[x,i]).filter(([x])=>x.video||x.csv).reverse();
- $('decrun').innerHTML=r.map(([x,i])=>'<option value="'+i+'">'+esc(x.when+' | '+(x.commit||x.program)+' | '+(x.result||'')+(x.airtime?' | '+x.airtime+'s':''))+'</option>').join('')||'<option>אין עדיין ריצות</option>';
+ $('decrun').innerHTML=r.map(([x,i])=>'<option value="'+i+'">'+esc(String(x.label||x.commit||x.program).replace(' | ירון | ',' | ')+'   —   run '+x.when.slice(5,16)+(x.airtime?' ('+x.airtime+'s)':'')+': '+(x.result||''))+'</option>').join('')||'<option>אין עדיין ריצות</option>';
  $('decrun').onchange=()=>openRun(+$('decrun').value);
  const want=decodeURIComponent(location.hash.slice(1)), k=r.findIndex(([x])=>x.id===want);
  if(r.length){ const i=r[k>=0?k:0][1]; $('decrun').value=String(i); openRun(i); }
