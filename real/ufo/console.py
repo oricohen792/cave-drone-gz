@@ -872,8 +872,8 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
 <script>
 const $=id=>document.getElementById(id); let lastLog='', lastProgs='', lastRuns='';
-let API='';
-const post=(u,b)=>fetch(API+u,{method:'POST',body:JSON.stringify(b||{})});
+let API='', CTL='';   // CTL: the console on this PC, only for commands and the live run state (server page on the drone PC)
+const post=(u,b)=>fetch((CTL||API)+u,{method:'POST',body:JSON.stringify(b||{})});
 async function calLabel(physical){ const pend=(window._calPend||{}); const trial_id=pend.trial_id; if(!trial_id){ alert('אין trial לסימון'); return; }
  const r=await post('/calibration',{action:'label',trial_id,physical}); drawCal(await r.json()); }
 async function calReset(){ if(!confirm('לאפס את מאגר הכיול ולהתחיל מ-+20? פעולה הרסנית.')) return;
@@ -893,7 +893,14 @@ const key=k=>{ if(!VIEW) post('/key',{k}); };
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let isRunning=false; let VIEW=!!window.VIEW;
 function viewOnly(){ ['stop','w_drone'].forEach(i=>$(i)&&$(i).remove()); document.querySelectorAll('button.small').forEach(b=>b.remove()); }
-if(VIEW) viewOnly();     // the server page is Yaron's, view only, from the server alone (Ori 15/12): never switches to localhost
+if(VIEW){   // server page. On the PC connected to the drone (its console answers): connect / run / stop from here (Ori 15/12);
+            // everything shown (runs, videos, decisions, analysis) still comes from the server. Anywhere else: view only.
+ document.querySelectorAll('button').forEach(b=>b.style.visibility='hidden');
+ const ac=new AbortController(); setTimeout(()=>ac.abort(),1500);
+ fetch('http://localhost:8765/ping',{cache:'no-store',signal:ac.signal}).then(r=>r.ok&&r.json())
+  .then(j=>{ if(j&&j.console){ CTL='http://localhost:8765'; VIEW=false; lastProgs=''; } })
+  .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
+}
 const MKEYS=['thr','roll','pitch','yaw','secs','hover','hthr','kx','ky','dthr','down'];
 if(localStorage.getItem('m_ver')!=='2'){ ['secs','kx','ky'].forEach(k=>localStorage.removeItem('m_'+k)); localStorage.setItem('m_ver','2'); }   // 18:50 tuning: new defaults once
 if(localStorage.getItem('m_ver2')!=='3'){ localStorage.removeItem('m_secs'); localStorage.setItem('m_ver2','3'); }   // 18:55: seconds before the lock 1.0 once
@@ -1038,7 +1045,7 @@ function runRow(x,i){
  const pv=x.params?' <span class="num" style="color:#7fb0ff">['+esc('thr '+x.params.thr+' roll '+x.params.roll+' pitch '+x.params.pitch+' yaw '+x.params.yaw+' '+x.params.secs+'s'+(x.params.dthr!==undefined?' descent '+x.params.dthr+' for '+x.params.down+'s':(x.params.down!==undefined?' down '+x.params.down+'s':'')))+']</span>':'';
  const tm=x.timing, tv=tm?' <span class="num" style="color:#aab">['+tm.per_s+'/s'+(tm.proc_med_ms!==undefined?' proc '+tm.proc_med_ms+'ms':'')+(tm.age_med_ms!==undefined?' age '+tm.age_med_ms+'ms':'')+']</span>':'';
  return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+tv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
-  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+(VIEW?'.csv':'')+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
+  (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+(window.VIEW?'.csv':'')+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
   (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
 function pickProg(k){                                    // choose the program to run, and open / close its runs
@@ -1135,7 +1142,7 @@ function flowOptions(opts){ if(!$('cmp')) return;
 let wasDown=false, lastVideoOk=true;
 async function tick(){
  try{
-  const s=await (await fetch(API+'/state')).json();
+  const s=await (await fetch((CTL||API)+'/state')).json();
   // the picture stream ends when the console restarts or the video drops: reopen it when it comes back
   const vok=s.video_age<2;
   if(wasDown||(vok&&!lastVideoOk)){ $('cam').src=API+'/stream?'+Date.now(); }
