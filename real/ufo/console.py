@@ -844,7 +844,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <div class="card dtw"><table class="dtab"><thead><tr><th>#</th><th>t</th><th>frame</th><th>age ms</th><th>proc ms</th><th>ref</th><th>ref reason</th><th>state</th><th>valid</th><th>method</th><th>inliers</th><th>x</th><th>y</th><th>s</th><th>roll</th><th>pitch</th><th>thr</th><th>yaw</th><th>phase</th></tr></thead><tbody id="drows"></tbody></table></div>
  <div class="mixnote" id="dsum"></div>
 </div>
-<div class="card" style="margin-top:10px;border:2px solid #b7791f" id="calpanel">
+<div class="card" style="margin-top:10px;border:2px solid #b7791f;display:none" id="calpanel"><!-- hidden: a different algorithm (Ori 15/12) -->
  <h2>כיול גז המראה — תוצאה פיזית</h2>
  <div class="mixnote">מדרגות: +20…+60. ייעוץ בלבד. לא מריץ ניסוי נוסף לבד. סמן תוצאה לפני הניסיון הבא.</div>
  <div id="calask" style="display:none;margin:8px 0;padding:10px;background:#2e2410;border-radius:8px">
