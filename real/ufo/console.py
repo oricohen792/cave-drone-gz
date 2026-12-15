@@ -137,6 +137,64 @@ def switch_wifi(name):
         S["connecting"] = ""
 
 
+ORI_SITE = "http://127.0.0.1:8766"     # Ori's own hover site (C:\\dev\\ori-hover): only one program may talk to the drone
+
+
+def free_ori_site():
+    """Ori's site holds the drone link? Ask it to let go (it refuses mid-flight). Returns '' or a reason not to go on."""
+    import urllib.request
+    try:
+        st = json.loads(urllib.request.urlopen(ORI_SITE + "/state", timeout=2).read() or b"{}")
+    except Exception:
+        return ""                                        # not running: nothing to free
+    if st.get("running"):
+        return "האתר של אורי (8766) באמצע טיסה: לא מנתקים אותו עכשיו"
+    try:
+        req = urllib.request.Request(ORI_SITE + "/disconnect", data=b"{}", headers={"Content-Type": "application/json"})
+        r = json.loads(urllib.request.urlopen(req, timeout=5).read() or b"{}")
+    except Exception as e:
+        return "לא הצלחתי לנתק את האתר של אורי (8766): " + repr(e)[:80]
+    if not r.get("ok"):
+        return "האתר של אורי (8766) לא הסכים להתנתק: " + (r.get("msg") or "")
+    log("האתר של אורי (8766) נותק מהרחפן כדי שרק האתר הזה ידבר איתו")
+    time.sleep(0.5)                                       # its last packets out of the way
+    return ""
+
+
+def connect_drone():
+    """The connect button (Ori 15/12): free Ori's site if it holds the drone, get the PC onto the drone's WiFi, then open
+    a FRESH link (new UDP socket + new video reader: a link kept from before a WiFi drop or a battery swap can look
+    alive and still not reach the motors, 08:33/08:35 15/12), and wait for the drone's answer and the video."""
+    global drone, video
+    S["connecting"] = "מתחבר לרחפן..."
+    try:
+        why = free_ori_site()
+        if why:
+            log(why); S["note"] = why
+            return
+        if wifi_now() != SSID and not switch_wifi(SSID):
+            return
+        S["connecting"] = "פותח קשר חדש לרחפן..."
+        old_d, old_v = drone, video
+        drone, video = ufo_fly.Drone(), ufo_fly.Video()
+        for o in (old_d, old_v):
+            try:
+                o.stop.set()
+                if o is old_d:
+                    o.sock.close()
+            except Exception:
+                pass
+        video_t[0] = 0
+        for _ in range(40):
+            if drone.last_reply and time.time() - drone.last_reply < 2 and video_t[0] and time.time() - video_t[0] < 2:
+                log("מחובר לרחפן: יש תשובה ויש וידאו"); S["note"] = ""
+                return
+            time.sleep(0.5)
+        log("נפתח קשר חדש, אבל " + ("אין תשובה מהרחפן" if not (drone.last_reply and time.time() - drone.last_reply < 2) else "אין וידאו") + " אחרי 20 שניות")
+    finally:
+        S["connecting"] = ""
+
+
 def refresh_commits(fetch=True):
     if fetch:
         code, _ = sh(["git", "fetch", "-q", "origin"], cwd=REPO, timeout=25)
@@ -1101,8 +1159,9 @@ async function tick(){
   if($('m_go')) $('m_go').disabled=s.running||!ok;
   if($('calib')) $('calib').disabled=s.running||!ok;
   const onD=s.ssid===s.drone_ssid;
-  $('w_drone').style.display=onD&&!s.connecting?'none':''; $('w_drone').disabled=s.running||!!s.connecting;
-  $('w_drone').textContent=s.connecting?'מתחבר...':'התחבר לרחפן';
+  $('w_drone').disabled=s.running||!!s.connecting;
+  $('w_drone').textContent=s.connecting?'מתחבר...':(ok?'חבר מחדש לרחפן':'התחבר לרחפן');
+  $('w_drone').title='מנתק את האתר של אורי (8766) אם צריך, עובר לרשת הרחפן ופותח קשר חדש';
   const lamp=(on,t)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+t+(on?' ✓':' ✗')+'</span>';
   $('lamps').innerHTML=lamp(ok,'רחפן')+lamp(s.internet,'אינטרנט');
   $('net').textContent=onD?(ok?'':'מחכה לתשובה ולווידאו מהרחפן...'):'המחשב לא מחובר לרשת של הרחפן';
@@ -1423,8 +1482,8 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/refresh":
             threading.Thread(target=refresh_commits, daemon=True).start()
         elif self.path == "/wifi":
-            if not S["running"]:
-                threading.Thread(target=switch_wifi, args=(SSID,), daemon=True).start()
+            if not S["running"] and not S["connecting"]:
+                threading.Thread(target=connect_drone, daemon=True).start()
         elif self.path == "/calibration":
             try:
                 from takeoff_calibration import TakeoffCalibration, PhysicalOutcome, resolve_calibration_store
