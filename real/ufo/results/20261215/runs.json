@@ -18727,5 +18727,40 @@
   },
   "log": "20261215/20261215-092318-wallhover-log.json",
   "flow_video": "20261215/20261215-092318-wallhover-refnow.mp4"
+ },
+ {
+  "id": "20261215-092338-wallhover",
+  "when": "2026-12-15 09:23:37",
+  "program": "79ad5c40",
+  "commit": "79ad5c40",
+  "label": "79ad5c40 | 15/12 09:07 | ירון | Decouple altitude lock from horizontal velocity and add vertical-reversal diagnostics.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "camera freeze during arming (1.0s)",
+  "held": "0.0s/120s",
+  "airtime": 6.2,
+  "csv": "20261215/20261215-092338-wallhover.csv",
+  "reference": "20261215/20261215-092338-wallhover-reference.jpg",
+  "refs": [
+   [
+    0.0,
+    "20261215/20261215-092338-wallhover-ref00.jpg"
+   ]
+  ],
+  "dec_frames": [
+   "00001_t0000.00.jpg"
+  ],
+  "timing": {
+   "decisions": 49,
+   "per_s": 49.5,
+   "gap_med_ms": 20,
+   "gap_p90_ms": 20,
+   "proc_med_ms": 2,
+   "proc_p95_ms": 2,
+   "age_med_ms": 489,
+   "age_p95_ms": 923
+  },
+  "log": "20261215/20261215-092338-wallhover-log.json",
+  "flow_video": "20261215/20261215-092338-wallhover-refnow.mp4"
  }
 ]
