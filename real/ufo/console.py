@@ -40,7 +40,7 @@ REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa":
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
 drone = video = None
-S = dict(upload=None, last=None, loading=False, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
+S = dict(cam=None, upload=None, last=None, loading=False, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -601,6 +601,25 @@ def pack(entry, out_dir):
     log(S["note"])
 
 
+CAM = dict(fps=0.0, gap_ms=0.0, viewers=0)     # the camera's real frame rate on this PC (Ori 15/12: 41 vs 82 ms runs)
+
+
+def cam_watch():
+    """Counts every new picture the video reader gets (checked every 5 ms): frames per second over the last second
+    and the median gap. Independent of the flight code, the page and the server preview."""
+    prev, stamps = None, []
+    while True:
+        fr = video.frame if video is not None else None
+        now = time.time()
+        if fr is not None and fr is not prev:
+            prev = fr; stamps.append(now)
+        stamps = [t for t in stamps if now - t <= 1.0]
+        gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
+        CAM["fps"] = float(len(stamps)); CAM["gap_ms"] = round(gaps[len(gaps) // 2] * 1000) if gaps else 0
+        S["cam"] = dict(CAM)
+        time.sleep(0.005)
+
+
 class ReplyRec:
     """The drone's own reply packets during a run (Ori 15/12: look for a battery reading in them): every 50 ms the
     reply bytes, how old they are, the ping and the packet we sent. Written next to the flight as drone_reply.csv."""
@@ -613,7 +632,7 @@ class ReplyRec:
             d = drone
             self.rows.append((round(time.time() - self.t0, 2), d.reply or "",
                               round(time.time() - d.last_reply, 2) if d.last_reply else "", d.ping_ms if d.ping_ms is not None else "",
-                              d.sent.hex(" ") if d.sent else ""))
+                              d.sent.hex(" ") if d.sent else "", CAM["fps"], CAM["gap_ms"], CAM["viewers"]))
             time.sleep(0.05)
 
     def save(self, out_dir):
@@ -622,7 +641,14 @@ class ReplyRec:
             return
         import csv as _csv
         with open(os.path.join(out_dir, "drone_reply.csv"), "w", newline="", encoding="utf-8") as f:
-            w = _csv.writer(f); w.writerow(["t", "reply", "reply_age_s", "ping_ms", "sent"]); w.writerows(self.rows)
+            w = _csv.writer(f); w.writerow(["t", "reply", "reply_age_s", "ping_ms", "sent", "cam_fps", "cam_gap_ms", "video_viewers"]); w.writerows(self.rows)
+
+    def cam_summary(self):
+        f = [r[5] for r in self.rows if r[5]]
+        if not f:
+            return None
+        return dict(fps=round(sum(f) / len(f), 1), fps_min=min(f), slow_pct=round(100 * sum(x < 15 for x in f) / len(f)),
+                    viewers=max(r[7] for r in self.rows))
 
 
 def run_flight_safe(program, params=None):
@@ -747,6 +773,10 @@ def _run_code(program, entry, mod, src, secs, trim, rrec=None):
     entry.update(result=str(reason), held=held, id=os.path.basename(out_dir) if out_dir else "", airtime=round(time.time() - S["current"]["started"], 1))
     S["last"] = dict(id=entry["id"], airtime=entry["airtime"], result=entry["result"], held=held)   # shown when it ends
     try:
+        cs = rrec.cam_summary() if rrec else None
+        if cs:
+            entry["cam"] = cs
+            log(f"מצלמה בריצה: {cs['fps']} תמונות בשנייה בממוצע (הכי נמוך {cs['fps_min']:.0f}, {cs['slow_pct']}% מהזמן מתחת ל-15) | צופים בווידאו: {cs['viewers']}")
         if rrec:
             rrec.save(out_dir)
     except Exception as e:
@@ -859,6 +889,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
 </div>
  <div class="card"><div id="status">מתחבר...</div>
   <h2>הריצה הנוכחית</h2><div class="kv" id="cur"></div>
+  <div id="camrate" style="margin-top:4px;font-size:14px"></div>
   <div id="curlink" style="margin-top:6px"></div>
   <div id="histbits"><h2 style="margin-top:10px">מה הקוד פוקד עכשיו</h2><div id="mix"></div>
   <h2 style="margin-top:10px">הקופסה השחורה</h2><div class="kv" id="tele"></div>
@@ -1199,6 +1230,7 @@ let wasDown=false, lastVideoOk=true;
 async function tick(){
  try{
   const s=await (await fetch((CTL||API)+'/state')).json();
+  if($('camrate')){ const c=s.cam; $('camrate').textContent=c?('מצלמה: '+Math.round(c.fps)+' תמונות בשנייה ('+c.gap_ms+' ms)'):''; $('camrate').style.color=c&&c.fps<15?'#f25757':'#8fd19e'; }
   $('curlink').innerHTML=!DECMODE&&!s.running&&s.last&&s.last.id?'<a href="/?decisions#'+encodeURIComponent(s.last.id)+'" target="_blank">הסרטון, הלוג וההחלטות של הריצה הזו ↗</a>':'';
   const u=s.upload; $('upl').textContent=!u?'':u.retry?('⚠ ההעלאה לשרת נכשלה, מנסה שוב: '+u.left+' קבצים'):
     ('⬆ מעלה לשרת את הריצה '+(u.run||'').slice(9)+': עוד '+u.left+' קבצים'+(u.video_up?'':' — הסרטון עוד לא עלה')+(u.runs>1?' (ועוד '+(u.runs-1)+' ריצות בתור)':''));
@@ -1548,6 +1580,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.split("?")[0] == "/stream":
             self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f"); self.end_headers()
             prev = None
+            CAM["viewers"] += 1
             try:
                 while True:
                     fr = video.frame
@@ -1560,6 +1593,8 @@ class H(BaseHTTPRequestHandler):
                     time.sleep(0.04)
             except (BrokenPipeError, ConnectionError, OSError):
                 pass
+            finally:
+                CAM["viewers"] -= 1
         else:
             self.send_error(404)
 
@@ -1670,7 +1705,7 @@ def watch():
 if __name__ == "__main__":
     drone, video = ufo_fly.Drone(), ufo_fly.Video()
     refresh_ours()                                        # our commit numbers are local: show them from the start
-    for target in (watch, telemetry, refresh_commits, auto_refresh):
+    for target in (watch, telemetry, refresh_commits, auto_refresh, cam_watch):
         threading.Thread(target=target, daemon=True).start()
     start_relay()
     print(f"flight console: http://localhost:{PORT}")
