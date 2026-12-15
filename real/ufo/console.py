@@ -40,7 +40,7 @@ REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa":
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
 drone = video = None
-S = dict(running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
+S = dict(upload=None, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -787,6 +787,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  <span id="net" style="font-size:13px;color:#aab"></span>
 </div>
 <div class="note" id="note"></div>
+<div class="note" id="upl" style="color:#7fb0ff"></div>
 <div class="live">
  <div><img id="cam" alt="וידאו חי מהרחפן"><div id="rvbox" style="position:relative"><video id="rv" style="display:none;width:100%;max-height:60vh;border-radius:10px;background:#000" playsinline></video>
  <canvas id="rvo" style="display:none;position:absolute;left:0;top:0;pointer-events:none"></canvas></div>
@@ -1143,6 +1144,8 @@ let wasDown=false, lastVideoOk=true;
 async function tick(){
  try{
   const s=await (await fetch((CTL||API)+'/state')).json();
+  const u=s.upload; $('upl').textContent=!u?'':u.retry?('⚠ ההעלאה לשרת נכשלה, מנסה שוב: '+u.left+' קבצים'):
+    ('⬆ מעלה לשרת את הריצה '+(u.run||'').slice(9)+': עוד '+u.left+' קבצים'+(u.video_up?'':' — הסרטון עוד לא עלה')+(u.runs>1?' (ועוד '+(u.runs-1)+' ריצות בתור)':''));
   // the picture stream ends when the console restarts or the video drops: reopen it when it comes back
   const vok=s.video_age<2;
   if(wasDown||(vok&&!lastVideoOk)){ $('cam').src=API+'/stream?'+Date.now(); }
@@ -1336,22 +1339,34 @@ def relay_media(token):
     while True:
         try:
             have = set(json.loads(R.req("GET", "/push/have")))
+            todo = []                                    # (run id, rel, local file) the server does not have yet
             for r in reversed(load_runs()):
                 # the run's log.json also as <log>.json.csv: the server's file filter predates .json (the page tries both)
                 # small files first (black box, references, decision frames, log), the videos last (Ori 15/12 10:12:
                 # the page showed 0 decisions while the video was still going up)
                 for rel in [r.get(k) for k in ("csv", "reference") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
                            [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])] + \
-                           ([r["log"], r["log"] + ".csv"] if r.get("log") else []) + \
+                           ([r["log"] + ".csv"] if r.get("log") else []) + \
                            [r.get(k) for k in ("video", "flow_video") if r.get(k)]:
                     f = os.path.join(HERE, "results", *(rel[:-4] if rel.endswith(".json.csv") else rel).split("/"))
-                    if rel in have or not os.path.isfile(f) or failed.get(rel, 0) > time.time():
+                    if rel in have or rel.endswith(".json") and failed.get(rel) or not os.path.isfile(f):
                         continue
-                    try:
-                        R.req("POST", "/push/media?f=" + quote(rel), open(f, "rb").read(), timeout=120)
-                        have.add(rel)
-                    except Exception:
-                        failed[rel] = time.time() + (600 if rel.endswith(".json") else 30)   # .json: the server refuses it for now
+                    todo.append((r.get("id", ""), rel, f, r.get("video")))
+            for i, (rid, rel, f, video) in enumerate(todo):
+                left = [t for t in todo[i:] if t[0] == rid]
+                # what the page shows: which run is going up, how many files are left, is its video up yet (Ori 15/12)
+                S["upload"] = dict(run=rid, left=len(left), video_up=not any(t[1] == video for t in left),
+                                   runs=len({t[0] for t in todo[i:]}), file=os.path.basename(rel))
+                if failed.get(rel, 0) > time.time():
+                    continue
+                try:
+                    R.req("POST", "/push/media?f=" + quote(rel), open(f, "rb").read(), timeout=120)
+                    have.add(rel)
+                except Exception:
+                    failed[rel] = time.time() + (600 if rel.endswith(".json") else 30)   # .json: the server refuses it for now
+            S["upload"] = None if not any(failed.get(t[1], 0) > time.time() and not t[1].endswith(".json") for t in todo) else \
+                dict(run=todo[-1][0], left=sum(failed.get(t[1], 0) > time.time() and not t[1].endswith(".json") for t in todo), video_up=False, runs=0,
+                     file="", retry=True)
         except Exception:
             pass
         time.sleep(15)
