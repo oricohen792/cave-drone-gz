@@ -1197,7 +1197,10 @@ async function decInit(){
  $('decrun').onchange=()=>decLoad(r[+$('decrun').value]); if(r.length) decLoad(r[0]);
 }
 async function decLoad(x){
- const NL=String.fromCharCode(10), txt=await (await fetch(API+'/media/'+x.csv)).text();
+ const res=await fetch(API+'/media/'+x.csv);
+ if(!res.ok){ DD=null; $('dsum').textContent='קבצי הריצה עוד עולים לשרת... (מנסה שוב)'; $('drows').innerHTML='';
+   setTimeout(()=>{ if(rec===x||(DD===null&&$('decview').style.display!=='none')) decLoad(x); },5000); return; }
+ const NL=String.fromCharCode(10), txt=await res.text();
  const lines=txt.split(NL).map(l=>l.trim()).filter(l=>l), head=lines[0].split(',');
  const rows=lines.slice(1).map(l=>{ const v=l.split(','), o={}; head.forEach((h,k)=>o[h]=v[k]); return o; });
  const day=x.csv.split('/')[0], files=x.dec_frames, ft=files.map(f=>parseFloat(f.split('_t')[1]));
@@ -1335,9 +1338,12 @@ def relay_media(token):
             have = set(json.loads(R.req("GET", "/push/have")))
             for r in reversed(load_runs()):
                 # the run's log.json also as <log>.json.csv: the server's file filter predates .json (the page tries both)
-                for rel in [r.get(k) for k in ("video", "csv", "reference", "log", "flow_video") if r.get(k)] + \
-                           ([r["log"] + ".csv"] if r.get("log") else []) + [f for _, f in (r.get("refs") or [])] + \
-                           [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])]:
+                # small files first (black box, references, decision frames, log), the videos last (Ori 15/12 10:12:
+                # the page showed 0 decisions while the video was still going up)
+                for rel in [r.get(k) for k in ("csv", "reference") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
+                           [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])] + \
+                           ([r["log"], r["log"] + ".csv"] if r.get("log") else []) + \
+                           [r.get(k) for k in ("video", "flow_video") if r.get(k)]:
                     f = os.path.join(HERE, "results", *(rel[:-4] if rel.endswith(".json.csv") else rel).split("/"))
                     if rel in have or not os.path.isfile(f) or failed.get(rel, 0) > time.time():
                         continue
@@ -1345,7 +1351,7 @@ def relay_media(token):
                         R.req("POST", "/push/media?f=" + quote(rel), open(f, "rb").read(), timeout=120)
                         have.add(rel)
                     except Exception:
-                        failed[rel] = time.time() + 600            # try that one again in 10 minutes
+                        failed[rel] = time.time() + (600 if rel.endswith(".json") else 30)   # .json: the server refuses it for now
         except Exception:
             pass
         time.sleep(15)
