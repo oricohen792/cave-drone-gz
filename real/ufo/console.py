@@ -911,10 +911,15 @@ function manualRun(){
  const params={}; MKEYS.forEach(k=>params[k]=+$('m_'+k).value);
  post('/fly',{program:'manual',params});
 }
+let flyHold=0, flyWas=false;                                             // after a press the button waits for the server (Ori 15/12 09:46)
 function runStop(){
  if(mode==='replay'){ const v=$('rv'); if(v.paused&&!stepTimer) playPause(); else live(); return; }   // Play, or Stop = back to live
  if(VIEW) return;
- if(isRunning){ key('land'); return; }
+ if(Date.now()<flyHold) return;                           // a second press right after the first: ignored
+ flyHold=Date.now()+2000; flyWas=isRunning; $('fly').disabled=true;
+ if(isRunning){ $('fly').textContent='עוצר...';
+   post('/key',{k:'land'}).then(r=>r.json()).then(j=>{ if(j&&j.running===false){ isRunning=false; $('note').textContent='הריצה כבר הסתיימה'; } }).catch(()=>{}); return; }
+ $('fly').textContent='מתחיל...';
  if($('prog').value) post('/fly',{program:$('prog').value});          // no extra confirmation (Ori): the selected program is shown next to the button
 }
 document.addEventListener('keydown',e=>{ if(!VIEW&&e.code==='Space'&&!['INPUT','SELECT'].includes(e.target.tagName)){e.preventDefault();key('stop');} });
@@ -1152,11 +1157,13 @@ async function tick(){
   if(mode==='replay'){ const v=$('rv'); const pz=v.paused&&!stepTimer; $('fly').style.display=''; $('fly').textContent=pz?'Play':'Stop'; $('fly').style.background=pz?'#2f6fed':'#b7791f'; $('fly').disabled=false; $('prog').disabled=false; runs(); setTimeout(tick,300); return; }
   if(VIEW){ viewTick(s); runs(); setTimeout(tick,300); return; }
   $('fly').style.display='';
-  $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f';
+  if(flyHold&&s.running!==flyWas&&Date.now()>flyHold-1300) flyHold=0;   // (but at least 0.7 s after the press)              // the server took the press: the button follows it again
+  const held=Date.now()<flyHold;
+  if(!held){ $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f'; }
   $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   if(s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
-  $('fly').disabled=!s.running&&!ok; $('prog').disabled=s.running;
+  $('fly').disabled=held||(!s.running&&!ok); $('prog').disabled=s.running;
   if($('m_go')) $('m_go').disabled=s.running||!ok;
   if($('calib')) $('calib').disabled=s.running||!ok;
   const onD=s.ssid===s.drone_ssid;
@@ -1458,6 +1465,9 @@ class H(BaseHTTPRequestHandler):
                 keys.q.append(b" ")
                 drone.emergency()                        # motors off now, whatever the program does with the key
                 log("נלחץ: כבה מנועים")
+            elif not S["running"]:                       # nothing runs: a LAND must not wait in the queue for the next run
+                log("נלחץ: עצור, אבל אין ריצה (כבר נגמרה)")
+                self._send(200, b'{"ok":true,"running":false}'); return
             else:
                 keys.q.append(b"l"); log("נלחץ: עצור (נחיתה וסיום הריצה)")
         elif self.path == "/fly":
