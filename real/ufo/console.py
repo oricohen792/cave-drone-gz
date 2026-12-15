@@ -40,7 +40,7 @@ REF_FILES = {"ref": "reference_wall.png", "refy": "reference_yaron.png", "refa":
 REF_TAKEOFF = {"refa": "arm", "refya": "arm"}
 
 drone = video = None
-S = dict(upload=None, last=None, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
+S = dict(upload=None, last=None, loading=False, running=False, pre=False, arming=False, connecting="", current=None, tele={}, log=[], ssid="", commits=[], fetch_note="", note="", internet=False, pending_calibration=None)
 video_t, ssid_t = [0.0], [0.0]
 
 
@@ -335,7 +335,8 @@ def load_commit(sha):
     import sys
     folder = os.path.join(HERE, "_yaron", sha)
     os.makedirs(folder, exist_ok=True)
-    code, names = sh(["git", "ls-tree", "--name-only", sha, "real/ufo/"], cwd=REPO)
+    done = os.path.join(folder, ".complete")             # a commit never changes: its files are copied once
+    code, names = (0, "") if os.path.isfile(done) else sh(["git", "ls-tree", "--name-only", sha, "real/ufo/"], cwd=REPO)
     for rel in [n.strip() for n in names.splitlines() if n.strip().endswith(".py")]:
         base = os.path.basename(rel)
         if base == "console.py":
@@ -344,6 +345,8 @@ def load_commit(sha):
         if c2 == 0:
             with open(os.path.join(folder, base), "w", encoding="utf-8", newline="\n") as f:
                 f.write(body)
+    if names:
+        open(done, "w").close()
     sys.path[:] = [x for x in sys.path if os.path.join(HERE, "_yaron") not in x]
     sys.path.insert(0, folder)
     for base in os.listdir(folder):                     # drop helper modules of an earlier commit
@@ -630,12 +633,19 @@ def run_flight_safe(program, params=None):
         log("ההרצה נכשלה לפני ההמראה: " + traceback.format_exc()[-300:])
     finally:
         S["running"] = False                             # run_flight returns only when the flight is over
+        S["loading"] = False
 
 
 def run_flight(program, params=None):
     """Film, run, pack. Everything the flight does (time in the air, pitch, lock, landing) is the chosen code's
     own: the options its main() gets when it is run with no arguments."""
-    refresh_ours()
+    # the page shows the NEW run from the press on (Ori 15/12 12:15: it kept counting the previous run while loading)
+    S.update(pre=True, loading=True, tele={}, note="", log=[], last=None,
+             current=dict(commit=program, label=label_of(program), when=time.strftime("%Y-%m-%d %H:%M:%S"), started=time.time(), dir=None))
+    log("טוען את הגרסה " + program + "...")
+    t_load = time.time()
+    if not YARON_ONLY:
+        refresh_ours()
     mod = src = None
     if program in REF_FILES:
         secs, trim = 20.0, -30                                  # ref_hover main(): --fly 20, --pitch-trim -30
@@ -649,10 +659,12 @@ def run_flight(program, params=None):
     entry = dict(id="", when=time.strftime("%Y-%m-%d %H:%M:%S"), program=program, commit=our_sha.get(program, program),
                  label=label_of(program), secs=secs, trim=trim,
                  result="", held="")
+    S["loading"] = False
+    log(f"הגרסה נטענה ({time.time() - t_load:.1f} שניות)")
     keys.q.clear()
     rrec = ReplyRec()
     # a new run starts clean: no lines, note or result of the previous one on the page (Ori 15/12 11:50)
-    S.update(running=True, pre=True, tele={}, note="", log=[], last=None, current=dict(entry, started=time.time() + 1.0, dir=None))
+    S.update(running=True, pre=True, tele={}, note="", last=None, current=dict(entry, started=time.time() + 1.0, dir=None))
     log("מצלם שנייה לפני ההמראה")
     t_pre = time.time()
     while time.time() - t_pre < 1.0:                     # camera only: no packets beyond the usual keep-alive
@@ -1129,7 +1141,7 @@ function viewTick(s){
  const pc=s.pc_age<5, ok=pc&&s.drone_age<2&&s.video_age<2, c=s.current, t=s.tele||{};
  $('fly').style.display='none'; $('prog').disabled=!!s.running;
  const sel=s.options.find(o=>c&&o[0]===c.program); if(s.running&&sel) $('prog').value=sel[0];
- $('status').textContent=!pc?'המחשב שמחובר לרחפן לא מחובר כרגע':(s.running?(s.pre?'מצלם שנייה לפני ההמראה...':('בטיסה: '+Math.floor(s.elapsed)+' שניות')):(ok?'הרחפן מוכן (צפייה בלבד)':'אין קשר לרחפן'));
+ $('status').textContent=!pc?'המחשב שמחובר לרחפן לא מחובר כרגע':(s.running?(s.loading?'טוען את הגרסה...':s.pre?'מצלם שנייה לפני ההמראה...':('בטיסה: '+Math.floor(s.elapsed)+' שניות')):(ok?'הרחפן מוכן (צפייה בלבד)':'אין קשר לרחפן'));
  $('status').style.color=!pc?'#f25757':(s.running?'#f0b429':(ok?'#3ccf5a':'#f25757'));
  if(pc&&s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
  const lamp=(on,tx)=>'<span style="padding:6px 10px;border-radius:14px;font-size:13px;font-weight:600;background:'+(on?'#1f5f33':'#5a2626')+'">'+tx+(on?' ✓':' ✗')+'</span>';
@@ -1206,7 +1218,7 @@ async function tick(){
   const held=Date.now()<flyHold;
   if(DECMODE) $('fly').style.display='none';
   if(!held){ $('fly').textContent=s.running?'עצור':'הרצה'; $('fly').style.background=s.running?'#b7791f':'#2fa84f'; }
-  $('status').textContent=s.running?(s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
+  $('status').textContent=s.running?(s.loading?'טוען את הגרסה...':s.pre?'מצלם שנייה לפני ההמראה...':s.arming?'ARM: מפעיל מנועים...':('רץ: '+Math.floor(s.elapsed)+' שניות')):(ok?'מוכן להרצה':'אין קשר לרחפן (רשת: '+(s.ssid||'לא מחובר')+')');
   $('status').style.color=s.running?'#f0b429':(ok?'#3ccf5a':'#f25757');
   if(s.connecting&&!s.running){ $('status').textContent=s.connecting; $('status').style.color='#f0b429'; }
   $('fly').disabled=held||(!s.running&&!ok); $('prog').disabled=s.running;
