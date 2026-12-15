@@ -304,7 +304,8 @@ def land_like_code():
     drone.press(ufo_fly.LAND, 1.0)
     t = time.time()
     while time.time() - t < 3.5:
-        if keys.kbhit() and keys.getch() == b" ":
+        if keys.kbhit():                                 # STOP or LAND pressed while it lands: motors off now
+            keys.getch(); log("נלחץ בזמן הנחיתה: מנועים כבויים מיד")   # (Ori 15/12 09:23: "עצור" did not stop it)
             break
         if time.time() - t >= 1.0:
             with drone.lock:
@@ -1455,8 +1456,7 @@ class H(BaseHTTPRequestHandler):
             log(f"מקש מהדף: {d.get('k')} (מ-{self.client_address[0]}, דפדפן: {self.headers.get('User-Agent', '')[:40]})")
             if d.get("k") == "stop":
                 keys.q.append(b" ")
-                if not S["running"]:
-                    drone.emergency()                    # also works with no program running
+                drone.emergency()                        # motors off now, whatever the program does with the key
                 log("נלחץ: כבה מנועים")
             else:
                 keys.q.append(b"l"); log("נלחץ: עצור (נחיתה וסיום הריצה)")
