@@ -172,7 +172,9 @@ def run_control_loop(
             "requested_roll requested_pitch requested_throttle "
             "last_transmitted_roll last_transmitted_pitch last_transmitted_throttle "
             "command_transmission_timestamp tx_seq tx_ok "
-            "absolute_to_origin hover_confirm_streak confirmed_hover obs_vy "
+            "absolute_to_origin hover_confirm_streak confirmed_hover "
+            "obs_vx obs_vy alt_lock_meas_streak vertical_reversal_detected "
+            "altitude_lock_candidate altitude_lock_rejection_reason y_baseline alt_locked "
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
             "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
         ).split()
@@ -444,8 +446,8 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             f"{decision.obs.get('s', 1):.3f}",
             int(decision.obs.get("n", 0)),
             tracker.soft_rekeys + tracker.hard_resets,
-            f"{info.get('vx', 0):.1f}",
-            f"{info.get('obs_vy', info.get('vy', 0)):.1f}",
+            f"{info.get('vx', decision.obs.get('vx', 0)):.1f}",
+            f"{info.get('obs_vy', info.get('vy', decision.obs.get('vy', 0))):.1f}",
             f"{info.get('vs', 0):.3f}",
             int(decision.ignore_y),
             int(decision.armed),
@@ -483,7 +485,14 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             int(meas.absolute_to_origin) if meas else 0,
             decision.hover_streak,
             int(decision.confirmed_hover),
-            f"{decision.obs.get('vy', 0):.2f}",
+            f"{float(info.get('obs_vx', decision.obs.get('vx', 0))):.6f}",
+            f"{float(info.get('obs_vy', decision.obs.get('vy', 0))):.6f}",
+            int(decision.alt_lock_streak),
+            int(float(info.get("vertical_reversal_detected", 0))),
+            int(float(info.get("altitude_lock_candidate", 0))),
+            info.get("altitude_lock_rejection_reason", ""),
+            f"{float(info.get('y_baseline', 0)):.3f}",
+            int(float(info.get("alt_locked", 0))),
             f"{getattr(meas, 'theta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'dtheta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'spatial_coverage', 0.0):.4f}" if meas else "",

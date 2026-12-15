@@ -5,9 +5,11 @@ Camera, vision worker, UDP, disk and Git stay outside this module.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from statistics import median
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from wall_hover_vision import PoseMode, TrackingState
 
@@ -28,6 +30,14 @@ HOVER_CONFIRM_STREAK = 12
 # Independent NEW absolute observations with |y|>=LIFT_PX required for liftoff
 # (a single peak spike must not permanently satisfy the displacement gate).
 LIFT_EVIDENCE_STREAK = 4
+
+# Vertical reversal (signed image-y rate): climb = +vy, descent = −vy.
+# Hysteresis avoids counting zero-cross chatter as a sustained climb→descent transition.
+VY_REVERSAL_HYST_PX_S = 18.0
+VY_REVERSAL_STREAK = 3
+# Reject altitude-lock candidates during obvious image rotation (pitch≈altitude ambiguity).
+ALT_LOCK_MAX_ABS_DTHETA_DEG = 8.0
+ALT_LOCK_Y_HISTORY = 8
 
 
 class Phase(str, Enum):
@@ -136,6 +146,15 @@ class FlightState:
     # Separate streaks for alt-lock vs hover confirm (count NEW measurements only)
     alt_lock_meas_streak: int = 0
     hover_confirm_meas_streak: int = 0
+    # Altitude-lock diagnostics / helpers (independent of confirmed_hover)
+    vertical_reversal_detected: bool = False
+    alt_lock_candidate: bool = False
+    altitude_lock_rejection_reason: str = ""
+    calm_y_samples: List[float] = field(default_factory=list)
+    vy_signed_hist: Deque[Tuple[float, float]] = field(default_factory=lambda: deque(maxlen=24))
+    vy_pos_streak: int = 0  # sustained +vy (image down / climb-like)
+    vy_neg_streak: int = 0  # sustained −vy (image up / descent-like)
+    saw_sustained_pos_vy: bool = False
     close_since: Optional[float] = None
     close_extra: int = 0
     close_peak_s: float = 1.0
@@ -341,6 +360,66 @@ class FlightCore:
         st.climb_sign = 0.0
         st.t_lift_evidence = None
 
+    def _reset_reversal_progress(self, st: FlightState) -> None:
+        """Drop in-progress reversal evidence across gaps; keep latched detection."""
+        st.vy_pos_streak = 0
+        st.vy_neg_streak = 0
+        st.saw_sustained_pos_vy = False
+        st.vy_signed_hist.clear()
+
+    def _update_vertical_reversal(self, st: FlightState, meas, *, reliable: bool) -> Optional[str]:
+        """Track signed obs_vy; latch sustained +vy → −vy. Returns note when first detected."""
+        if not reliable:
+            self._reset_reversal_progress(st)
+            return None
+        cap = float(meas.capture_t)
+        st.vy_signed_hist.append((cap, float(st.obs_vy)))
+        vy = float(st.obs_vy)
+        if vy >= VY_REVERSAL_HYST_PX_S:
+            st.vy_pos_streak += 1
+            st.vy_neg_streak = 0
+            if st.vy_pos_streak >= VY_REVERSAL_STREAK:
+                st.saw_sustained_pos_vy = True
+        elif vy <= -VY_REVERSAL_HYST_PX_S:
+            st.vy_neg_streak += 1
+            st.vy_pos_streak = 0
+            if (
+                st.saw_sustained_pos_vy
+                and st.vy_neg_streak >= VY_REVERSAL_STREAK
+                and not st.vertical_reversal_detected
+            ):
+                st.vertical_reversal_detected = True
+                return (
+                    f"vertical reversal detected (+vy→−vy, hyst={VY_REVERSAL_HYST_PX_S:.0f}px/s, "
+                    f"streak={VY_REVERSAL_STREAK})"
+                )
+        else:
+            # Deadband: decay progress so chatter near zero does not latch.
+            st.vy_pos_streak = max(0, st.vy_pos_streak - 1)
+            st.vy_neg_streak = max(0, st.vy_neg_streak - 1)
+        return None
+
+    def _altitude_lock_rejection(self, st: FlightState, cfg: FlightConfig, snap, meas) -> str:
+        """Why a would-be altitude-lock sample is rejected (empty = acceptable calm sample)."""
+        if snap is None or meas is None:
+            return "no_measurement"
+        if snap.state != TrackingState.TRACKING:
+            return f"tracking_state={snap.state.value if hasattr(snap.state, 'value') else snap.state}"
+        if not meas.valid:
+            return "measurement_invalid"
+        if meas.pose_mode != PoseMode.ABSOLUTE or not getattr(meas, "absolute_to_origin", False):
+            return "not_absolute_to_origin"
+        dtheta = abs(float(getattr(meas, "dtheta_deg", 0.0) or 0.0))
+        if dtheta > ALT_LOCK_MAX_ABS_DTHETA_DEG:
+            return f"camera_rotation_dtheta={dtheta:.1f}"
+        suppress = str(getattr(meas, "suppress_reasons", "") or "")
+        if "large_image_rotation_may_mimic_translation" in suppress:
+            return "rotation_ambiguous_translation"
+        if abs(float(st.obs_vy)) > cfg.vy_lock_thresh:
+            return f"|obs_vy|={st.obs_vy:.2f}>thresh={cfg.vy_lock_thresh:.0f}"
+        # Horizontal velocity is intentionally NOT required for altitude lock.
+        return ""
+
     def tick(self, now: float, ev: ExternalEvents) -> TickDecision:
         st = self.state
         cfg = self.cfg
@@ -467,8 +546,12 @@ class FlightCore:
             st.last_obs_x = st.last_obs_y = st.last_obs_s = None
             self._revoke_hover(st)
             self._revoke_climb_evidence(st)
+            self._reset_reversal_progress(st)
             if not st.alt_locked:
                 st.alt_lock_meas_streak = 0
+                st.calm_y_samples.clear()
+                st.alt_lock_candidate = False
+                st.altitude_lock_rejection_reason = "tracking_gap_or_invalid"
         # NO_NEW_BUT_FRESH: keep cmd_* and streaks; do not re-step PD; do not refresh watchdog.
 
         # --- ARMING (non-blocking schedule; vision/watchdog continue) ---
@@ -613,21 +696,47 @@ class FlightCore:
                     # Between climb cue and LIFT_PX — do not accumulate peak-only credit.
                     self._revoke_climb_evidence(st)
 
-        # Altitude lock: NEW TRACKING + calm rates (DEGRADED does not count)
-        if (
-            not st.alt_locked
-            and st.lifted
-            and st.stopping
-            and new_valid
-            and snap is not None
-            and snap.state == TrackingState.TRACKING
-            and abs(st.obs_vy) <= cfg.vy_lock_thresh
-            and abs(st.obs_vx) <= cfg.vy_lock_thresh
-        ):
-            st.alt_lock_meas_streak += 1
+        # Vertical reversal + altitude lock (decoupled from horizontal velocity).
+        # confirmed_hover still requires multi-axis calm via is_visual_stability_evidence.
+        if new_valid and meas is not None:
+            rev_reliable = (
+                snap is not None
+                and snap.state == TrackingState.TRACKING
+                and meas.valid
+                and meas.pose_mode == PoseMode.ABSOLUTE
+                and bool(getattr(meas, "absolute_to_origin", False))
+            )
+            rev_note = self._update_vertical_reversal(st, meas, reliable=rev_reliable)
+            if rev_note:
+                note = ((note + "; ") if note else "") + rev_note
+
+        st.alt_lock_candidate = False
+        if not st.alt_locked and st.lifted and st.stopping and new_valid:
+            st.alt_lock_candidate = True
+            reject = self._altitude_lock_rejection(st, cfg, snap, meas)
+            st.altitude_lock_rejection_reason = reject
+            if not reject:
+                st.alt_lock_meas_streak += 1
+                st.calm_y_samples.append(float(st.obs_y))
+                if len(st.calm_y_samples) > ALT_LOCK_Y_HISTORY:
+                    st.calm_y_samples = st.calm_y_samples[-ALT_LOCK_Y_HISTORY:]
+            else:
+                if st.alt_lock_meas_streak > 0:
+                    note = ((note + "; ") if note else "") + (
+                        f"altitude-lock candidate rejected: {reject} "
+                        f"(streak was {st.alt_lock_meas_streak})"
+                    )
+                st.alt_lock_meas_streak = 0
+                st.calm_y_samples.clear()
         elif new_valid or new_invalid or stale:
             if not st.alt_locked:
+                if st.alt_lock_candidate and st.altitude_lock_rejection_reason:
+                    pass  # already recorded this tick
                 st.alt_lock_meas_streak = 0
+                st.calm_y_samples.clear()
+                if new_invalid or stale:
+                    st.altitude_lock_rejection_reason = "tracking_gap_or_invalid"
+                st.alt_lock_candidate = bool(st.lifted and st.stopping and new_valid)
 
         if (
             not st.alt_locked
@@ -635,13 +744,22 @@ class FlightCore:
             and st.stopping
             and st.alt_lock_meas_streak >= cfg.vy_lock_streak
             and new_valid
+            and not st.altitude_lock_rejection_reason
         ):
+            ys = st.calm_y_samples[-cfg.vy_lock_streak :] or [float(st.obs_y)]
+            st.y_baseline = float(median(ys))
             st.alt_locked = True
             st.alt_lock_t = now
             st.t_alt_lock = now - st.t0
             st.ignore_y = False
-            st.y_baseline = float(st.obs_y)
+            st.alt_lock_candidate = False
+            st.altitude_lock_rejection_reason = ""
+            # Avoid derivative / PD spikes when y feedback first enables.
             self.ctrl.reset_motion()
+            st.obs_vx = st.obs_vy = st.obs_vs = 0.0
+            st.last_obs_capture_t = None
+            st.last_obs_x = st.last_obs_y = st.last_obs_s = None
+            self._prev_pd_capture = None
             st.end_mono = now + cfg.hold_secs
             if st.hover_thr is None:
                 st.hover_thr = cfg.float_thr
@@ -649,7 +767,11 @@ class FlightCore:
             st.phase = Phase.HOLD
             st.hover_confirm_meas_streak = 0
             st.confirmed_hover = False
-            note = f"altitude hold y_baseline={st.y_baseline:+.1f}"
+            rev = " after vertical reversal" if st.vertical_reversal_detected else ""
+            note = (
+                f"altitude reference established y_baseline={st.y_baseline:+.1f} "
+                f"(median of {len(ys)} calm samples){rev}"
+            )
         elif st.lifted and not st.alt_locked and st.lift_t is not None and (now - st.lift_t) >= cfg.alt_lock_give_up_s:
             self._terminate(
                 st, now, f"no calm altitude lock in {cfg.alt_lock_give_up_s:.0f}s after liftoff", SafetyAction.LAND
@@ -842,10 +964,17 @@ class FlightCore:
 
         m_ok = st.meas_kind in (MeasEventKind.NEW_VALID, MeasEventKind.NO_NEW_BUT_FRESH)
         info = dict(st.cmd_info) if st.cmd_info else {}
-        info.setdefault("vx", st.obs_vx)
-        info.setdefault("vy", st.obs_vy)
+        info["vx"] = st.obs_vx
+        info["vy"] = st.obs_vy
+        info["obs_vx"] = st.obs_vx
         info["obs_vy"] = st.obs_vy
         info["vs"] = info.get("vs", st.obs_vs)
+        info["alt_lock_meas_streak"] = float(st.alt_lock_meas_streak)
+        info["vertical_reversal_detected"] = 1.0 if st.vertical_reversal_detected else 0.0
+        info["altitude_lock_candidate"] = 1.0 if st.alt_lock_candidate else 0.0
+        info["altitude_lock_rejection_reason"] = st.altitude_lock_rejection_reason
+        info["y_baseline"] = st.y_baseline
+        info["alt_locked"] = 1.0 if st.alt_locked else 0.0
 
         return TickDecision(
             phase=st.phase,
@@ -857,7 +986,14 @@ class FlightCore:
             req_pitch=int(req_p),
             req_thr=int(req_t),
             m_ok=m_ok,
-            obs=dict(x=st.obs_x, y=st.obs_y, s=st.obs_s, n=float(st.obs_n), vy=st.obs_vy),
+            obs=dict(
+                x=st.obs_x,
+                y=st.obs_y,
+                s=st.obs_s,
+                n=float(st.obs_n),
+                vx=st.obs_vx,
+                vy=st.obs_vy,
+            ),
             info=info,
             ignore_y=st.ignore_y,
             armed=st.armed,
