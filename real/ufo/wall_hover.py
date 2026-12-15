@@ -274,6 +274,19 @@ def save_reference_frame(frame, out_dir):
     return local, shared
 
 
+def save_local_reference_frame(frame, out_dir, *, index: int = 0):
+    """Write an accepted independent local reference (distinct from origin reference.jpg)."""
+    import shutil
+
+    local = os.path.join(out_dir, f"local-reference-{index:02d}.jpg")
+    cv2.imwrite(local, frame)
+    name, _day, dst_dir = _results_day_dir(out_dir)
+    shared = os.path.join(dst_dir, f"{name}-local-reference-{index:02d}.jpg")
+    shutil.copy2(local, shared)
+    note(f"local reference saved: {local} and {shared}")
+    return local, shared
+
+
 def save_flow_frame(frame, frames_dir, index, t_sec):
     """Save one frame that wall_flow / the matcher receives (resized JPEG)."""
     os.makedirs(frames_dir, exist_ok=True)
@@ -596,6 +609,7 @@ def run_loop(
         out=out,
         note=note,
         save_reference_frame=save_reference_frame,
+        save_local_reference_frame=save_local_reference_frame,
         push_flight_artifacts_to_git=push_flight_artifacts_to_git,
         arm_motors=arm_motors,
         save_trim=save_trim,

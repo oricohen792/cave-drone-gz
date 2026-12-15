@@ -5,6 +5,7 @@ Deterministic decisions live in wall_hover_core.FlightCore.
 from __future__ import annotations
 
 import csv
+import json
 import os
 import queue
 import threading
@@ -150,6 +151,7 @@ def run_control_loop(
     CLOSE_RELEASE_RATE_SLOW=150.0,
     CLOSE_RELEASE_RATE_FAST=800.0,
     CLOSE_RESUME_VS=0.05,
+    save_local_reference_frame=None,
 ):
     """Run flight. `arm_motors` kept for API compat; production arming uses ARM_STEPS in-core.
 
@@ -186,6 +188,11 @@ def run_control_loop(
             "relative_damping_active attitude_suppress_reason "
             "close_relieved close_release_rate close_release_reason "
             "close_extra_before_release pitch_before_close_extra pitch_after_close_extra "
+            "local_reference_id local_reference_active local_reference_age_ms "
+            "local_candidate_score local_validation_streak local_rejection_reason "
+            "local_reset_count time_since_absolute_ms time_since_usable_visual_ms "
+            "absolute_recovery_attempts absolute_recovery_success "
+            "local_x local_y local_scale "
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
             "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
         ).split()
@@ -247,6 +254,8 @@ def run_control_loop(
     safety_t = None
     prev_tick = t_start
     next_tick = t_start
+    local_ref_save_index = 0
+    flight_events: list = []
 
     def _initiate_safety(decision):
         nonlocal safety_initiated, safety_t
@@ -332,6 +341,18 @@ def run_control_loop(
                 note(f"wall_hover: {decision.note}")
             if decision.save_reference and last_frame is not None:
                 save_reference_frame(last_frame, out)
+            if getattr(decision, "save_local_reference", False) and save_local_reference_frame is not None:
+                loc_img = tracker.take_local_ref_image()
+                if loc_img is not None:
+                    save_local_reference_frame(loc_img, out, index=local_ref_save_index)
+                    local_ref_save_index += 1
+            for ev_item in tracker.drain_local_events():
+                ev_item = dict(ev_item)
+                ev_item["t"] = float(ev_item.get("t_mono", now)) - t_start
+                flight_events.append(ev_item)
+            if core.state.flight_events:
+                flight_events.extend(core.state.flight_events)
+                core.state.flight_events.clear()
 
             # Safety BEFORE ordinary stick application (P0.5)
             if decision.safety != SafetyAction.NONE:
@@ -383,6 +404,12 @@ def run_control_loop(
             log_fp.close()
         except Exception:
             pass
+        try:
+            events_path = os.path.join(out, "flight_events.json")
+            with open(events_path, "w") as ef:
+                json.dump(flight_events, ef, indent=2, default=str)
+        except Exception as e:
+            note(f"flight_events.json write failed: {e!r}")
 
     st = core.state
     end_reason = st.reason or "time is up"
@@ -528,6 +555,20 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             f"{float(info.get('close_extra_before_release', 0)):.2f}",
             int(float(info.get("pitch_before_close_extra", 0))),
             int(float(info.get("pitch_after_close_extra", 0))),
+            int(float(info.get("local_reference_id", -1))),
+            int(float(info.get("local_reference_active", 0))),
+            f"{float(info.get('local_reference_age_ms', 0)):.1f}",
+            f"{float(info.get('local_candidate_score', 0)):.3f}",
+            int(float(info.get("local_validation_streak", 0))),
+            info.get("local_rejection_reason", ""),
+            int(float(info.get("local_reset_count", 0))),
+            f"{float(info.get('time_since_absolute_ms', 0)):.1f}",
+            f"{float(info.get('time_since_usable_visual_ms', 0)):.1f}",
+            int(float(info.get("absolute_recovery_attempts", 0))),
+            int(float(info.get("absolute_recovery_success", 0))),
+            f"{float(info.get('local_x', 0)):.2f}",
+            f"{float(info.get('local_y', 0)):.2f}",
+            f"{float(info.get('local_scale', 1)):.3f}",
             f"{getattr(meas, 'theta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'dtheta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'spatial_coverage', 0.0):.4f}" if meas else "",

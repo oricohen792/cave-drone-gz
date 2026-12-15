@@ -132,6 +132,9 @@ class FlightConfig:
     rel_damp_min_inliers: int = 15
     rel_damp_max_age_ms: float = 250.0
     rel_damp_min_conf: float = 0.20
+    # Independent LOCAL reference stabilization (bounded; never refreshes abs watchdog).
+    local_pd_limit_scale: float = 0.70
+    local_ignore_y: bool = True  # do not altitude-lock from a local reset
     hold_secs: float = 120.0
     want_fly: bool = True
     persist_trim: bool = False
@@ -225,8 +228,26 @@ class FlightState:
     cmd_info: Dict[str, float] = field(default_factory=dict)
     cmd_fresh: bool = False
     relative_damping_active: bool = False
+    local_tracking_active: bool = False
+    local_just_accepted: bool = False
+    last_local_usable_capture_t: Optional[float] = None
     attitude_suppress_reason: str = ""
     thr_phase_base: float = 0.0
+    flight_events: List[Dict[str, Any]] = field(default_factory=list)
+    # Mirrored local diagnostics for CSV
+    local_reference_id: int = -1
+    local_candidate_score: float = 0.0
+    local_validation_streak: int = 0
+    local_rejection_reason: str = ""
+    local_reset_count: int = 0
+    time_since_absolute_ms: float = float("inf")
+    time_since_usable_visual_ms: float = float("inf")
+    absolute_recovery_attempts: int = 0
+    absolute_recovery_success: bool = False
+    local_x: float = 0.0
+    local_y: float = 0.0
+    local_scale: float = 1.0
+    local_reference_age_ms: float = 0.0
     # Relative damping velocity state (independent of absolute obs)
     rel_last_capture_t: Optional[float] = None
     rel_last_x: Optional[float] = None
@@ -285,6 +306,7 @@ class TickDecision:
     confirmed_hover: bool
     note: Optional[str] = None
     save_reference: bool = False
+    save_local_reference: bool = False
     start_arming: bool = False
     # Soft-lock origin was attempted
     try_origin_lock: bool = False
@@ -425,6 +447,77 @@ class FlightCore:
         if conf < cfg.rel_damp_min_conf:
             return False
         return True
+
+    def _local_pd_ok(self, meas, now: float, cfg: FlightConfig) -> bool:
+        if meas is None:
+            return False
+        if hasattr(meas, "usable_for_local_pd"):
+            return bool(meas.usable_for_local_pd(now, cfg.stale_ms))
+        return (
+            bool(getattr(meas, "valid", False))
+            and getattr(meas, "pose_mode", None) == PoseMode.LOCAL
+            and not bool(getattr(meas, "absolute_to_origin", False))
+        )
+
+    def _sync_local_diag(self, st: FlightState, meas) -> None:
+        if meas is None:
+            return
+        st.local_reference_id = int(getattr(meas, "local_reference_id", -1) or -1)
+        st.local_candidate_score = float(getattr(meas, "local_candidate_score", 0.0) or 0.0)
+        st.local_validation_streak = int(getattr(meas, "local_validation_streak", 0) or 0)
+        st.local_rejection_reason = str(getattr(meas, "local_rejection_reason", "") or "")
+        st.local_reset_count = int(getattr(meas, "local_reset_count", 0) or 0)
+        st.time_since_absolute_ms = float(getattr(meas, "time_since_absolute_ms", float("inf")))
+        st.time_since_usable_visual_ms = float(getattr(meas, "time_since_usable_visual_ms", float("inf")))
+        st.absolute_recovery_attempts = int(getattr(meas, "absolute_recovery_attempts", 0) or 0)
+        st.absolute_recovery_success = bool(getattr(meas, "absolute_recovery_success", False))
+        st.local_x = float(getattr(meas, "local_x", getattr(meas, "x", 0.0)) or 0.0)
+        st.local_y = float(getattr(meas, "local_y", getattr(meas, "y", 0.0)) or 0.0)
+        st.local_scale = float(getattr(meas, "local_scale", getattr(meas, "s", 1.0)) or 1.0)
+        st.local_reference_age_ms = float(getattr(meas, "local_reference_age_ms", 0.0) or 0.0)
+
+    def _on_local_reference_accepted(self, st: FlightState, now: float, meas) -> None:
+        """Reset reference-dependent controller state without restarting takeoff."""
+        st.local_tracking_active = True
+        st.local_just_accepted = True
+        st.last_local_usable_capture_t = float(meas.capture_t)
+        self.ctrl.reset_motion()
+        self._clear_close_state(st)
+        self._clear_relative_damping_state(st)
+        st.obs_vx = st.obs_vy = st.obs_vs = 0.0
+        st.last_obs_capture_t = None
+        st.last_obs_x = st.last_obs_y = st.last_obs_s = None
+        self._prev_pd_capture = None
+        # Never promote a local reset into altitude lock / confirmed hover.
+        st.alt_lock_meas_streak = 0
+        st.calm_y_samples.clear()
+        st.alt_lock_candidate = False
+        st.altitude_lock_rejection_reason = "local_reference_no_altitude_lock"
+        self._revoke_hover(st)
+        st.flight_events.append(
+            {
+                "event": "local_reference_accepted",
+                "t": now - st.t0,
+                "local_reference_id": int(getattr(meas, "local_reference_id", -1)),
+                "local_reset_count": int(getattr(meas, "local_reset_count", 0)),
+            }
+        )
+
+    def _on_absolute_restored_from_local(self, st: FlightState, now: float, meas) -> None:
+        st.local_tracking_active = False
+        st.local_just_accepted = False
+        self.ctrl.prev = None
+        self.ctrl.vel[:] = 0.0
+        self._clear_close_state(st)
+        st.flight_events.append(
+            {
+                "event": "absolute_recovered_from_local",
+                "t": now - st.t0,
+                "x": float(meas.x),
+                "y": float(meas.y),
+                "s": float(meas.s),
+            }
+        )
 
     def _revoke_climb_evidence(self, st: FlightState) -> None:
         """Clear unconfirmed liftoff-streak credit only — never restarts initial takeoff."""
@@ -623,16 +716,22 @@ class FlightCore:
                 new_invalid = True
                 usable_now = False
 
-        # Relative damping candidate: new snap that is relative-only (classified NEW_INVALID for absolute).
+        # Relative / local candidates (classified NEW_INVALID for absolute watchdog).
         rel_meas = None
+        local_meas = None
         if ev.new_snap is not None and getattr(ev.new_snap, "measurement", None) is not None:
             cand = ev.new_snap.measurement
-            if self._relative_damping_ok(cand, now, cfg):
+            if self._local_pd_ok(cand, now, cfg):
+                local_meas = cand
+            elif self._relative_damping_ok(cand, now, cfg):
                 rel_meas = cand
 
+        save_local_ref = False
         if new_valid and meas is not None:
             was_rel = st.relative_damping_active
+            was_local = st.local_tracking_active
             self._update_obs(st, meas)
+            self._sync_local_diag(st, meas)
             # Stability / hover revoke BEFORE PD so trim cannot use stale confirmation.
             if st.alt_locked:
                 if is_visual_stability_evidence(snap, st, cfg):
@@ -647,16 +746,46 @@ class FlightCore:
             st.last_usable_mono = now
             st.last_usable_capture_t = float(meas.capture_t)
             self._clear_relative_damping_state(st)
-            # Avoid a derivative spike when absolute returns after relative-only damping.
-            if was_rel:
+            # Avoid a derivative spike when absolute returns after relative/local tracking.
+            if was_rel or was_local:
                 self.ctrl.prev = None
                 self.ctrl.vel[:] = 0.0
+            if was_local:
+                self._on_absolute_restored_from_local(st, now, meas)
+                note = ((note + "; ") if note else "") + "absolute recovered from local"
+            st.local_tracking_active = False
             self._apply_pd(st, cfg, meas, now)
             st.cmd_fresh = True
             st.attitude_suppress_reason = ""
             st.relative_damping_active = False
+        elif local_meas is not None:
+            # LOCAL PD: stabilize vs independent ref. Does NOT refresh absolute watchdog.
+            first_local = not st.local_tracking_active
+            if first_local or str(getattr(local_meas, "reason", "")) == "local_reference_acquired":
+                self._on_local_reference_accepted(st, now, local_meas)
+                save_local_ref = True
+                note = ((note + "; ") if note else "") + (
+                    f"local reference acquired id={getattr(local_meas, 'local_reference_id', -1)}"
+                )
+            self._update_obs(st, local_meas)
+            self._sync_local_diag(st, local_meas)
+            st.last_local_usable_capture_t = float(local_meas.capture_t)
+            self._clear_relative_damping_state(st)
+            self._apply_pd(st, cfg, local_meas, now, local_mode=True)
+            st.cmd_fresh = True
+            st.attitude_suppress_reason = ""
+            st.relative_damping_active = False
+            st.local_tracking_active = True
+            st.local_just_accepted = False
+            self._revoke_hover(st)
+            if not st.alt_locked:
+                st.alt_lock_meas_streak = 0
+                st.calm_y_samples.clear()
+                st.alt_lock_candidate = False
+                st.altitude_lock_rejection_reason = "local_reference_no_altitude_lock"
         elif rel_meas is not None:
             # Temporary damping only — does not refresh absolute watchdog or enable lock/hover.
+            self._sync_local_diag(st, rel_meas)
             self._apply_relative_damping(st, cfg, rel_meas, now)
             st.cmd_fresh = True
             st.relative_damping_active = True
@@ -995,7 +1124,9 @@ class FlightCore:
         if now >= st.end_mono and st.reason is None:
             self._terminate(st, now, "time is up", SafetyAction.LAND if st.armed else SafetyAction.NONE)
 
-        return self._decision(st, now, note=note, save_reference=save_ref)
+        return self._decision(
+            st, now, note=note, save_reference=save_ref, save_local_reference=save_local_ref
+        )
 
     def _update_obs(self, st: FlightState, meas) -> None:
         x, y, s = float(meas.x), float(meas.y), float(meas.s)
@@ -1180,7 +1311,9 @@ class FlightCore:
             st.close_extra_f = max(0.0, st.close_extra_f - rate * dt)
         st.close_extra = int(max(0, min(cfg.close_max_extra, round(st.close_extra_f))))
 
-    def _apply_pd(self, st: FlightState, cfg: FlightConfig, meas, now: float) -> None:
+    def _apply_pd(
+        self, st: FlightState, cfg: FlightConfig, meas, now: float, *, local_mode: bool = False
+    ) -> None:
         # dt between PD updates from capture timestamps (not control-loop dt)
         prev_cap = getattr(self, "_prev_pd_capture", None)
         if prev_cap is not None and meas.capture_t > prev_cap:
@@ -1190,16 +1323,28 @@ class FlightCore:
         self._prev_pd_capture = float(meas.capture_t)
 
         x_cmd = float(meas.x)
-        y_cmd = 0.0 if st.ignore_y else float(meas.y) - st.y_baseline
+        # Local reset is not a physical altitude reference — keep y ignored unless already locked.
+        ignore_y = st.ignore_y or (local_mode and cfg.local_ignore_y) or (local_mode and not st.alt_locked)
+        y_cmd = 0.0 if ignore_y else float(meas.y) - st.y_baseline
         (roll, pitch, thr), info = self.ctrl.step(
             x_cmd,
             y_cmd,
             float(meas.s),
             dt_meas,
-            learn_trim=bool(cfg.persist_trim and st.confirmed_hover and st.alt_locked),
+            learn_trim=bool(cfg.persist_trim and st.confirmed_hover and st.alt_locked and not local_mode),
             scale_weight=float(meas.conf_s),
         )
-        if st.ignore_y:
+        if local_mode:
+            # Bounded local stabilization — PD remains free; tighten clamps only.
+            # Do not apply takeoff pitch-gain doubling (local coords are not climb phase).
+            lim = max(1, int(round(float(getattr(self.ctrl, "limit", 30)) * float(cfg.local_pd_limit_scale))))
+            roll = int(max(-lim, min(lim, roll)))
+            bias = int(self.ctrl.pitch_bias)
+            pitch = int(max(-lim, min(lim, pitch - bias)) + bias)
+            info = dict(info)
+            info["local_mode"] = 1.0
+            info["local_limit"] = float(lim)
+        elif st.ignore_y:
             bias = int(self.ctrl.pitch_bias)
             pitch_corr = pitch - bias
             roll = int(max(-cfg.takeoff_roll_limit, min(cfg.takeoff_roll_limit, int(roll * cfg.takeoff_roll_gain))))
@@ -1346,12 +1491,15 @@ class FlightCore:
         now: float,
         note: Optional[str] = None,
         save_reference: bool = False,
+        save_local_reference: bool = False,
         try_origin_lock: bool = False,
     ) -> TickDecision:
         req_r, req_p, req_t = self._compute_applied(st)
         rb, pb, tb = 128 + req_r, 128 + req_p, 128 + req_t
 
         m_ok = st.meas_kind in (MeasEventKind.NEW_VALID, MeasEventKind.NO_NEW_BUT_FRESH)
+        if st.local_tracking_active and st.cmd_fresh:
+            m_ok = True  # visual OK for logging; absolute watchdog still uses last_usable_capture_t
         info = dict(st.cmd_info) if st.cmd_info else {}
         info["vx"] = st.obs_vx
         info["vy"] = st.obs_vy
@@ -1383,6 +1531,20 @@ class FlightCore:
         info["close_extra_before_release"] = float(st.close_extra_before_release)
         info["pitch_before_close_extra"] = float(st.pitch_before_close_extra)
         info["pitch_after_close_extra"] = float(st.pitch_after_close_extra)
+        info["local_reference_active"] = 1.0 if st.local_tracking_active else 0.0
+        info["local_reference_id"] = float(st.local_reference_id)
+        info["local_reference_age_ms"] = float(st.local_reference_age_ms)
+        info["local_candidate_score"] = float(st.local_candidate_score)
+        info["local_validation_streak"] = float(st.local_validation_streak)
+        info["local_rejection_reason"] = st.local_rejection_reason
+        info["local_reset_count"] = float(st.local_reset_count)
+        info["time_since_absolute_ms"] = float(st.time_since_absolute_ms)
+        info["time_since_usable_visual_ms"] = float(st.time_since_usable_visual_ms)
+        info["absolute_recovery_attempts"] = float(st.absolute_recovery_attempts)
+        info["absolute_recovery_success"] = 1.0 if st.absolute_recovery_success else 0.0
+        info["local_x"] = float(st.local_x)
+        info["local_y"] = float(st.local_y)
+        info["local_scale"] = float(st.local_scale)
 
         return TickDecision(
             phase=st.phase,
@@ -1412,6 +1574,7 @@ class FlightCore:
             confirmed_hover=st.confirmed_hover,
             note=note,
             save_reference=save_reference,
+            save_local_reference=save_local_reference,
             try_origin_lock=try_origin_lock,
         )
 

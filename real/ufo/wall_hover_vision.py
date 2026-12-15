@@ -28,6 +28,7 @@ class TrackingState(str, Enum):
 class PoseMode(str, Enum):
     ABSOLUTE = "ABSOLUTE"  # vs original reference chain
     RELATIVE = "RELATIVE"  # vs recent frame only; not for absolute PD
+    LOCAL = "LOCAL"  # vs new independent reference; unknown original pose
     UNKNOWN = "UNKNOWN"
 
 
@@ -42,6 +43,25 @@ MIN_ABS_COVERAGE = 0.08
 MAX_ABS_REPROJ_PX = 6.0
 MAX_CHAIN_UNCERTAINTY = 3.5
 DETERIORATE_INLIERS = 20  # below this, try linked history before expensive wide
+
+# Independent local-reference recovery (not soft-rekey / not origin-linked).
+LOCAL_ACQUIRE_DELAY_S = 0.30
+LOCAL_VALIDATE_FRAMES = 3
+LOCAL_MIN_FEATURES = 18
+LOCAL_MIN_INLIERS = 12
+LOCAL_MIN_COVERAGE = 0.08
+LOCAL_MAX_REPROJ_PX = 5.0
+LOCAL_MAX_ABS_THETA_DEG = 12.0
+LOCAL_MIN_SHARPNESS = 35.0
+LOCAL_MAX_MOTION_PX = 40.0
+LOCAL_MAX_SCALE_DEV = 0.25
+LOCAL_CANDIDATE_BUFFER = 8
+LOCAL_MAX_RESETS = 3
+LOCAL_MIN_RESET_INTERVAL_S = 1.5
+LOCAL_ABS_RECOVERY_INTERVAL_S = 0.40
+LOCAL_ABS_RELOC_BUDGET_MS = 25.0
+LOCAL_MATCH_BUDGET_MS = 45.0
+LOCAL_ABS_RECOVERY_STREAK = 2
 
 
 @dataclass
@@ -116,6 +136,21 @@ class Measurement:
     budget_exhausted: bool = False
     selected_ref_id: int = -1
     suppress_reasons: str = ""
+    # Local-reference diagnostics (never imply absolute_to_origin).
+    local_reference_id: int = -1
+    local_reference_active: bool = False
+    local_reference_age_ms: float = 0.0
+    local_candidate_score: float = 0.0
+    local_validation_streak: int = 0
+    local_rejection_reason: str = ""
+    local_reset_count: int = 0
+    time_since_absolute_ms: float = float("inf")
+    time_since_usable_visual_ms: float = float("inf")
+    absolute_recovery_attempts: int = 0
+    absolute_recovery_success: bool = False
+    local_x: float = 0.0
+    local_y: float = 0.0
+    local_scale: float = 1.0
 
     @property
     def processing_duration_ms(self) -> float:
@@ -138,6 +173,15 @@ class Measurement:
             and self.conf_track >= 0.25
         )
 
+    def usable_for_local_pd(self, now: float, stale_ms: float) -> bool:
+        return (
+            self.valid
+            and self.pose_mode == PoseMode.LOCAL
+            and not self.absolute_to_origin
+            and self.age_ms(now) <= stale_ms
+            and self.conf_track >= 0.25
+        )
+
 
 @dataclass
 class FrameRecord:
@@ -146,6 +190,21 @@ class FrameRecord:
     gray: np.ndarray
     pose_from_origin: Optional[SimilarityPose] = None  # None => unknown absolute
     linked_to_origin: bool = False
+    sharpness: float = 0.0
+    feature_count: int = 0
+    score: float = 0.0
+
+
+@dataclass
+class LocalCandidate:
+    """Buffered frame scored as a possible independent local reference."""
+
+    frame_id: int
+    capture_t: float
+    gray: np.ndarray
+    sharpness: float
+    feature_count: int
+    score: float
 
 
 @dataclass
@@ -161,6 +220,8 @@ class TrackerSnapshot:
     state_reason: str = ""
     ref_change_reason: str = ""
     origin_ok: bool = False
+    local_reference_active: bool = False
+    local_reset_count: int = 0
 
 
 def _load_matcher(path: str):
@@ -180,6 +241,37 @@ def _gray(frame: np.ndarray) -> np.ndarray:
 def count_features(gray: np.ndarray) -> int:
     pts = cv2.goodFeaturesToTrack(gray, 300, 0.01, 10, blockSize=5)
     return 0 if pts is None else int(len(pts))
+
+
+def image_sharpness(gray: np.ndarray) -> float:
+    """Laplacian variance — low on motion blur."""
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def score_reference_candidate(
+    *,
+    sharpness: float,
+    feature_count: int,
+    coverage: float = 0.0,
+    inliers: int = 0,
+    reproj: float = 99.0,
+    abs_theta_deg: float = 0.0,
+) -> float:
+    """Higher is better. Penalize blur, sparse features, rotation, high reprojection."""
+    sharp_n = min(1.0, sharpness / 120.0)
+    feat_n = min(1.0, feature_count / 80.0)
+    cov_n = min(1.0, coverage / 0.20) if coverage > 0 else feat_n * 0.5
+    inl_n = min(1.0, inliers / 40.0) if inliers > 0 else feat_n * 0.5
+    reproj_n = 1.0 if reproj < 3.0 else max(0.0, 1.0 - (reproj - 3.0) / 10.0)
+    rot_pen = max(0.0, 1.0 - abs(abs_theta_deg) / 25.0)
+    return float(
+        0.30 * sharp_n
+        + 0.25 * feat_n
+        + 0.15 * cov_n
+        + 0.15 * inl_n
+        + 0.10 * reproj_n
+        + 0.05 * rot_pen
+    )
 
 
 def match_pair(
@@ -340,6 +432,28 @@ class ReferenceTracker:
         self._prev_theta_rad: Optional[float] = None
         self.last_candidate_log: List[Dict[str, Any]] = []
 
+        # Independent local reference (orthogonal to soft-rekey / origin chain).
+        self.local_candidates: Deque[LocalCandidate] = deque(maxlen=LOCAL_CANDIDATE_BUFFER)
+        self.local_active = False
+        self.local_ref_gray: Optional[np.ndarray] = None
+        self.local_ref_id: int = -1
+        self.local_ref_t: float = 0.0
+        self.local_ref_score: float = 0.0
+        self.local_reset_count: int = 0
+        self.local_last_reset_t: float = 0.0
+        self.local_validation_streak: int = 0
+        self.local_pending: Optional[LocalCandidate] = None
+        self.local_pending_last_fid: int = -1
+        self.local_rejection_reason: str = ""
+        self.local_candidate_score: float = 0.0
+        self.last_absolute_capture_t: Optional[float] = None
+        self.last_usable_visual_capture_t: Optional[float] = None
+        self.absolute_recovery_attempts: int = 0
+        self.absolute_recovery_streak: int = 0
+        self.last_abs_recovery_attempt_t: float = 0.0
+        self._pending_local_ref_bgr: Optional[np.ndarray] = None
+        self._local_events: List[Dict[str, Any]] = []
+
     def has_origin(self) -> bool:
         with self._lock:
             return self.origin_ok and self.origin_gray is not None
@@ -397,6 +511,7 @@ class ReferenceTracker:
             self.ref_change_reason = "lock_origin"
             self.consecutive_failures = 0
             self.history.clear()
+            sharp = image_sharpness(g)
             self.history.append(
                 FrameRecord(
                     frame_id=fid,
@@ -404,8 +519,14 @@ class ReferenceTracker:
                     gray=g.copy(),
                     pose_from_origin=SimilarityPose(),
                     linked_to_origin=True,
+                    sharpness=sharp,
+                    feature_count=n,
+                    score=score_reference_candidate(sharpness=sharp, feature_count=n),
                 )
             )
+            self._clear_local_reference(reason="origin_lock")
+            self.last_absolute_capture_t = capture_t
+            self.last_usable_visual_capture_t = capture_t
             m = Measurement(
                 valid=True,
                 x=0.0,
@@ -557,12 +678,232 @@ class ReferenceTracker:
         recent = list(reversed(self.history))[:HISTORY_FALLBACK_MAX]
         return [r for r in recent if r.linked_to_origin and r.pose_from_origin is not None]
 
+    def take_local_ref_image(self) -> Optional[np.ndarray]:
+        """Consume pending local-reference BGR/gray image for recording (once)."""
+        with self._lock:
+            img = self._pending_local_ref_bgr
+            self._pending_local_ref_bgr = None
+            return img
+
+    def drain_local_events(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            ev = list(self._local_events)
+            self._local_events.clear()
+            return ev
+
+    def _clear_local_reference(self, *, reason: str) -> None:
+        was = self.local_active
+        self.local_active = False
+        self.local_ref_gray = None
+        self.local_ref_id = -1
+        self.local_ref_t = 0.0
+        self.local_ref_score = 0.0
+        self.local_validation_streak = 0
+        self.local_pending = None
+        self.local_pending_last_fid = -1
+        self.local_rejection_reason = reason
+        self.absolute_recovery_streak = 0
+        if was:
+            self._local_events.append(
+                {"event": "local_reference_lost", "t_mono": time.monotonic(), "reason": reason}
+            )
+
+    def _time_since_absolute_ms(self, capture_t: float) -> float:
+        if self.last_absolute_capture_t is None:
+            return float("inf")
+        return 1000.0 * max(0.0, capture_t - self.last_absolute_capture_t)
+
+    def _time_since_usable_visual_ms(self, capture_t: float) -> float:
+        if self.last_usable_visual_capture_t is None:
+            return float("inf")
+        return 1000.0 * max(0.0, capture_t - self.last_usable_visual_capture_t)
+
+    def _push_candidate(self, fid: int, capture_t: float, gray: np.ndarray) -> LocalCandidate:
+        sharp = image_sharpness(gray)
+        n_feat = count_features(gray)
+        score = score_reference_candidate(sharpness=sharp, feature_count=n_feat)
+        cand = LocalCandidate(
+            frame_id=fid,
+            capture_t=capture_t,
+            gray=gray.copy(),
+            sharpness=sharp,
+            feature_count=n_feat,
+            score=score,
+        )
+        # Reject obvious blur / empty frames from the buffer.
+        if sharp >= LOCAL_MIN_SHARPNESS * 0.5 and n_feat >= max(8, LOCAL_MIN_FEATURES // 2):
+            self.local_candidates.append(cand)
+        self.local_candidate_score = score
+        return cand
+
+    def _best_local_candidate(self, *, exclude_id: int = -1) -> Optional[LocalCandidate]:
+        best = None
+        for c in self.local_candidates:
+            if c.frame_id == exclude_id:
+                continue
+            if c.sharpness < LOCAL_MIN_SHARPNESS or c.feature_count < LOCAL_MIN_FEATURES:
+                continue
+            if best is None or c.score > best.score:
+                best = c
+        return best
+
+    def _local_hit_ok(self, hit: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+        if hit is None:
+            return False, "no_match"
+        if int(hit["n"]) < LOCAL_MIN_INLIERS:
+            return False, f"inliers={hit['n']}"
+        if float(hit["coverage"]) < LOCAL_MIN_COVERAGE:
+            return False, f"coverage={hit['coverage']:.3f}"
+        if float(hit["reproj"]) > LOCAL_MAX_REPROJ_PX:
+            return False, f"reproj={hit['reproj']:.2f}"
+        if abs(float(np.degrees(hit["pose"].theta))) > LOCAL_MAX_ABS_THETA_DEG:
+            return False, f"theta={np.degrees(hit['pose'].theta):.1f}"
+        if abs(float(hit["x"])) > LOCAL_MAX_MOTION_PX or abs(float(hit["y"])) > LOCAL_MAX_MOTION_PX:
+            return False, "motion_too_large"
+        if abs(float(hit["s"]) - 1.0) > LOCAL_MAX_SCALE_DEV:
+            return False, f"scale={hit['s']:.3f}"
+        if float(hit["conf_track"]) < 0.30:
+            return False, "low_conf"
+        return True, "ok"
+
+    def _accept_local_reference(self, cand: LocalCandidate, frame_bgr: np.ndarray) -> None:
+        self.local_active = True
+        self.local_ref_gray = cand.gray.copy()
+        self.local_ref_id = cand.frame_id
+        self.local_ref_t = cand.capture_t
+        self.local_ref_score = cand.score
+        self.local_reset_count += 1
+        self.local_last_reset_t = time.monotonic()
+        self.local_validation_streak = LOCAL_VALIDATE_FRAMES
+        self.local_pending = None
+        self.local_pending_last_fid = -1
+        self.local_rejection_reason = ""
+        self.absolute_recovery_streak = 0
+        self._pending_local_ref_bgr = frame_bgr.copy() if frame_bgr.ndim == 3 else cv2.cvtColor(cand.gray, cv2.COLOR_GRAY2BGR)
+        self.ref_change_reason = f"local_reference_acquired_{cand.frame_id}"
+        self._local_events.append(
+            {
+                "event": "local_reference_acquired",
+                "t_mono": time.monotonic(),
+                "local_reference_id": cand.frame_id,
+                "score": cand.score,
+                "reset_count": self.local_reset_count,
+            }
+        )
+
+    def _try_advance_local_acquisition(
+        self,
+        g: np.ndarray,
+        fid: int,
+        capture_t: float,
+        frame_bgr: np.ndarray,
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+    ) -> Tuple[Optional[Dict[str, Any]], int]:
+        """Validate a buffered candidate against subsequent frames; accept independent local ref."""
+        attempts = 0
+        if self.local_reset_count >= LOCAL_MAX_RESETS:
+            self.local_rejection_reason = "max_local_resets"
+            return None, 0
+        if self.local_last_reset_t > 0 and (time.monotonic() - self.local_last_reset_t) < LOCAL_MIN_RESET_INTERVAL_S:
+            self.local_rejection_reason = "reset_interval"
+            return None, 0
+
+        if self.local_pending is None:
+            best = self._best_local_candidate(exclude_id=fid)
+            if best is None:
+                self.local_rejection_reason = "no_candidate"
+                return None, 0
+            self.local_pending = best
+            self.local_validation_streak = 0
+            self.local_pending_last_fid = best.frame_id
+            self.local_candidate_score = best.score
+            self.local_rejection_reason = "validating"
+            return None, 0
+
+        pending = self.local_pending
+        if fid == self.local_pending_last_fid:
+            return None, 0  # need a distinct subsequent frame
+        hit, a = self._try_match(
+            pending.gray,
+            g,
+            allow_wide=False,
+            ref_id=pending.frame_id,
+            method="local_validate_lk",
+            budget_deadline=budget_deadline,
+            cand_log=cand_log,
+            breakdown=breakdown,
+            breakdown_key="local_validate_ms",
+        )
+        attempts += a
+        self.local_pending_last_fid = fid
+        ok, why = self._local_hit_ok(hit)
+        if not ok:
+            self.local_validation_streak = 0
+            self.local_pending = None
+            self.local_rejection_reason = f"validate_fail_{why}"
+            return None, attempts
+        self.local_validation_streak += 1
+        if self.local_validation_streak < LOCAL_VALIDATE_FRAMES:
+            self.local_rejection_reason = f"validate_streak_{self.local_validation_streak}"
+            return None, attempts
+        self._accept_local_reference(pending, frame_bgr)
+        # Accepted: identity pose on the validating frame vs local ref (near zero motion required).
+        return hit, attempts
+
+    def _match_local_ref(
+        self,
+        g: np.ndarray,
+        budget_deadline: float,
+        cand_log: List[Dict[str, Any]],
+        breakdown: Dict[str, float],
+    ) -> Tuple[Optional[Dict[str, Any]], int]:
+        if self.local_ref_gray is None:
+            return None, 0
+        return self._try_match(
+            self.local_ref_gray,
+            g,
+            allow_wide=False,
+            ref_id=self.local_ref_id,
+            method="local_ref_lk",
+            budget_deadline=budget_deadline,
+            cand_log=cand_log,
+            breakdown=breakdown,
+            breakdown_key="local_ref_ms",
+        )
+
+    def _annotate_local_fields(self, m: Measurement, capture_t: float, *, abs_ok: bool = False) -> None:
+        m.local_reference_id = self.local_ref_id if self.local_active else -1
+        m.local_reference_active = bool(self.local_active)
+        m.local_reference_age_ms = (
+            1000.0 * max(0.0, capture_t - self.local_ref_t) if self.local_active else 0.0
+        )
+        m.local_candidate_score = float(self.local_candidate_score)
+        m.local_validation_streak = int(self.local_validation_streak)
+        m.local_rejection_reason = self.local_rejection_reason
+        m.local_reset_count = int(self.local_reset_count)
+        m.time_since_absolute_ms = self._time_since_absolute_ms(capture_t)
+        m.time_since_usable_visual_ms = self._time_since_usable_visual_ms(capture_t)
+        m.absolute_recovery_attempts = int(self.absolute_recovery_attempts)
+        m.absolute_recovery_success = bool(abs_ok)
+        if m.pose_mode == PoseMode.LOCAL:
+            m.local_x, m.local_y, m.local_scale = float(m.x), float(m.y), float(m.s)
+
     def _process_frame_locked(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
         t_proc0 = time.monotonic()
+        abs_lost_ms = self._time_since_absolute_ms(capture_t)
+        seeking_local = (not self.local_active) and abs_lost_ms >= 1000.0 * LOCAL_ACQUIRE_DELAY_S
+        # Cap total budget so expensive abs reloc cannot starve local acquisition.
+        budget_ms = (
+            LOCAL_MATCH_BUDGET_MS
+            if (self.local_active or seeking_local)
+            else self.match_budget_ms
+        )
         budget_deadline = (
             float("inf")
             if self.offline_ignore_match_budget
-            else t_proc0 + self.match_budget_ms / 1000.0
+            else t_proc0 + budget_ms / 1000.0
         )
         self._frame_i += 1
         self._meas_i += 1
@@ -574,6 +915,10 @@ class ReferenceTracker:
         breakdown: Dict[str, float] = {}
         cand_log: List[Dict[str, Any]] = []
         budget_exhausted = False
+        abs_recovery_success = False
+
+        # Always score recent frames for possible independent local reference.
+        self._push_candidate(fid, capture_t, g)
 
         if not self.origin_ok or self.current_ref_gray is None:
             self._set_state(TrackingState.WAITING_FOR_REFERENCE, "no_origin")
@@ -590,6 +935,161 @@ class ReferenceTracker:
                 candidate_log=cand_log,
             )
             return self._snap(m)
+
+        # --- 0) Active LOCAL reference: stabilize vs independent ref; abs recovery in background ---
+        if self.local_active and self.local_ref_gray is not None:
+            hit_l, a_l = self._match_local_ref(g, budget_deadline, cand_log, breakdown)
+            attempts += a_l
+            ok_l, why_l = self._local_hit_ok(hit_l)
+            # Periodic absolute recovery with a hard sub-budget so it cannot monopolize the frame.
+            do_abs = (time.monotonic() - self.last_abs_recovery_attempt_t) >= LOCAL_ABS_RECOVERY_INTERVAL_S
+            if do_abs and self._budget_remaining(budget_deadline):
+                self.last_abs_recovery_attempt_t = time.monotonic()
+                self.absolute_recovery_attempts += 1
+                abs_deadline = min(
+                    budget_deadline,
+                    time.monotonic() + LOCAL_ABS_RELOC_BUDGET_MS / 1000.0,
+                )
+                hit_a, method_a, relative_only_a, a_a, sel_a, pose_base_a = self._relocalize(
+                    g, abs_deadline, cand_log, breakdown
+                )
+                attempts += a_a
+                if hit_a is not None and not relative_only_a:
+                    ok_q, _why = self._absolute_quality_ok(
+                        hit_a, self.chain_uncertainty + self._uncertainty_step(hit_a)
+                    )
+                    if ok_q:
+                        self.absolute_recovery_streak += 1
+                    else:
+                        self.absolute_recovery_streak = 0
+                    if self.absolute_recovery_streak >= LOCAL_ABS_RECOVERY_STREAK and ok_q:
+                        # Validated absolute recovery — drop local mode.
+                        composed = pose_base_a.compose(hit_a["pose"])
+                        self.linked_to_origin = True
+                        self.current_ref_linked = True
+                        self.pose_to_origin = pose_base_a
+                        self.current_ref_gray = (
+                            self.origin_gray.copy()
+                            if sel_a == self.origin_id and self.origin_gray is not None
+                            else self.current_ref_gray
+                        )
+                        self._clear_local_reference(reason="absolute_recovered")
+                        abs_recovery_success = True
+                        self.last_absolute_capture_t = capture_t
+                        self.last_usable_visual_capture_t = capture_t
+                        self.consecutive_failures = 0
+                        self._set_state(TrackingState.TRACKING, "absolute_recovered_from_local")
+                        x_out, y_out, s_out = composed.as_xy_s()
+                        t_proc1 = time.monotonic()
+                        breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+                        m = Measurement(
+                            valid=True,
+                            x=float(x_out),
+                            y=float(y_out),
+                            s=float(s_out),
+                            n=int(hit_a["n"]),
+                            capture_t=capture_t,
+                            process_start=t_proc0,
+                            process_end=t_proc1,
+                            frame_id=fid,
+                            measurement_id=mid,
+                            reference_id=sel_a,
+                            match_method=f"abs_recovery+{method_a}",
+                            inlier_count=int(hit_a["n"]),
+                            spatial_coverage=float(hit_a["coverage"]),
+                            reprojection_error=float(hit_a["reproj"]),
+                            conf_x=float(hit_a["conf_x"]),
+                            conf_y=float(hit_a["conf_y"]),
+                            conf_s=float(hit_a["conf_s"]),
+                            conf_track=float(hit_a["conf_track"]),
+                            absolute_to_origin=True,
+                            pose_mode=PoseMode.ABSOLUTE,
+                            reason="absolute_recovered_from_local",
+                            tracking_state=self.state,
+                            match_attempts=attempts,
+                            latency_breakdown_ms=breakdown,
+                            theta_rad=float(hit_a["pose"].theta),
+                            theta_deg=float(np.degrees(hit_a["pose"].theta)),
+                            chain_depth=self.chain_depth,
+                            chain_uncertainty=self.chain_uncertainty,
+                            candidate_log=cand_log,
+                            selected_ref_id=sel_a,
+                        )
+                        self._annotate_local_fields(m, capture_t, abs_ok=True)
+                        self.last_valid = m
+                        self.last_valid_t = capture_t
+                        self.history.append(
+                            FrameRecord(
+                                frame_id=fid,
+                                capture_t=capture_t,
+                                gray=g.copy(),
+                                pose_from_origin=composed,
+                                linked_to_origin=True,
+                                sharpness=float(self.local_candidate_score),
+                                feature_count=int(hit_a["n"]),
+                            )
+                        )
+                        return self._snap(m)
+                else:
+                    self.absolute_recovery_streak = 0
+
+            if ok_l and hit_l is not None:
+                self.consecutive_failures = 0
+                self.last_usable_visual_capture_t = capture_t
+                self._set_state(TrackingState.DEGRADED, "local_tracking")
+                x_out, y_out, s_out = float(hit_l["x"]), float(hit_l["y"]), float(hit_l["s"])
+                t_proc1 = time.monotonic()
+                breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+                m = Measurement(
+                    valid=True,
+                    x=x_out,
+                    y=y_out,
+                    s=s_out,
+                    n=int(hit_l["n"]),
+                    capture_t=capture_t,
+                    process_start=t_proc0,
+                    process_end=t_proc1,
+                    frame_id=fid,
+                    measurement_id=mid,
+                    reference_id=self.local_ref_id,
+                    reference_age_ms=1000.0 * max(0.0, capture_t - self.local_ref_t),
+                    match_method="local_ref_lk",
+                    inlier_count=int(hit_l["n"]),
+                    spatial_coverage=float(hit_l["coverage"]),
+                    reprojection_error=float(hit_l["reproj"]),
+                    conf_x=float(hit_l["conf_x"]),
+                    conf_y=float(hit_l["conf_y"]),
+                    conf_s=float(hit_l["conf_s"]) * 0.5,
+                    conf_track=float(hit_l["conf_track"]),
+                    absolute_to_origin=False,
+                    pose_mode=PoseMode.LOCAL,
+                    reason="local_tracking",
+                    tracking_state=self.state,
+                    match_attempts=attempts,
+                    latency_breakdown_ms=breakdown,
+                    theta_rad=float(hit_l["pose"].theta),
+                    theta_deg=float(np.degrees(hit_l["pose"].theta)),
+                    chain_depth=0,
+                    chain_uncertainty=0.0,
+                    candidate_log=cand_log,
+                    selected_ref_id=self.local_ref_id,
+                )
+                self._annotate_local_fields(m, capture_t)
+                self.history.append(
+                    FrameRecord(
+                        frame_id=fid,
+                        capture_t=capture_t,
+                        gray=g.copy(),
+                        pose_from_origin=None,
+                        linked_to_origin=False,
+                        sharpness=image_sharpness(g),
+                        feature_count=int(hit_l["n"]),
+                        score=float(self.local_candidate_score),
+                    )
+                )
+                return self._snap(m)
+            # Local match failed this frame — fall through to abs/relative paths; may reacquire later.
+            self.local_rejection_reason = f"local_track_fail_{why_l}"
 
         # --- 1) Current reference LK (cheap) ---
         hit, a = self._try_match(
@@ -688,12 +1188,18 @@ class ReferenceTracker:
             else:
                 budget_exhausted = True
 
-        # --- 4) Origin / history relocalize (prefer cheap LK; skip duplicate origin) ---
+        # --- 4) Origin / history relocalize (capped when seeking independent local ref) ---
         if not self._hit_usable(hit):
             self._set_state(TrackingState.RELOCALIZING, "current_ref_fail")
             t3 = time.monotonic()
+            reloc_deadline = budget_deadline
+            if seeking_local:
+                reloc_deadline = min(
+                    budget_deadline,
+                    time.monotonic() + LOCAL_ABS_RELOC_BUDGET_MS / 1000.0,
+                )
             hit, method, relative_only, a_r, selected_ref, pose_base = self._relocalize(
-                g, budget_deadline, cand_log, breakdown
+                g, reloc_deadline, cand_log, breakdown
             )
             attempts += a_r
             breakdown["history_ms"] = breakdown.get("history_ms", 0.0) + 1000.0 * (time.monotonic() - t3)
@@ -703,6 +1209,64 @@ class ReferenceTracker:
                 ref_linked = True
             if not self._budget_remaining(budget_deadline):
                 budget_exhausted = True
+
+        # --- 5) Independent local reference acquisition (does not require origin link) ---
+        if (not self._hit_usable(hit) or relative_only) and seeking_local and not self.local_active:
+            hit_loc, a_loc = self._try_advance_local_acquisition(
+                g, fid, capture_t, frame, budget_deadline, cand_log, breakdown
+            )
+            attempts += a_loc
+            if self.local_active and hit_loc is not None:
+                # New local origin: report identity in local coords.
+                self.consecutive_failures = 0
+                self.last_usable_visual_capture_t = capture_t
+                self._set_state(TrackingState.DEGRADED, "local_reference_acquired")
+                t_proc1 = time.monotonic()
+                breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+                m = Measurement(
+                    valid=True,
+                    x=0.0,
+                    y=0.0,
+                    s=1.0,
+                    n=int(hit_loc["n"]),
+                    capture_t=capture_t,
+                    process_start=t_proc0,
+                    process_end=t_proc1,
+                    frame_id=fid,
+                    measurement_id=mid,
+                    reference_id=self.local_ref_id,
+                    reference_age_ms=0.0,
+                    match_method="local_ref_acquire",
+                    inlier_count=int(hit_loc["n"]),
+                    spatial_coverage=float(hit_loc["coverage"]),
+                    reprojection_error=float(hit_loc["reproj"]),
+                    conf_x=float(hit_loc["conf_x"]),
+                    conf_y=float(hit_loc["conf_y"]),
+                    conf_s=float(hit_loc["conf_s"]) * 0.5,
+                    conf_track=float(hit_loc["conf_track"]),
+                    absolute_to_origin=False,
+                    pose_mode=PoseMode.LOCAL,
+                    reason="local_reference_acquired",
+                    tracking_state=self.state,
+                    match_attempts=attempts,
+                    latency_breakdown_ms=breakdown,
+                    candidate_log=cand_log,
+                    selected_ref_id=self.local_ref_id,
+                )
+                self._annotate_local_fields(m, capture_t)
+                self.history.append(
+                    FrameRecord(
+                        frame_id=fid,
+                        capture_t=capture_t,
+                        gray=g.copy(),
+                        pose_from_origin=None,
+                        linked_to_origin=False,
+                        sharpness=image_sharpness(g),
+                        feature_count=int(hit_loc["n"]),
+                        score=float(self.local_ref_score),
+                    )
+                )
+                return self._snap(m)
 
         t_proc1 = time.monotonic()
         breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
@@ -738,7 +1302,17 @@ class ReferenceTracker:
                 chain_depth=self.chain_depth,
                 chain_uncertainty=self.chain_uncertainty,
             )
-            self.history.append(FrameRecord(frame_id=fid, capture_t=capture_t, gray=g.copy()))
+            self._annotate_local_fields(m, capture_t)
+            self.history.append(
+                FrameRecord(
+                    frame_id=fid,
+                    capture_t=capture_t,
+                    gray=g.copy(),
+                    sharpness=image_sharpness(g),
+                    feature_count=count_features(g),
+                    score=float(self.local_candidate_score),
+                )
+            )
             return self._snap(m)
 
         local_pose: SimilarityPose = hit["pose"]
@@ -767,6 +1341,9 @@ class ReferenceTracker:
                 x_out, y_out, s_out = composed.as_xy_s()
                 pose_mode = PoseMode.ABSOLUTE
                 absolute = True
+                if self.local_active:
+                    self._clear_local_reference(reason="absolute_restored")
+                    abs_recovery_success = True
 
         conf_track = float(hit["conf_track"])
         if not absolute:
@@ -790,6 +1367,7 @@ class ReferenceTracker:
             suppress.append("y_motion_with_stable_scale_ambiguous_altitude")
 
         self.consecutive_failures = 0
+        self.last_usable_visual_capture_t = capture_t
         # Decay uncertainty on strong absolute LK locks; only grow on rekeys (below).
         if absolute and not hit.get("wide") and hit["n"] >= self.soft_rekey_below:
             self.chain_uncertainty = max(0.0, self.chain_uncertainty * 0.85 - 0.05)
@@ -834,9 +1412,14 @@ class ReferenceTracker:
         if absolute:
             self.last_valid = m
             self.last_valid_t = capture_t
+            self.last_absolute_capture_t = capture_t
+        elif relative_only:
+            # Relative still counts as usable visual for diagnostics, not abs watchdog.
+            pass
+        self._annotate_local_fields(m, capture_t, abs_ok=abs_recovery_success)
 
         # Soft rekey onto current frame when LK absolute is healthy but thinning / moving.
-        # Never soft-rekey onto wide-only matches.
+        # Never soft-rekey onto wide-only matches. Never treat soft-rekey as a LOCAL origin.
         large_motion = abs(local_pose.tx) > 25.0 or abs(local_pose.ty) > 25.0
         if (
             absolute
@@ -864,6 +1447,9 @@ class ReferenceTracker:
                 gray=g.copy(),
                 pose_from_origin=composed if absolute else None,
                 linked_to_origin=absolute,
+                sharpness=image_sharpness(g),
+                feature_count=int(hit["n"]),
+                score=float(self.local_candidate_score),
             )
         )
         return self._snap(m)
@@ -997,6 +1583,8 @@ class ReferenceTracker:
             state_reason=self.state_reason,
             ref_change_reason=self.ref_change_reason,
             origin_ok=self.origin_ok,
+            local_reference_active=bool(self.local_active),
+            local_reset_count=int(self.local_reset_count),
         )
 
 
