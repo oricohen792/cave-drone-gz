@@ -236,9 +236,11 @@ class FlightState:
     flight_events: List[Dict[str, Any]] = field(default_factory=list)
     # Mirrored local diagnostics for CSV
     local_reference_id: int = -1
-    local_candidate_score: float = 0.0
+    local_candidate_score: Optional[float] = None
     local_validation_streak: int = 0
     local_rejection_reason: str = ""
+    local_rejection_value: Optional[float] = None
+    local_rejection_threshold: Optional[float] = None
     local_reset_count: int = 0
     time_since_absolute_ms: float = float("inf")
     time_since_usable_visual_ms: float = float("inf")
@@ -248,6 +250,35 @@ class FlightState:
     local_y: float = 0.0
     local_scale: float = 1.0
     local_reference_age_ms: float = 0.0
+    # Elapsed-time bases (capture/mono domain used by vision submit).
+    diag_last_absolute_capture_t: Optional[float] = None
+    diag_last_usable_visual_capture_t: Optional[float] = None
+    diag_local_ref_t: Optional[float] = None
+    # Extended LOCAL acquisition diagnostics (None = not evaluated).
+    local_acquisition_attempted: bool = False
+    local_acquisition_state: str = "NOT_NEEDED"
+    local_candidate_count: int = 0
+    local_candidate_frame_id: int = -1
+    local_candidate_age_ms: Optional[float] = None
+    local_candidate_sharpness: Optional[float] = None
+    local_candidate_feature_count: Optional[int] = None
+    local_candidate_spatial_coverage: Optional[float] = None
+    local_validation_inliers: Optional[int] = None
+    local_validation_inlier_ratio: Optional[float] = None
+    local_validation_reprojection_error: Optional[float] = None
+    local_validation_rotation: Optional[float] = None
+    local_validation_translation: Optional[float] = None
+    local_validation_scale: Optional[float] = None
+    local_validation_required: int = 3
+    frame_processing_budget_ms: Optional[float] = None
+    absolute_matching_duration_ms: Optional[float] = None
+    absolute_relocalization_duration_ms: Optional[float] = None
+    local_candidate_selection_duration_ms: Optional[float] = None
+    local_validation_duration_ms: Optional[float] = None
+    budget_remaining_before_local_ms: Optional[float] = None
+    budget_remaining_after_local_ms: Optional[float] = None
+    local_skipped_due_to_budget: bool = False
+    local_acquisition_attempt_count: int = 0
     # Relative damping velocity state (independent of absolute obs)
     rel_last_capture_t: Optional[float] = None
     rel_last_x: Optional[float] = None
@@ -460,21 +491,89 @@ class FlightCore:
         )
 
     def _sync_local_diag(self, st: FlightState, meas) -> None:
+        """Copy vision LOCAL diagnostics regardless of measurement validity / control eligibility."""
         if meas is None:
             return
+
+        def _opt_float(name: str):
+            if not hasattr(meas, name):
+                return None
+            v = getattr(meas, name)
+            if v is None:
+                return None
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                return None
+            if fv != fv:  # NaN
+                return None
+            return fv
+
+        def _opt_int(name: str):
+            v = _opt_float(name)
+            return None if v is None else int(v)
+
         st.local_reference_id = int(getattr(meas, "local_reference_id", -1) or -1)
-        st.local_candidate_score = float(getattr(meas, "local_candidate_score", 0.0) or 0.0)
+        st.local_candidate_score = _opt_float("local_candidate_score")
         st.local_validation_streak = int(getattr(meas, "local_validation_streak", 0) or 0)
         st.local_rejection_reason = str(getattr(meas, "local_rejection_reason", "") or "")
+        st.local_rejection_value = _opt_float("local_rejection_value")
+        st.local_rejection_threshold = _opt_float("local_rejection_threshold")
         st.local_reset_count = int(getattr(meas, "local_reset_count", 0) or 0)
-        st.time_since_absolute_ms = float(getattr(meas, "time_since_absolute_ms", float("inf")))
-        st.time_since_usable_visual_ms = float(getattr(meas, "time_since_usable_visual_ms", float("inf")))
         st.absolute_recovery_attempts = int(getattr(meas, "absolute_recovery_attempts", 0) or 0)
         st.absolute_recovery_success = bool(getattr(meas, "absolute_recovery_success", False))
         st.local_x = float(getattr(meas, "local_x", getattr(meas, "x", 0.0)) or 0.0)
         st.local_y = float(getattr(meas, "local_y", getattr(meas, "y", 0.0)) or 0.0)
         st.local_scale = float(getattr(meas, "local_scale", getattr(meas, "s", 1.0)) or 1.0)
-        st.local_reference_age_ms = float(getattr(meas, "local_reference_age_ms", 0.0) or 0.0)
+        st.local_acquisition_attempted = bool(getattr(meas, "local_acquisition_attempted", False))
+        st.local_acquisition_state = str(getattr(meas, "local_acquisition_state", "NOT_NEEDED") or "NOT_NEEDED")
+        st.local_candidate_count = int(getattr(meas, "local_candidate_count", 0) or 0)
+        st.local_candidate_frame_id = int(getattr(meas, "local_candidate_frame_id", -1) or -1)
+        st.local_candidate_age_ms = _opt_float("local_candidate_age_ms")
+        st.local_candidate_sharpness = _opt_float("local_candidate_sharpness")
+        st.local_candidate_feature_count = _opt_int("local_candidate_feature_count")
+        st.local_candidate_spatial_coverage = _opt_float("local_candidate_spatial_coverage")
+        st.local_validation_inliers = _opt_int("local_validation_inliers")
+        st.local_validation_inlier_ratio = _opt_float("local_validation_inlier_ratio")
+        st.local_validation_reprojection_error = _opt_float("local_validation_reprojection_error")
+        st.local_validation_rotation = _opt_float("local_validation_rotation")
+        st.local_validation_translation = _opt_float("local_validation_translation")
+        st.local_validation_scale = _opt_float("local_validation_scale")
+        st.local_validation_required = int(getattr(meas, "local_validation_required", 3) or 3)
+        st.frame_processing_budget_ms = _opt_float("frame_processing_budget_ms")
+        st.absolute_matching_duration_ms = _opt_float("absolute_matching_duration_ms")
+        st.absolute_relocalization_duration_ms = _opt_float("absolute_relocalization_duration_ms")
+        st.local_candidate_selection_duration_ms = _opt_float("local_candidate_selection_duration_ms")
+        st.local_validation_duration_ms = _opt_float("local_validation_duration_ms")
+        st.budget_remaining_before_local_ms = _opt_float("budget_remaining_before_local_ms")
+        st.budget_remaining_after_local_ms = _opt_float("budget_remaining_after_local_ms")
+        st.local_skipped_due_to_budget = bool(getattr(meas, "local_skipped_due_to_budget", False))
+        st.local_acquisition_attempt_count = int(getattr(meas, "local_acquisition_attempt_count", 0) or 0)
+        # Update elapsed-time bases from measurement timestamps when present.
+        if bool(getattr(meas, "absolute_to_origin", False)) and bool(getattr(meas, "valid", False)):
+            st.diag_last_absolute_capture_t = float(meas.capture_t)
+            st.diag_last_usable_visual_capture_t = float(meas.capture_t)
+        elif getattr(meas, "pose_mode", None) in (PoseMode.LOCAL, PoseMode.RELATIVE) and bool(
+            getattr(meas, "valid", False)
+        ):
+            st.diag_last_usable_visual_capture_t = float(meas.capture_t)
+        if bool(getattr(meas, "local_reference_active", False)):
+            age = _opt_float("local_reference_age_ms")
+            if age is not None:
+                st.diag_local_ref_t = float(meas.capture_t) - age / 1000.0
+
+    def _refresh_local_elapsed(self, st: FlightState, now: float) -> None:
+        """Advance elapsed-time diagnostics every control tick (independent of new vision)."""
+        if st.diag_last_absolute_capture_t is not None:
+            st.time_since_absolute_ms = 1000.0 * max(0.0, now - float(st.diag_last_absolute_capture_t))
+        if st.diag_last_usable_visual_capture_t is not None:
+            st.time_since_usable_visual_ms = 1000.0 * max(
+                0.0, now - float(st.diag_last_usable_visual_capture_t)
+            )
+        if st.local_tracking_active and st.diag_local_ref_t is not None:
+            st.local_reference_age_ms = 1000.0 * max(0.0, now - float(st.diag_local_ref_t))
+        elif not st.local_tracking_active:
+            st.local_reference_age_ms = 0.0
 
     def _on_local_reference_accepted(self, st: FlightState, now: float, meas) -> None:
         """Reset reference-dependent controller state without restarting takeoff."""
@@ -658,6 +757,8 @@ class FlightCore:
                     st.last_usable_capture_t = (
                         float(ev.frame_capture_t) if ev.frame_capture_t is not None else now
                     )
+                    st.diag_last_absolute_capture_t = st.last_usable_capture_t
+                    st.diag_last_usable_visual_capture_t = st.last_usable_capture_t
                     st.min_usable_capture_t = 0.0
                     save_ref = True
                     note = f"t0 reference on {n} features"
@@ -721,17 +822,20 @@ class FlightCore:
         local_meas = None
         if ev.new_snap is not None and getattr(ev.new_snap, "measurement", None) is not None:
             cand = ev.new_snap.measurement
+            # Diagnostics for EVERY newly processed measurement (valid or not).
+            self._sync_local_diag(st, cand)
             if self._local_pd_ok(cand, now, cfg):
                 local_meas = cand
             elif self._relative_damping_ok(cand, now, cfg):
                 rel_meas = cand
+        # Elapsed times keep advancing on the control clock even without a new snap.
+        self._refresh_local_elapsed(st, now)
 
         save_local_ref = False
         if new_valid and meas is not None:
             was_rel = st.relative_damping_active
             was_local = st.local_tracking_active
             self._update_obs(st, meas)
-            self._sync_local_diag(st, meas)
             # Stability / hover revoke BEFORE PD so trim cannot use stale confirmation.
             if st.alt_locked:
                 if is_visual_stability_evidence(snap, st, cfg):
@@ -745,6 +849,8 @@ class FlightCore:
                     self._revoke_hover(st)
             st.last_usable_mono = now
             st.last_usable_capture_t = float(meas.capture_t)
+            st.diag_last_absolute_capture_t = float(meas.capture_t)
+            st.diag_last_usable_visual_capture_t = float(meas.capture_t)
             self._clear_relative_damping_state(st)
             # Avoid a derivative spike when absolute returns after relative/local tracking.
             if was_rel or was_local:
@@ -768,8 +874,10 @@ class FlightCore:
                     f"local reference acquired id={getattr(local_meas, 'local_reference_id', -1)}"
                 )
             self._update_obs(st, local_meas)
-            self._sync_local_diag(st, local_meas)
             st.last_local_usable_capture_t = float(local_meas.capture_t)
+            st.diag_local_ref_t = float(
+                getattr(local_meas, "capture_t", now)
+            ) - float(getattr(local_meas, "local_reference_age_ms", 0.0) or 0.0) / 1000.0
             self._clear_relative_damping_state(st)
             self._apply_pd(st, cfg, local_meas, now, local_mode=True)
             st.cmd_fresh = True
@@ -785,7 +893,6 @@ class FlightCore:
                 st.altitude_lock_rejection_reason = "local_reference_no_altitude_lock"
         elif rel_meas is not None:
             # Temporary damping only — does not refresh absolute watchdog or enable lock/hover.
-            self._sync_local_diag(st, rel_meas)
             self._apply_relative_damping(st, cfg, rel_meas, now)
             st.cmd_fresh = True
             st.relative_damping_active = True
@@ -1494,6 +1601,7 @@ class FlightCore:
         save_local_reference: bool = False,
         try_origin_lock: bool = False,
     ) -> TickDecision:
+        self._refresh_local_elapsed(st, now)
         req_r, req_p, req_t = self._compute_applied(st)
         rb, pb, tb = 128 + req_r, 128 + req_p, 128 + req_t
 
@@ -1534,9 +1642,11 @@ class FlightCore:
         info["local_reference_active"] = 1.0 if st.local_tracking_active else 0.0
         info["local_reference_id"] = float(st.local_reference_id)
         info["local_reference_age_ms"] = float(st.local_reference_age_ms)
-        info["local_candidate_score"] = float(st.local_candidate_score)
+        info["local_candidate_score"] = st.local_candidate_score
         info["local_validation_streak"] = float(st.local_validation_streak)
         info["local_rejection_reason"] = st.local_rejection_reason
+        info["local_rejection_value"] = st.local_rejection_value
+        info["local_rejection_threshold"] = st.local_rejection_threshold
         info["local_reset_count"] = float(st.local_reset_count)
         info["time_since_absolute_ms"] = float(st.time_since_absolute_ms)
         info["time_since_usable_visual_ms"] = float(st.time_since_usable_visual_ms)
@@ -1545,6 +1655,30 @@ class FlightCore:
         info["local_x"] = float(st.local_x)
         info["local_y"] = float(st.local_y)
         info["local_scale"] = float(st.local_scale)
+        info["local_acquisition_attempted"] = 1.0 if st.local_acquisition_attempted else 0.0
+        info["local_acquisition_state"] = st.local_acquisition_state
+        info["local_candidate_count"] = float(st.local_candidate_count)
+        info["local_candidate_frame_id"] = float(st.local_candidate_frame_id)
+        info["local_candidate_age_ms"] = st.local_candidate_age_ms
+        info["local_candidate_sharpness"] = st.local_candidate_sharpness
+        info["local_candidate_feature_count"] = st.local_candidate_feature_count
+        info["local_candidate_spatial_coverage"] = st.local_candidate_spatial_coverage
+        info["local_validation_inliers"] = st.local_validation_inliers
+        info["local_validation_inlier_ratio"] = st.local_validation_inlier_ratio
+        info["local_validation_reprojection_error"] = st.local_validation_reprojection_error
+        info["local_validation_rotation"] = st.local_validation_rotation
+        info["local_validation_translation"] = st.local_validation_translation
+        info["local_validation_scale"] = st.local_validation_scale
+        info["local_validation_required"] = float(st.local_validation_required)
+        info["frame_processing_budget_ms"] = st.frame_processing_budget_ms
+        info["absolute_matching_duration_ms"] = st.absolute_matching_duration_ms
+        info["absolute_relocalization_duration_ms"] = st.absolute_relocalization_duration_ms
+        info["local_candidate_selection_duration_ms"] = st.local_candidate_selection_duration_ms
+        info["local_validation_duration_ms"] = st.local_validation_duration_ms
+        info["budget_remaining_before_local_ms"] = st.budget_remaining_before_local_ms
+        info["budget_remaining_after_local_ms"] = st.budget_remaining_after_local_ms
+        info["local_skipped_due_to_budget"] = 1.0 if st.local_skipped_due_to_budget else 0.0
+        info["local_acquisition_attempt_count"] = float(st.local_acquisition_attempt_count)
 
         return TickDecision(
             phase=st.phase,

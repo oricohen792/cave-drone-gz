@@ -72,7 +72,7 @@ class AsyncRecorder:
 
     def submit(self, frame, t_rel: float) -> None:
         self.frame_i += 1
-        item = (self.frame_i, t_rel, frame.copy())
+        item = ("frame", self.frame_i, t_rel, frame.copy())
         try:
             self._q.put_nowait(item)
         except queue.Full:
@@ -86,6 +86,14 @@ class AsyncRecorder:
             except queue.Full:
                 self._dropped += 1
 
+    def submit_diag(self, name: str, frame) -> None:
+        """Queue a diagnostic image (non-blocking; drops if queue full)."""
+        item = ("diag", name, frame.copy())
+        try:
+            self._q.put_nowait(item)
+        except queue.Full:
+            self._dropped += 1
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
@@ -94,10 +102,16 @@ class AsyncRecorder:
                 continue
             if item is None:
                 break
-            idx, t_rel, fr = item
-            small = fr if fr.shape[1] == 320 and fr.shape[0] == 240 else cv2.resize(fr, (320, 240))
-            path = os.path.join(self.frames_dir, f"{idx:05d}_t{t_rel:07.2f}.jpg")
             try:
+                if item[0] == "diag":
+                    _, name, fr = item
+                    small = fr if fr.shape[1] <= 320 else cv2.resize(fr, (320, int(fr.shape[0] * 320 / fr.shape[1])))
+                    path = os.path.join(self.frames_dir, f"diag_{name}.jpg")
+                    cv2.imwrite(path, small, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                    continue
+                _, idx, t_rel, fr = item
+                small = fr if fr.shape[1] == 320 and fr.shape[0] == 240 else cv2.resize(fr, (320, 240))
+                path = os.path.join(self.frames_dir, f"{idx:05d}_t{t_rel:07.2f}.jpg")
                 cv2.imwrite(path, small, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 if self._vw is not None:
                     self._vw.write(small)
@@ -193,6 +207,20 @@ def run_control_loop(
             "local_reset_count time_since_absolute_ms time_since_usable_visual_ms "
             "absolute_recovery_attempts absolute_recovery_success "
             "local_x local_y local_scale "
+            "local_acquisition_attempted local_acquisition_state "
+            "local_candidate_count local_candidate_frame_id local_candidate_age_ms "
+            "local_candidate_sharpness local_candidate_feature_count "
+            "local_candidate_spatial_coverage "
+            "local_validation_inliers local_validation_inlier_ratio "
+            "local_validation_reprojection_error local_validation_rotation "
+            "local_validation_translation local_validation_scale "
+            "local_validation_required "
+            "local_rejection_value local_rejection_threshold "
+            "frame_processing_budget_ms absolute_matching_duration_ms "
+            "absolute_relocalization_duration_ms "
+            "local_candidate_selection_duration_ms local_validation_duration_ms "
+            "budget_remaining_before_local_ms budget_remaining_after_local_ms "
+            "local_skipped_due_to_budget local_acquisition_attempt_count "
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
             "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
         ).split()
@@ -353,6 +381,8 @@ def run_control_loop(
             if core.state.flight_events:
                 flight_events.extend(core.state.flight_events)
                 core.state.flight_events.clear()
+            for diag_name, diag_img in tracker.drain_diag_images():
+                recorder.submit_diag(diag_name, diag_img)
 
             # Safety BEFORE ordinary stick application (P0.5)
             if decision.safety != SafetyAction.NONE:
@@ -410,6 +440,13 @@ def run_control_loop(
                 json.dump(flight_events, ef, indent=2, default=str)
         except Exception as e:
             note(f"flight_events.json write failed: {e!r}")
+        try:
+            summary = tracker.flight_local_summary()
+            summary["flight_events"] = flight_events
+            with open(os.path.join(out, "flight_local_summary.json"), "w") as sf:
+                json.dump(summary, sf, indent=2, default=str)
+        except Exception as e:
+            note(f"flight_local_summary.json write failed: {e!r}")
 
     st = core.state
     end_reason = st.reason or "time is up"
@@ -466,6 +503,19 @@ def _tx_snapshot(drone) -> dict:
         except Exception:
             pass
     return {}
+
+
+def _fmt_opt(v, fmt: str = "{:.3f}"):
+    """CSV cell: empty when metric was not evaluated (None / NaN)."""
+    if v is None:
+        return ""
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return ""
+    if fv != fv:  # NaN
+        return ""
+    return fmt.format(fv)
 
 
 def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
@@ -558,7 +608,7 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             int(float(info.get("local_reference_id", -1))),
             int(float(info.get("local_reference_active", 0))),
             f"{float(info.get('local_reference_age_ms', 0)):.1f}",
-            f"{float(info.get('local_candidate_score', 0)):.3f}",
+            _fmt_opt(info.get("local_candidate_score"), "{:.3f}"),
             int(float(info.get("local_validation_streak", 0))),
             info.get("local_rejection_reason", ""),
             int(float(info.get("local_reset_count", 0))),
@@ -569,6 +619,32 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             f"{float(info.get('local_x', 0)):.2f}",
             f"{float(info.get('local_y', 0)):.2f}",
             f"{float(info.get('local_scale', 1)):.3f}",
+            int(float(info.get("local_acquisition_attempted", 0))),
+            info.get("local_acquisition_state", ""),
+            int(float(info.get("local_candidate_count", 0))),
+            int(float(info.get("local_candidate_frame_id", -1))),
+            _fmt_opt(info.get("local_candidate_age_ms"), "{:.1f}"),
+            _fmt_opt(info.get("local_candidate_sharpness"), "{:.1f}"),
+            "" if info.get("local_candidate_feature_count") is None else int(info.get("local_candidate_feature_count")),
+            _fmt_opt(info.get("local_candidate_spatial_coverage"), "{:.4f}"),
+            "" if info.get("local_validation_inliers") is None else int(info.get("local_validation_inliers")),
+            _fmt_opt(info.get("local_validation_inlier_ratio"), "{:.3f}"),
+            _fmt_opt(info.get("local_validation_reprojection_error"), "{:.3f}"),
+            _fmt_opt(info.get("local_validation_rotation"), "{:.2f}"),
+            _fmt_opt(info.get("local_validation_translation"), "{:.2f}"),
+            _fmt_opt(info.get("local_validation_scale"), "{:.3f}"),
+            int(float(info.get("local_validation_required", 3))),
+            _fmt_opt(info.get("local_rejection_value"), "{:.4f}"),
+            _fmt_opt(info.get("local_rejection_threshold"), "{:.4f}"),
+            _fmt_opt(info.get("frame_processing_budget_ms"), "{:.1f}"),
+            _fmt_opt(info.get("absolute_matching_duration_ms"), "{:.1f}"),
+            _fmt_opt(info.get("absolute_relocalization_duration_ms"), "{:.1f}"),
+            _fmt_opt(info.get("local_candidate_selection_duration_ms"), "{:.1f}"),
+            _fmt_opt(info.get("local_validation_duration_ms"), "{:.1f}"),
+            _fmt_opt(info.get("budget_remaining_before_local_ms"), "{:.1f}"),
+            _fmt_opt(info.get("budget_remaining_after_local_ms"), "{:.1f}"),
+            int(float(info.get("local_skipped_due_to_budget", 0))),
+            int(float(info.get("local_acquisition_attempt_count", 0))),
             f"{getattr(meas, 'theta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'dtheta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'spatial_coverage', 0.0):.4f}" if meas else "",
