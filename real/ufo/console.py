@@ -1347,7 +1347,7 @@ def relay_media(token):
                 for rel in [r.get(k) for k in ("csv", "reference") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
                            [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])] + \
                            ([r["log"] + ".csv"] if r.get("log") else []) + \
-                           [r.get(k) for k in ("video", "flow_video") if r.get(k)]:
+                           [r.get(k) for k in ("video",) if r.get(k)]:   # flow_video: the page does not use it (10:21 15/12, the server went down mid-backlog)
                     f = os.path.join(HERE, "results", *(rel[:-4] if rel.endswith(".json.csv") else rel).split("/"))
                     if rel in have or rel.endswith(".json") and failed.get(rel) or not os.path.isfile(f):
                         continue
