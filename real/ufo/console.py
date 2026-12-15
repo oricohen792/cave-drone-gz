@@ -1285,9 +1285,16 @@ async function decLoad(x){
  const rows=lines.slice(1).map(l=>{ const v=l.split(','), o={}; head.forEach((h,k)=>o[h]=v[k]); return o; });
  const day=x.csv.split('/')[0], files=x.dec_frames, ft=files.map(f=>parseFloat(f.split('_t')[1]));
  const near=t=>{ let b=0; for(let k=1;k<ft.length;k++) if(Math.abs(ft[k]-t)<Math.abs(ft[b]-t)) b=k; return files[b]; };
+ // the picture files are numbered by frame (00063_t... = frame 63): a decision shows ITS frame_id, and when the code's
+ // reference_id is itself a frame number (newer versions), the reference shown is that very frame (Yaron 15/12: the
+ // page showed the wrong reference at the loss). Older versions number references 1, 2, 3...: first valid use, as before.
+ const byNum={}; files.forEach(f=>{ byNum[parseInt(f,10)]=f; });
+ const fids=new Set(rows.map(z=>z.frame_id)), rids=[...new Set(rows.map(z=>z.reference_id).filter(r=>r!==undefined&&r!==''))];
+ const refIsFrame=rids.length>3&&rids.filter(r=>fids.has(r)).length>=rids.length/2;
  const refs={};
- rows.forEach(z=>{ z.cap=(parseFloat(z.t)||0)-(parseFloat(z.measurement_age_ms)||0)/1000; z.frame=near(z.cap);
-   if(!(z.reference_id in refs) && (z.measurement_valid==='1'||z.measurement_valid==='True')) refs[z.reference_id]=z.frame; });
+ rows.forEach(z=>{ z.cap=(parseFloat(z.t)||0)-(parseFloat(z.measurement_age_ms)||0)/1000; z.frame=byNum[parseInt(z.frame_id,10)]||near(z.cap);
+   if(refIsFrame&&byNum[parseInt(z.reference_id,10)]) refs[z.reference_id]=byNum[parseInt(z.reference_id,10)];
+   else if(!(z.reference_id in refs) && (z.measurement_valid==='1'||z.measurement_valid==='True')) refs[z.reference_id]=z.frame; });
  DD={id:x.id,rows,refs,img:f=>API+'/media/'+day+'/'+x.id+'-frame-'+f}; dcur=0; decDraw(); decShow(0,false);
 }
 function decDraw(){ let prev=null;
@@ -1318,7 +1325,7 @@ function decShow(k,jump=true){ if(!DD||!DD.rows.length) return; dcur=Math.max(0,
  document.querySelectorAll('#drows tr').forEach(tr=>tr.classList.toggle('sel',+tr.dataset.k===dcur));
  const tr=document.querySelector('#drows tr[data-k="'+dcur+'"]'); if(tr) tr.scrollIntoView({block:'nearest'});
  $('dfimg').src=DD.img(z.frame); decArrow();
- $('dfinfo').textContent='decision #'+dcur+' at t='+z.t+'s | frame '+z.frame_id+' taken at '+z.cap.toFixed(2)+'s ('+Math.round(+z.measurement_age_ms)+' ms old) | '+z.tracking_state+(z.measurement_valid==='1'?'':' INVALID')+' | '+(z.match_method||'')+' '+(z.inlier_count||'')+' pts';
+ $('dfinfo').textContent='decision #'+dcur+' at t='+z.t+'s | frame '+z.frame_id+' taken at '+z.cap.toFixed(2)+'s ('+Math.round(+z.measurement_age_ms)+' ms old) | '+z.tracking_state+(z.measurement_valid==='1'?'':' INVALID')+' | '+(z.match_method||'')+' '+(z.inlier_count||'')+' pts | ref '+(z.reference_id||'?')+(z.local_reference_id&&z.local_reference_id!=='-1'?' (local ref '+z.local_reference_id+')':'');
  const rf=DD.refs[z.reference_id]; $('drimg').src=rf?DD.img(rf):'';
  if(!DECMODE&&mode==='replay'&&DD.id===(rec&&rec.id)&&jump){ const v=$('rv'); stopSteps(); v.pause(); v.currentTime=Math.max(0,parseFloat(z.t)||0); }
  $('drinfo').textContent='reference '+z.reference_id+' | '+(z.reason_for_reference_change||'')+' | ref age '+(z.reference_age_ms||'')+' ms'+(rf?'':' (no valid picture for it)');
