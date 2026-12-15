@@ -899,7 +899,7 @@ if(VIEW){   // server page. On the PC connected to the drone (its console answer
  document.querySelectorAll('button').forEach(b=>b.style.visibility='hidden');
  const ac=new AbortController(); setTimeout(()=>ac.abort(),1500);
  fetch('http://localhost:8765/ping',{cache:'no-store',signal:ac.signal}).then(r=>r.ok&&r.json())
-  .then(j=>{ if(j&&j.console){ CTL='http://localhost:8765'; VIEW=false; lastProgs=''; } })
+  .then(j=>{ if(j&&j.console){ CTL='http://localhost:8765'; VIEW=false; lastProgs=''; $('cam').src=CTL+'/stream'; } })   // live picture with no server delay (Ori 11:25)
   .catch(()=>{}).finally(()=>{ if(VIEW) viewOnly(); document.querySelectorAll('button').forEach(b=>b.style.visibility=''); });
 }
 const MKEYS=['thr','roll','pitch','yaw','secs','hover','hthr','kx','ky','dthr','down'];
@@ -1148,7 +1148,7 @@ async function tick(){
     ('⬆ מעלה לשרת את הריצה '+(u.run||'').slice(9)+': עוד '+u.left+' קבצים'+(u.video_up?'':' — הסרטון עוד לא עלה')+(u.runs>1?' (ועוד '+(u.runs-1)+' ריצות בתור)':''));
   // the picture stream ends when the console restarts or the video drops: reopen it when it comes back
   const vok=s.video_age<2;
-  if(wasDown||(vok&&!lastVideoOk)){ $('cam').src=API+'/stream?'+Date.now(); }
+  if(wasDown||(vok&&!lastVideoOk)){ $('cam').src=(CTL||API)+'/stream?'+Date.now(); }
   wasDown=false; lastVideoOk=vok;
   if(JSON.stringify(s.programs)!==JSON.stringify(PROGS)){ PROGS=s.programs||[]; drawProgs(); }
   const opts=JSON.stringify(s.options); if(opts!==lastProgs){ lastProgs=opts; const keep=$('prog').value;
@@ -1189,7 +1189,7 @@ async function tick(){
  }catch(e){$('status').textContent='השרת לא עונה'; wasDown=true;}
  setTimeout(tick,300);
 }
-window.addEventListener('load',()=>setTimeout(()=>{$('cam').src=API+'/stream';},50));
+window.addEventListener('load',()=>setTimeout(()=>{$('cam').src=(CTL||API)+'/stream';},50));
 // ---- decisions mode (?decisions): every decision with its measured picture and its reference picture.
 // Computed here from the flight's own black box (csv) and saved frames, so it works on the server page as well.
 const DECMODE=location.search.indexOf('decisions')>=0; let DD=null, dcur=0;
