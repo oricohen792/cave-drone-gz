@@ -118,6 +118,14 @@ class FlightConfig:
     close_roll_limit: int = 12
     takeoff_close_step: int = 8
     debug_roll_zero: bool = False
+    # Attitude thr compensation (separate from altitude PD); applied in COAST/STOP/HOLD.
+    att_thr_boost_max: float = 18.0
+    # Relative-only damping while absolute is lost (never for lock/hover).
+    rel_damp_kv: float = 0.10
+    rel_damp_kvs: float = 10.0
+    rel_damp_min_inliers: int = 15
+    rel_damp_max_age_ms: float = 250.0
+    rel_damp_min_conf: float = 0.20
     hold_secs: float = 120.0
     want_fly: bool = True
     persist_trim: bool = False
@@ -198,9 +206,21 @@ class FlightState:
     # Cached *base* PD stick offsets (never include close_extra / phase thr)
     cmd_roll: int = 0
     cmd_pitch: int = 0
-    cmd_thr_pd: int = 0
+    cmd_thr_pd: int = 0  # altitude thr correction only (HOLD)
+    cmd_thr_att: int = 0  # attitude thr compensation (COAST/STOP/HOLD)
     cmd_info: Dict[str, float] = field(default_factory=dict)
     cmd_fresh: bool = False
+    relative_damping_active: bool = False
+    attitude_suppress_reason: str = ""
+    thr_phase_base: float = 0.0
+    # Relative damping velocity state (independent of absolute obs)
+    rel_last_capture_t: Optional[float] = None
+    rel_last_x: Optional[float] = None
+    rel_last_y: Optional[float] = None
+    rel_last_s: Optional[float] = None
+    rel_vx: float = 0.0
+    rel_vy: float = 0.0
+    rel_vs: float = 0.0
     # Climb / liftoff evidence (NEW observations only; not historical peak alone)
     climb_peak_abs_y: float = 0.0
     climb_lift_streak: int = 0
@@ -366,6 +386,31 @@ class FlightCore:
     def _revoke_hover(self, st: FlightState) -> None:
         st.hover_confirm_meas_streak = 0
         st.confirmed_hover = False
+
+    def _clear_relative_damping_state(self, st: FlightState) -> None:
+        st.rel_last_capture_t = None
+        st.rel_last_x = st.rel_last_y = st.rel_last_s = None
+        st.rel_vx = st.rel_vy = st.rel_vs = 0.0
+        st.relative_damping_active = False
+
+    def _relative_damping_ok(self, meas, now: float, cfg: FlightConfig) -> bool:
+        """Fresh relative pose usable for temporary motion damping only."""
+        if meas is None or not getattr(meas, "valid", False):
+            return False
+        if getattr(meas, "pose_mode", None) != PoseMode.RELATIVE:
+            return False
+        if bool(getattr(meas, "absolute_to_origin", False)):
+            return False
+        age = float(meas.age_ms(now)) if hasattr(meas, "age_ms") else 1e9
+        if age > cfg.rel_damp_max_age_ms:
+            return False
+        n = int(getattr(meas, "inlier_count", None) or getattr(meas, "n", 0) or 0)
+        if n < cfg.rel_damp_min_inliers:
+            return False
+        conf = float(getattr(meas, "conf_track", 0.0) or 0.0)
+        if conf < cfg.rel_damp_min_conf:
+            return False
+        return True
 
     def _revoke_climb_evidence(self, st: FlightState) -> None:
         """Clear unconfirmed liftoff-streak credit only — never restarts initial takeoff."""
@@ -564,7 +609,15 @@ class FlightCore:
                 new_invalid = True
                 usable_now = False
 
+        # Relative damping candidate: new snap that is relative-only (classified NEW_INVALID for absolute).
+        rel_meas = None
+        if ev.new_snap is not None and getattr(ev.new_snap, "measurement", None) is not None:
+            cand = ev.new_snap.measurement
+            if self._relative_damping_ok(cand, now, cfg):
+                rel_meas = cand
+
         if new_valid and meas is not None:
+            was_rel = st.relative_damping_active
             self._update_obs(st, meas)
             # Stability / hover revoke BEFORE PD so trim cannot use stale confirmation.
             if st.alt_locked:
@@ -579,16 +632,47 @@ class FlightCore:
                     self._revoke_hover(st)
             st.last_usable_mono = now
             st.last_usable_capture_t = float(meas.capture_t)
+            self._clear_relative_damping_state(st)
+            # Avoid a derivative spike when absolute returns after relative-only damping.
+            if was_rel:
+                self.ctrl.prev = None
+                self.ctrl.vel[:] = 0.0
             self._apply_pd(st, cfg, meas, now)
             st.cmd_fresh = True
+            st.attitude_suppress_reason = ""
+            st.relative_damping_active = False
+        elif rel_meas is not None:
+            # Temporary damping only — does not refresh absolute watchdog or enable lock/hover.
+            self._apply_relative_damping(st, cfg, rel_meas, now)
+            st.cmd_fresh = True
+            st.relative_damping_active = True
+            st.attitude_suppress_reason = ""
+            self._revoke_hover(st)
+            if not st.alt_locked:
+                st.alt_lock_meas_streak = 0
+                st.calm_y_samples.clear()
+                st.alt_lock_candidate = False
+                st.altitude_lock_rejection_reason = "relative_only_no_altitude_lock"
         elif new_invalid or stale:
-            st.cmd_fresh = False
-            st.cmd_roll = 0
-            st.cmd_pitch = int(self.ctrl.pitch_bias)
-            st.cmd_thr_pd = 0
-            self.ctrl.reset_motion()
-            st.last_obs_capture_t = None
-            st.last_obs_x = st.last_obs_y = st.last_obs_s = None
+            # Hold last relative damping while that measurement is still fresh (control is faster than vision).
+            rel_hold = False
+            if st.relative_damping_active and st.rel_last_capture_t is not None:
+                age_ms = 1000.0 * (now - float(st.rel_last_capture_t))
+                if age_ms <= cfg.rel_damp_max_age_ms:
+                    rel_hold = True
+                    st.cmd_fresh = True
+                    st.attitude_suppress_reason = ""
+            if not rel_hold:
+                st.cmd_fresh = False
+                st.cmd_roll = 0
+                st.cmd_pitch = int(self.ctrl.pitch_bias)
+                st.cmd_thr_pd = 0
+                st.cmd_thr_att = 0
+                st.attitude_suppress_reason = "no_usable_absolute_or_relative"
+                self.ctrl.reset_motion()
+                st.last_obs_capture_t = None
+                st.last_obs_x = st.last_obs_y = st.last_obs_s = None
+                self._clear_relative_damping_state(st)
             self._revoke_hover(st)
             self._revoke_climb_evidence(st)
             self._reset_reversal_progress(st)
@@ -596,7 +680,9 @@ class FlightCore:
                 st.alt_lock_meas_streak = 0
                 st.calm_y_samples.clear()
                 st.alt_lock_candidate = False
-                st.altitude_lock_rejection_reason = "tracking_gap_or_invalid"
+                st.altitude_lock_rejection_reason = (
+                    "relative_damping_hold" if rel_hold else "tracking_gap_or_invalid"
+                )
         # NO_NEW_BUT_FRESH: keep cmd_* and streaks; do not re-step PD; do not refresh watchdog.
 
         # --- ARMING (non-blocking schedule; vision/watchdog continue) ---
@@ -967,54 +1053,135 @@ class FlightCore:
             pitch_corr = pitch - bias
             roll = int(max(-cfg.takeoff_roll_limit, min(cfg.takeoff_roll_limit, int(roll * cfg.takeoff_roll_gain))))
             pitch = int(max(-90, min(90, bias + pitch_corr * cfg.takeoff_pitch_gain)))
+            # Recompute attitude thr compensation from post-gain sticks (step() saw pre-gain pitch).
+            roll_dem = abs(roll) / max(float(cfg.takeoff_roll_limit), 1.0)
+            pitch_dem = abs(pitch - bias) / max(float(getattr(self.ctrl, "limit", 30)), 1.0)
+            att_demand = max(roll_dem, pitch_dem)
+            lo = float(getattr(self.ctrl, "att_priority_start", 0.25))
+            hi = float(getattr(self.ctrl, "att_priority_full", 0.80))
+            if att_demand <= lo or hi <= lo:
+                att_yield = 0.0
+            elif att_demand >= hi:
+                att_yield = 1.0
+            else:
+                att_yield = (att_demand - lo) / (hi - lo)
+            boost = float(getattr(self.ctrl, "att_thr_boost", cfg.att_thr_boost_max))
+            info = dict(info)
+            info["thr_att"] = boost * att_yield
+            info["att_demand"] = att_demand
+            info["att_yield"] = att_yield
         st.cmd_roll = int(roll)
         st.cmd_pitch = int(pitch)
-        st.cmd_thr_pd = int(thr)
+        # Split: altitude correction vs attitude compensation (core applies att in all post-climb phases).
+        st.cmd_thr_pd = int(round(float(info.get("thr_alt", thr))))
+        st.cmd_thr_att = int(round(max(0.0, float(info.get("thr_att", 0.0)))))
         st.cmd_info = info
+
+    def _apply_relative_damping(self, st: FlightState, cfg: FlightConfig, meas, now: float) -> None:
+        """Rate-only damping from relative pose. Never treats x/y/s as absolute position."""
+        x, y, s = float(meas.x), float(meas.y), float(meas.s)
+        cap = float(meas.capture_t)
+        if (
+            st.rel_last_capture_t is not None
+            and st.rel_last_x is not None
+            and cap > st.rel_last_capture_t
+        ):
+            dt = max(1e-3, cap - st.rel_last_capture_t)
+            raw_vx = (x - float(st.rel_last_x)) / dt
+            raw_vy = (y - float(st.rel_last_y or 0.0)) / dt
+            raw_vs = (s - float(st.rel_last_s or 1.0)) / dt
+            st.rel_vx = 0.6 * st.rel_vx + 0.4 * raw_vx
+            st.rel_vy = 0.6 * st.rel_vy + 0.4 * raw_vy
+            st.rel_vs = 0.6 * st.rel_vs + 0.4 * raw_vs
+        else:
+            st.rel_vx = st.rel_vy = st.rel_vs = 0.0
+        st.rel_last_x, st.rel_last_y, st.rel_last_s = x, y, s
+        st.rel_last_capture_t = cap
+
+        # Damping only (kv terms); no position KP, no altitude lock path.
+        roll = int(max(-cfg.takeoff_roll_limit, min(cfg.takeoff_roll_limit, round(cfg.rel_damp_kv * st.rel_vx))))
+        pitch_corr = int(round(-cfg.rel_damp_kvs * st.rel_vs))
+        bias = int(self.ctrl.pitch_bias)
+        pitch = int(max(-90, min(90, bias + pitch_corr)))
+        st.cmd_roll = roll
+        st.cmd_pitch = pitch
+        st.cmd_thr_pd = 0  # never altitude correction from relative
+        # Light attitude thr compensation from damping demand (bounded).
+        att_dem = max(abs(roll) / max(cfg.takeoff_roll_limit, 1), abs(pitch_corr) / 30.0)
+        att_yield = float(max(0.0, min(1.0, (att_dem - 0.25) / 0.55))) if att_dem > 0.25 else 0.0
+        st.cmd_thr_att = int(round(max(0.0, min(cfg.att_thr_boost_max, cfg.att_thr_boost_max * att_yield))))
+        st.cmd_info = dict(
+            thr_alt=0.0,
+            thr_att=float(st.cmd_thr_att),
+            vs=float(st.rel_vs),
+            vx=float(st.rel_vx),
+            vy=float(st.rel_vy),
+            s_pred=float(s),
+            pitch_from_s=0.0,
+            pitch_from_vs=float(-cfg.rel_damp_kvs * st.rel_vs),
+            relative_damping=1.0,
+        )
 
     def _compute_applied(self, st: FlightState) -> Tuple[int, int, int]:
         """Final stick offsets from cached base PD + close_extra + phase thr (idempotent)."""
         cfg = self.cfg
         if st.phase == Phase.ARMING and st.arm_i < len(cfg.arm_steps):
-            return 0, 0, int(cfg.arm_steps[st.arm_i][0]) - 128
+            st.thr_phase_base = float(int(cfg.arm_steps[st.arm_i][0]) - 128)
+            return 0, 0, int(st.thr_phase_base)
         if st.phase in (Phase.WAITING_FOR_REFERENCE, Phase.POST_ARM_VALIDATION) and not st.post_arm_ok:
+            st.thr_phase_base = 0.0
             return 0, 0, 0
 
         # Attitude from unchanged base PD cache (+ close_extra applied once here)
         if st.cmd_fresh:
             roll, pitch = int(st.cmd_roll), int(st.cmd_pitch)
-            if st.close_extra:
+            if st.close_extra and not st.relative_damping_active:
                 pitch = int(max(-90, pitch - st.close_extra))
-            if st.close_since is not None and not st.close_relieved:
+            if st.close_since is not None and not st.close_relieved and not st.relative_damping_active:
                 roll = int(max(-cfg.close_roll_limit, min(cfg.close_roll_limit, roll)))
         else:
             roll, pitch = 0, int(self.ctrl.pitch_bias)
+            st.attitude_suppress_reason = st.attitude_suppress_reason or "cmd_not_fresh"
 
         if cfg.debug_roll_zero:
             roll = 0
 
-        # Throttle from flight phase (not from mutating cached PD).
-        # Initial climb_thr only while TAKEOFF* and initial_climb_started is still False.
+        att = int(st.cmd_thr_att) if st.cmd_fresh else 0
+        att = int(max(0, min(int(round(cfg.att_thr_boost_max)), att)))
+
+        # Phase base thr + optional altitude PD (HOLD) + attitude compensation (not climb_thr).
         if st.phase == Phase.HOLD:
-            base = st.hover_thr if st.hover_thr is not None else cfg.float_thr
-            thr = int(max(-127, min(127, base + (st.cmd_thr_pd if st.cmd_fresh else 0))))
+            base = float(st.hover_thr if st.hover_thr is not None else cfg.float_thr)
+            alt = float(st.cmd_thr_pd) if st.cmd_fresh else 0.0
+            st.thr_phase_base = base
+            thr = base + alt + float(att)
         elif st.phase == Phase.STOP_CLIMB:
-            thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+            base = float(st.hover_thr if st.hover_thr is not None else cfg.float_thr)
+            st.thr_phase_base = base
+            thr = base + float(att)
         elif st.phase == Phase.COAST_CLIMB:
-            thr = st.ramp
+            base = float(st.ramp)
+            st.thr_phase_base = base
+            thr = base + float(att)
         elif st.phase in (Phase.TAKEOFF, Phase.TAKEOFF_WALL):
             if st.initial_climb_started:
-                # Defensive: never restore climb_thr after irreversible TAKEOFF exit.
-                thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+                base = float(st.hover_thr if st.hover_thr is not None else cfg.float_thr)
+                st.thr_phase_base = base
+                thr = base + float(att)
             else:
-                thr = cfg.climb_thr
+                # Initial climb only — no attitude boost path that could mimic climb_thr changes.
+                st.thr_phase_base = float(cfg.climb_thr)
+                thr = float(cfg.climb_thr)
         elif st.armed and st.post_arm_ok and st.initial_climb_started and not st.alt_locked:
-            # Awaiting liftoff / altitude lock — float, never climb_thr.
-            thr = st.hover_thr if st.hover_thr is not None else cfg.float_thr
+            base = float(st.hover_thr if st.hover_thr is not None else cfg.float_thr)
+            st.thr_phase_base = base
+            thr = base + float(att)
         else:
-            thr = 0
+            st.thr_phase_base = 0.0
+            thr = 0.0
 
-        return int(roll), int(pitch), int(round(thr))
+        thr = int(max(-127, min(127, round(thr))))
+        return int(roll), int(pitch), thr
 
     def _decision(
         self,
@@ -1043,6 +1210,16 @@ class FlightCore:
         info["initial_climb_started"] = 1.0 if st.initial_climb_started else 0.0
         info["liftoff_confirmed"] = 1.0 if st.lifted else 0.0
         info["last_invalid_phase_transition"] = st.last_invalid_phase_transition
+        info["thr_phase_base"] = float(st.thr_phase_base)
+        info["thr_alt"] = float(st.cmd_thr_pd) if st.cmd_fresh else 0.0
+        info["thr_att"] = float(st.cmd_thr_att) if st.cmd_fresh else 0.0
+        info["thr_final"] = float(req_t)
+        info["s_pred"] = float(info.get("s_pred", st.obs_s))
+        info["pitch_from_s"] = float(info.get("pitch_from_s", 0.0))
+        info["pitch_from_vs"] = float(info.get("pitch_from_vs", 0.0))
+        info["relative_damping_active"] = 1.0 if st.relative_damping_active else 0.0
+        info["attitude_suppress_reason"] = st.attitude_suppress_reason
+        info["vs_filt"] = float(info.get("vs", st.obs_vs))
 
         return TickDecision(
             phase=st.phase,

@@ -176,6 +176,9 @@ def run_control_loop(
             "obs_vx obs_vy alt_lock_meas_streak vertical_reversal_detected "
             "altitude_lock_candidate altitude_lock_rejection_reason y_baseline alt_locked "
             "initial_climb_started liftoff_confirmed "
+            "thr_phase_base thr_alt thr_att thr_final "
+            "vs_filt s_pred pitch_from_s pitch_from_vs "
+            "relative_damping_active attitude_suppress_reason "
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
             "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
         ).split()
@@ -211,6 +214,7 @@ def run_control_loop(
         close_roll_limit=CLOSE_ROLL_LIMIT,
         takeoff_close_step=TAKEOFF_CLOSE_STEP,
         debug_roll_zero=DEBUG_ROLL_ZERO,
+        att_thr_boost_max=float(getattr(ctrl, "att_thr_boost", 18.0)),
         hold_secs=float(secs),
         want_fly=bool(fly),
         persist_trim=bool(persist_trim),
@@ -496,6 +500,16 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             int(float(info.get("alt_locked", 0))),
             int(float(info.get("initial_climb_started", 0))),
             int(float(info.get("liftoff_confirmed", 0))),
+            f"{float(info.get('thr_phase_base', 0)):.2f}",
+            f"{float(info.get('thr_alt', 0)):.2f}",
+            f"{float(info.get('thr_att', 0)):.2f}",
+            f"{float(info.get('thr_final', decision.req_thr)):.2f}",
+            f"{float(info.get('vs_filt', info.get('vs', 0))):.4f}",
+            f"{float(info.get('s_pred', decision.obs.get('s', 1))):.4f}",
+            f"{float(info.get('pitch_from_s', 0)):.2f}",
+            f"{float(info.get('pitch_from_vs', 0)):.2f}",
+            int(float(info.get("relative_damping_active", 0))),
+            info.get("attitude_suppress_reason", ""),
             f"{getattr(meas, 'theta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'dtheta_deg', 0.0):.2f}" if meas else "",
             f"{getattr(meas, 'spatial_coverage', 0.0):.4f}" if meas else "",

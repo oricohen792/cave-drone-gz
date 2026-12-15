@@ -81,6 +81,9 @@ class WallHoverControl:
         att_priority_start=0.25,
         att_priority_full=0.80,
         att_thr_boost=18.0,
+        # Short-horizon scale prediction for earlier pitch-back when closing (vs > 0).
+        scale_pred_horizon_s=0.25,
+        scale_pred_min_vs=0.08,
     ):
         self.kp, self.kv = kp, kv
         self.kp_y, self.kv_y = kp_y, kv_y
@@ -96,6 +99,8 @@ class WallHoverControl:
         self.att_priority_start = float(att_priority_start)
         self.att_priority_full = float(att_priority_full)
         self.att_thr_boost = float(att_thr_boost)
+        self.scale_pred_horizon_s = float(scale_pred_horizon_s)
+        self.scale_pred_min_vs = float(scale_pred_min_vs)
         self.roll_push = 0.0
         self.trim = np.array(trim, dtype=float)  # roll, pitch, thr offsets
         if self.trim.shape != (3,):
@@ -129,10 +134,24 @@ class WallHoverControl:
             self.vel = 0.6 * self.vel + 0.4 * raw_v
         self.prev = cur
 
+        w_s = float(np.clip(scale_weight, 0.0, 1.0))
         ex = self._dz(x, self.dead_px)
         ey = self._dz(y, self.dead_px)
-        es = self._dz(s - 1.0, self.dead_s) * float(np.clip(scale_weight, 0.0, 1.0))
         vx, vy, vs = self.vel
+
+        # Short-horizon predicted scale when reliably closing (positive vs). Feeds the same
+        # ks channel — not a second derivative stack — so pitch reacts earlier to forward drift.
+        s_pred = float(s)
+        es_meas = self._dz(s - 1.0, self.dead_s) * w_s
+        pitch_from_s = self.ks * es_meas
+        pitch_from_vs = self.kvs * vs
+        if w_s >= 0.25 and vs >= self.scale_pred_min_vs and self.scale_pred_horizon_s > 0.0:
+            s_pred = float(s) + float(vs) * self.scale_pred_horizon_s
+            es_pred = self._dz(s_pred - 1.0, self.dead_s) * w_s
+            # Use the more urgent closing error (predicted or measured).
+            if es_pred > es_meas:
+                pitch_from_s = self.ks * es_pred
+                es_meas = es_pred
 
         if dt > 0:
             if learn_trim:
@@ -157,13 +176,13 @@ class WallHoverControl:
         roll_lim = self.limit + self.roll_push
         roll = clamp(raw_roll, roll_lim)
         pitch = clamp(
-            self.pitch_bias - (self.ks * es + self.kvs * vs) + self.trim[1],
+            self.pitch_bias - (pitch_from_s + pitch_from_vs) + self.trim[1],
             max(self.limit, 90),
         )
-        thr_cmd = -(self.kp_y * ey + self.kv_y * vy) + self.trim[2]
+        # Altitude thr PD only (no attitude boost here).
+        thr_alt = float(-(self.kp_y * ey + self.kv_y * vy) + self.trim[2])
 
-        # Prioritize roll/pitch over altitude: if attitude needs work, do not cut thr for
-        # being too high — keep/boost motors so roll and pitch still have authority.
+        # Attitude demand → separate thr compensation (applied by FlightCore in COAST/STOP/HOLD).
         roll_dem = abs(roll) / max(roll_lim, 1.0)
         pitch_dem = abs(pitch - self.pitch_bias) / max(float(self.limit), 1.0)
         att_demand = max(roll_dem, pitch_dem)
@@ -174,12 +193,10 @@ class WallHoverControl:
             att_yield = 1.0
         else:
             att_yield = (att_demand - lo) / (hi - lo)
-        thr_out = float(thr_cmd)
-        if thr_out < 0.0 and att_yield > 0.0:
-            thr_out *= 1.0 - att_yield  # cancel altitude thr-cut as att demand rises
-        if att_yield > 0.0:
-            thr_out += self.att_thr_boost * att_yield  # extra thr for attitude authority
-        thr = clamp(thr_out, self.thr_limit)
+        if thr_alt < 0.0 and att_yield > 0.0:
+            thr_alt *= 1.0 - att_yield  # cancel altitude thr-cut as att demand rises
+        thr_att = float(self.att_thr_boost * att_yield)  # >= 0; never restores climb_thr
+        thr = clamp(thr_alt + thr_att, self.thr_limit)
         return (roll, pitch, thr), dict(
             x=float(x),
             y=float(y),
@@ -194,9 +211,14 @@ class WallHoverControl:
             roll=roll,
             pitch=pitch,
             thr=thr,
+            thr_alt=float(thr_alt),
+            thr_att=float(thr_att),
             att_demand=float(att_demand),
             att_yield=float(att_yield),
-            thr_cmd=float(thr_cmd),
+            s_pred=float(s_pred),
+            pitch_from_s=float(pitch_from_s),
+            pitch_from_vs=float(pitch_from_vs),
+            es_scale=float(es_meas),
         )
 
 
