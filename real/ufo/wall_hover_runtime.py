@@ -58,11 +58,42 @@ def inspect_camera_interface(video) -> dict:
     }
 
 
+def reload_ufo_fly_driver(note_fn=None) -> Any:
+    """Reload ufo_fly from disk when the long-lived console holds a stale module.
+
+    The web console imports ufo_fly once at process start. Selecting a newer Git
+    commit reloads wall_hover* companions but leaves sys.modules['ufo_fly'] alone,
+    so Video/Drone class bodies can predate take_if_newer / camera_stats.
+
+    Prefer restarting the console process after pulling driver changes. This
+    reload is a pre-flight safety net only — never call mid-flight, and never
+    recreate the active Drone UDP link here.
+    """
+    import importlib
+
+    import ufo_fly
+
+    has_take = hasattr(ufo_fly.Video, "take_if_newer")
+    has_stats = hasattr(ufo_fly.Video, "camera_stats")
+    if has_take and has_stats:
+        return ufo_fly
+    if note_fn:
+        note_fn(
+            "camera_interface: stale ufo_fly.Video in sys.modules "
+            f"(take_if_newer={has_take} camera_stats={has_stats}) — "
+            "reloading ufo_fly from disk (console restart still recommended "
+            "after ufo_fly.py updates)"
+        )
+    ufo_fly = importlib.reload(ufo_fly)
+    return ufo_fly
+
+
 def ensure_camera_decoder_interface(video, note_fn) -> Tuple[Any, dict]:
     """Prefer decoder snapshot API. Recreate Video pre-flight if console holds a legacy instance.
 
     Does not open a second RTSP while the production Video already has take_if_newer.
     Mid-flight recreation is never done here (call only at run start).
+    Does not recreate or disconnect the Drone.
     """
     info = inspect_camera_interface(video)
     if info["camera_interface_mode"] == "DECODER_SNAPSHOT":
@@ -71,14 +102,14 @@ def ensure_camera_decoder_interface(video, note_fn) -> Tuple[Any, dict]:
             f"file={info['video_module_file']}"
         )
         return video, info
-    # Attempt upgrade from the currently imported ufo_fly (console long-lived driver).
+    # Stale console: reload ufo_fly from disk, then recreate Video only.
     try:
-        import ufo_fly
-
-        if hasattr(ufo_fly.Video, "take_if_newer"):
+        ufo_fly = reload_ufo_fly_driver(note_fn)
+        if hasattr(ufo_fly.Video, "take_if_newer") and hasattr(ufo_fly.Video, "camera_stats"):
             note_fn(
                 "camera_interface: live Video lacks decoder snapshot API — "
-                "recreating ufo_fly.Video pre-flight (stops legacy reader)"
+                "recreating ufo_fly.Video pre-flight (stops legacy reader; "
+                "Drone link unchanged)"
             )
             old = video
             if hasattr(old, "stop") and hasattr(old.stop, "set"):
@@ -89,10 +120,17 @@ def ensure_camera_decoder_interface(video, note_fn) -> Tuple[Any, dict]:
             video = ufo_fly.Video()
             info = inspect_camera_interface(video)
             info["upgraded_from_legacy"] = True
+            info["ufo_fly_reloaded"] = True
             note_fn(
-                f"camera_interface={info['camera_interface_mode']} class={info['video_class']}"
+                f"camera_interface={info['camera_interface_mode']} class={info['video_class']} "
+                f"file={info['video_module_file']}"
             )
             return video, info
+        note_fn(
+            "camera_interface: ufo_fly.Video still lacks decoder API after reload — "
+            "restart the console process (python console.py / the flight-console "
+            "terminal) so the updated real/ufo/ufo_fly.py is imported fresh"
+        )
     except Exception as e:
         info["upgrade_error"] = repr(e)
         note_fn(f"camera_interface upgrade failed: {e!r}")
@@ -1302,7 +1340,9 @@ def _log_row(
             int(cam_meta.get("camera_frames_overwritten", 0) or 0),
             int(cam_meta.get("camera_frames_skipped", 0) or 0),
             _fmt_opt(cam_meta.get("vision_input_age_ms"), "{:.1f}"),
-            cam_meta.get("camera_interface_mode", camera_interface_mode),
-            int(cam_meta.get("camera_interface_error_count", camera_interface_error_count) or 0),
+            # Defaults must be literals: this helper cannot see run_control_loop locals
+            # (NameError on camera_interface_mode crashed pre-takeoff flights 134646/700/743).
+            cam_meta.get("camera_interface_mode", ""),
+            int(cam_meta.get("camera_interface_error_count", 0) or 0),
         ]
     )

@@ -441,15 +441,32 @@ def _run_code(program, entry, mod, src, secs, trim):
 
             if "on_safety_action" in sig.parameters:
                 call_kw["on_safety_action"] = _safety_cb
-            # Pre-flight: long-lived console Video may predate decoder snapshot API.
-            global video
+            # Pre-flight: long-lived console keeps one ufo_fly import + Video/Drone.
+            # load_commit() refreshes wall_hover* from Git but NOT ufo_fly — so a
+            # console started before take_if_newer existed still has a stale Video
+            # class even after selecting a newer commit. Reload ufo_fly from disk
+            # and recreate Video only (never recreate/disconnect Drone mid-session
+            # beyond this pre-flight Video swap). After pulling ufo_fly.py changes,
+            # restarting the console process remains the reliable requirement.
+            global video, ufo_fly
             if not callable(getattr(video, "take_if_newer", None)) or not callable(
                 getattr(video, "camera_stats", None)
             ):
                 log(
-                    "console: recreating Video pre-flight — live instance lacks "
-                    "decoder snapshot API (take_if_newer/camera_stats)"
+                    "console: live Video lacks decoder snapshot API — reloading "
+                    "ufo_fly from disk then recreating Video (Drone link kept). "
+                    "If this still fails, restart the console process."
                 )
+                try:
+                    from wall_hover_runtime import reload_ufo_fly_driver
+
+                    ufo_fly = reload_ufo_fly_driver(log)
+                except Exception as e:
+                    log(f"console: ufo_fly reload failed: {e!r}; trying importlib.reload")
+                    try:
+                        ufo_fly = importlib.reload(ufo_fly)
+                    except Exception as e2:
+                        log(f"console: importlib.reload(ufo_fly) failed: {e2!r}")
                 try:
                     if hasattr(video, "stop") and hasattr(video.stop, "set"):
                         video.stop.set()
@@ -464,6 +481,7 @@ def _run_code(program, entry, mod, src, secs, trim):
                 f"video_class={type(video).__module__}.{type(video).__qualname__} "
                 f"take_if_newer={callable(getattr(video, 'take_if_newer', None))} "
                 f"camera_stats={callable(getattr(video, 'camera_stats', None))} "
+                f"ufo_fly_file={getattr(ufo_fly, '__file__', '?')} "
                 f"ping_api={callable(getattr(drone, 'get_link_snapshot', None))}"
             )
             # Ensure Wi-Fi diagnostics on the long-lived drone before this flight.
