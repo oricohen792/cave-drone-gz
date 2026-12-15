@@ -6,6 +6,7 @@ Never invents ok measurements. Origin lock requires enough features.
 from __future__ import annotations
 
 import importlib.util
+import queue
 import threading
 import time
 from collections import deque
@@ -62,6 +63,14 @@ LOCAL_ABS_RECOVERY_INTERVAL_S = 0.40
 LOCAL_ABS_RELOC_BUDGET_MS = 25.0
 LOCAL_MATCH_BUDGET_MS = 45.0
 LOCAL_ABS_RECOVERY_STREAK = 2
+# Recovery-mode budgets: LOCAL reserved first; unused LOCAL may feed absolute recovery.
+RECOVERY_TOTAL_BUDGET_MS = 45.0
+LOCAL_RESERVED_BUDGET_MS = 25.0
+ABSOLUTE_RECOVERY_BUDGET_MS = 20.0
+# Do not start an expensive match when remaining budget is clearly too small.
+MIN_LK_BUDGET_MS = 5.0
+MIN_WIDE_BUDGET_MS = 12.0
+MIN_RELOC_BUDGET_MS = 8.0
 
 
 @dataclass
@@ -178,6 +187,17 @@ class Measurement:
     budget_remaining_after_local_ms: Optional[float] = None
     local_skipped_due_to_budget: bool = False
     local_acquisition_attempt_count: int = 0
+    # Recovery scheduling / budget split diagnostics.
+    local_budget_allocated_ms: Optional[float] = None
+    local_budget_used_ms: Optional[float] = None
+    absolute_budget_allocated_ms: Optional[float] = None
+    absolute_budget_used_ms: Optional[float] = None
+    recovery_scheduling_mode: str = "NORMAL"
+    absolute_skipped_due_to_budget: bool = False
+    frame_budget_overrun_ms: Optional[float] = None
+    local_processed_before_absolute: bool = False
+    slowest_matching_operation: str = ""
+    slowest_matching_operation_ms: Optional[float] = None
 
     @property
     def processing_duration_ms(self) -> float:
@@ -502,13 +522,28 @@ class ReferenceTracker:
         self.absolute_recovery_attempts: int = 0
         self.absolute_recovery_streak: int = 0
         self.last_abs_recovery_attempt_t: float = 0.0
-        self._pending_local_ref_bgr: Optional[np.ndarray] = None
-        self._local_events: List[Dict[str, Any]] = []
-        self._pending_diag_images: Deque[Tuple[str, np.ndarray]] = deque(maxlen=12)
+        # Lock-free diagnostic delivery (control thread must never wait on vision processing).
+        self._local_event_q: queue.Queue = queue.Queue(maxsize=64)
+        self._diag_image_q: queue.Queue = queue.Queue(maxsize=8)
+        self._local_ref_image_q: queue.Queue = queue.Queue(maxsize=2)
+        self.diag_images_dropped: int = 0
+        self.diag_events_dropped: int = 0
+        # Per-frame recovery scheduling diagnostics.
+        self.local_budget_allocated_ms: Optional[float] = None
+        self.local_budget_used_ms: Optional[float] = None
+        self.absolute_budget_allocated_ms: Optional[float] = None
+        self.absolute_budget_used_ms: Optional[float] = None
+        self.recovery_scheduling_mode: str = "NORMAL"
+        self.absolute_skipped_due_to_budget: bool = False
+        self.frame_budget_overrun_ms: Optional[float] = None
+        self.local_processed_before_absolute: bool = False
+        self.slowest_matching_operation: str = ""
+        self.slowest_matching_operation_ms: Optional[float] = None
         # Flight-summary counters (diagnostics only).
         self.diag_abs_loss_count: int = 0
         self.diag_was_absolute: bool = False
         self.diag_local_acquire_attempts: int = 0
+        self.diag_local_validation_executed: int = 0
         self.diag_candidates_evaluated: int = 0
         self.diag_candidates_selected: int = 0
         self.diag_max_validation_streak: int = 0
@@ -635,6 +670,10 @@ class ReferenceTracker:
         return time.monotonic() < deadline
 
     def process_frame(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
+        """Process one frame. Holds _lock only for exclusive mutation vs lock_origin.
+
+        Diagnostic drains use independent queues and never wait on this lock.
+        """
         with self._lock:
             return self._process_frame_locked(frame, capture_t)
 
@@ -711,13 +750,16 @@ class ReferenceTracker:
         breakdown: Dict[str, float],
         breakdown_key: str,
     ) -> Tuple[Optional[Dict[str, Any]], int]:
-        if not self._budget_remaining(budget_deadline):
+        min_needed = MIN_WIDE_BUDGET_MS if allow_wide else MIN_LK_BUDGET_MS
+        if (not self._budget_remaining(budget_deadline)) or (
+            self._budget_left_ms(budget_deadline) < min_needed
+        ):
             self._log_attempt(
                 cand_log,
                 ref_id=ref_id,
                 method=method,
                 dt_ms=0.0,
-                budget_left_ms=0.0,
+                budget_left_ms=self._budget_left_ms(budget_deadline),
                 hit=None,
                 decision="skipped_budget",
             )
@@ -749,23 +791,37 @@ class ReferenceTracker:
         return [r for r in recent if r.linked_to_origin and r.pose_from_origin is not None]
 
     def take_local_ref_image(self) -> Optional[np.ndarray]:
-        """Consume pending local-reference BGR/gray image for recording (once)."""
-        with self._lock:
-            img = self._pending_local_ref_bgr
-            self._pending_local_ref_bgr = None
-            return img
+        """Consume pending local-reference image (non-blocking; never waits on vision)."""
+        try:
+            return self._local_ref_image_q.get_nowait()
+        except queue.Empty:
+            return None
 
     def drain_diag_images(self) -> List[Tuple[str, np.ndarray]]:
-        with self._lock:
-            out = list(self._pending_diag_images)
-            self._pending_diag_images.clear()
-            return out
+        """Drain diagnostic images without acquiring the vision processing lock."""
+        out: List[Tuple[str, np.ndarray]] = []
+        while True:
+            try:
+                out.append(self._diag_image_q.get_nowait())
+            except queue.Empty:
+                break
+        return out
 
     def drain_local_events(self) -> List[Dict[str, Any]]:
-        with self._lock:
-            ev = list(self._local_events)
-            self._local_events.clear()
-            return ev
+        """Drain LOCAL state-transition events without acquiring the vision processing lock."""
+        out: List[Dict[str, Any]] = []
+        while True:
+            try:
+                out.append(self._local_event_q.get_nowait())
+            except queue.Empty:
+                break
+        return out
+
+    def diagnostic_drop_counts(self) -> Dict[str, int]:
+        return {
+            "diagnostic_images_dropped": int(self.diag_images_dropped),
+            "diagnostic_events_dropped": int(self.diag_events_dropped),
+        }
 
     def flight_local_summary(self) -> Dict[str, Any]:
         with self._lock:
@@ -775,12 +831,16 @@ class ReferenceTracker:
             return {
                 "absolute_tracking_losses": self.diag_abs_loss_count,
                 "local_acquisition_attempts": self.diag_local_acquire_attempts,
+                "local_validation_attempts_executed": self.diag_local_validation_executed,
+                "local_attempts_skipped_due_to_budget": self.diag_budget_skips,
                 "candidates_evaluated": self.diag_candidates_evaluated,
                 "candidates_selected": self.diag_candidates_selected,
                 "max_validation_streak": self.diag_max_validation_streak,
                 "successful_local_acquisitions": self.diag_local_acquisitions,
                 "budget_related_skips": self.diag_budget_skips,
                 "rejection_reason_histogram": dict(self.diag_rejection_hist),
+                "diagnostic_images_dropped": int(self.diag_images_dropped),
+                "diagnostic_events_dropped": int(self.diag_events_dropped),
                 "ms_abs_loss_to_first_local_attempt": (
                     None
                     if t_loss is None or t_attempt is None
@@ -808,11 +868,45 @@ class ReferenceTracker:
             self.diag_rejection_hist[reason] = self.diag_rejection_hist.get(reason, 0) + 1
 
     def _queue_diag_image(self, name: str, img: np.ndarray) -> None:
+        """Non-blocking diagnostic image publish; drops oldest policy when full."""
         if img is None:
             return
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        self._pending_diag_images.append((name, img.copy()))
+        item = (name, img.copy())
+        try:
+            self._diag_image_q.put_nowait(item)
+        except queue.Full:
+            try:
+                self._diag_image_q.get_nowait()
+            except queue.Empty:
+                pass
+            self.diag_images_dropped += 1
+            try:
+                self._diag_image_q.put_nowait(item)
+            except queue.Full:
+                self.diag_images_dropped += 1
+
+    def _queue_local_event(self, event: Dict[str, Any]) -> None:
+        """Non-blocking LOCAL state-transition event; drop newest if full (keep older transitions)."""
+        try:
+            self._local_event_q.put_nowait(event)
+        except queue.Full:
+            self.diag_events_dropped += 1
+
+    def _queue_local_ref_image(self, img: np.ndarray) -> None:
+        try:
+            self._local_ref_image_q.put_nowait(img)
+        except queue.Full:
+            try:
+                self._local_ref_image_q.get_nowait()
+            except queue.Empty:
+                pass
+            self.diag_images_dropped += 1
+            try:
+                self._local_ref_image_q.put_nowait(img)
+            except queue.Full:
+                self.diag_images_dropped += 1
 
     def _clear_local_reference(self, *, reason: str, sticky_rejection: bool = True) -> None:
         was = self.local_active
@@ -829,7 +923,7 @@ class ReferenceTracker:
             self.local_acquisition_state = "LOCAL_LOST"
             if sticky_rejection:
                 self._note_rejection(reason)
-            self._local_events.append(
+            self._queue_local_event(
                 {"event": "local_reference_lost", "t_mono": time.monotonic(), "reason": reason}
             )
         elif sticky_rejection:
@@ -954,12 +1048,17 @@ class ReferenceTracker:
         self.diag_local_acquisitions += 1
         if self.diag_t_local_acquired is None:
             self.diag_t_local_acquired = time.monotonic()
-        self._pending_local_ref_bgr = frame_bgr.copy() if frame_bgr.ndim == 3 else cv2.cvtColor(cand.gray, cv2.COLOR_GRAY2BGR)
+        ref_img = (
+            frame_bgr.copy()
+            if frame_bgr.ndim == 3
+            else cv2.cvtColor(cand.gray, cv2.COLOR_GRAY2BGR)
+        )
+        self._queue_local_ref_image(ref_img)
         self.ref_change_reason = f"local_reference_acquired_{cand.frame_id}"
         # Diagnostic images for the acquisition episode (async-recorded by runtime).
         self._queue_diag_image(f"local_cand_f{cand.frame_id}_t{cand.capture_t:.2f}", cand.gray)
         self._queue_diag_image(f"local_validate_f{self._frame_i}_t{time.monotonic():.2f}", validate_gray)
-        self._local_events.append(
+        self._queue_local_event(
             {
                 "event": "local_reference_acquired",
                 "t_mono": time.monotonic(),
@@ -979,19 +1078,17 @@ class ReferenceTracker:
         cand_log: List[Dict[str, Any]],
         breakdown: Dict[str, float],
     ) -> Tuple[Optional[Dict[str, Any]], int]:
-        """Validate a buffered candidate against subsequent frames; accept independent local ref."""
+        """Validate a buffered candidate against subsequent frames; accept independent local ref.
+
+        Budget-skipped work is NOT counted as an executed acquisition/validation attempt.
+        """
         attempts = 0
-        self.local_acquisition_attempted = True
-        self.local_acquisition_attempt_count += 1
-        self.diag_local_acquire_attempts += 1
-        if self.diag_t_first_local_attempt is None:
-            self.diag_t_first_local_attempt = time.monotonic()
 
         if not self._budget_remaining(budget_deadline):
             self.local_acquisition_state = "BLOCKED_BY_BUDGET"
             self.local_skipped_due_to_budget = True
             self.diag_budget_skips += 1
-            self._note_rejection("processing_budget_exhausted", 0.0, float(self.match_budget_ms))
+            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
             return None, 0
 
         if self.local_reset_count >= LOCAL_MAX_RESETS:
@@ -1005,6 +1102,12 @@ class ReferenceTracker:
             return None, 0
 
         if self.local_pending is None:
+            # Candidate selection executes under the LOCAL budget (not a validation match).
+            self.local_acquisition_attempted = True
+            self.local_acquisition_attempt_count += 1
+            self.diag_local_acquire_attempts += 1
+            if self.diag_t_first_local_attempt is None:
+                self.diag_t_first_local_attempt = time.monotonic()
             t_sel0 = time.monotonic()
             best, why, val, thr = self._best_local_candidate(exclude_id=fid)
             self.local_candidate_selection_duration_ms = 1000.0 * (time.monotonic() - t_sel0)
@@ -1037,12 +1140,21 @@ class ReferenceTracker:
         if fid == self.local_pending_last_fid:
             self.local_acquisition_state = "VALIDATING"
             return None, 0  # need a distinct subsequent frame
-        if not self._budget_remaining(budget_deadline):
+        if self._budget_left_ms(budget_deadline) < MIN_LK_BUDGET_MS:
             self.local_acquisition_state = "BLOCKED_BY_BUDGET"
             self.local_skipped_due_to_budget = True
             self.diag_budget_skips += 1
-            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_MATCH_BUDGET_MS))
+            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
             return None, 0
+
+        # Executed validation attempt (distinct frame + budget available).
+        self.local_acquisition_attempted = True
+        self.local_acquisition_attempt_count += 1
+        self.diag_local_acquire_attempts += 1
+        self.diag_local_validation_executed += 1
+        if self.diag_t_first_local_attempt is None:
+            self.diag_t_first_local_attempt = time.monotonic()
+
         t_v0 = time.monotonic()
         hit, a = self._try_match(
             pending.gray,
@@ -1061,13 +1173,18 @@ class ReferenceTracker:
         self._record_validation_metrics(hit)
         if hit is not None:
             self.local_candidate_spatial_coverage = float(hit.get("coverage", float("nan")))
-        # Detect budget skip of the match itself.
+        # Match itself skipped for budget — count as skip, not a completed validation.
         if a == 0 and hit is None and not self._budget_remaining(budget_deadline):
             self.local_acquisition_state = "BLOCKED_BY_BUDGET"
             self.local_skipped_due_to_budget = True
             self.diag_budget_skips += 1
-            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_MATCH_BUDGET_MS))
-            return None, attempts
+            # Undo executed counters: match never ran.
+            self.diag_local_validation_executed = max(0, self.diag_local_validation_executed - 1)
+            self.local_acquisition_attempt_count = max(0, self.local_acquisition_attempt_count - 1)
+            self.diag_local_acquire_attempts = max(0, self.diag_local_acquire_attempts - 1)
+            self.local_acquisition_attempted = False
+            self._note_rejection("processing_budget_exhausted", 0.0, float(LOCAL_RESERVED_BUDGET_MS))
+            return None, 0
         ok, why, val, thr = self._local_hit_ok(hit)
         if not ok:
             self.local_validation_streak = 0
@@ -1171,6 +1288,16 @@ class ReferenceTracker:
         m.budget_remaining_after_local_ms = self.budget_remaining_after_local_ms
         m.local_skipped_due_to_budget = bool(self.local_skipped_due_to_budget)
         m.local_acquisition_attempt_count = int(self.local_acquisition_attempt_count)
+        m.local_budget_allocated_ms = self.local_budget_allocated_ms
+        m.local_budget_used_ms = self.local_budget_used_ms
+        m.absolute_budget_allocated_ms = self.absolute_budget_allocated_ms
+        m.absolute_budget_used_ms = self.absolute_budget_used_ms
+        m.recovery_scheduling_mode = self.recovery_scheduling_mode
+        m.absolute_skipped_due_to_budget = bool(self.absolute_skipped_due_to_budget)
+        m.frame_budget_overrun_ms = self.frame_budget_overrun_ms
+        m.local_processed_before_absolute = bool(self.local_processed_before_absolute)
+        m.slowest_matching_operation = self.slowest_matching_operation
+        m.slowest_matching_operation_ms = self.slowest_matching_operation_ms
         if m.pose_mode == PoseMode.LOCAL:
             m.local_x, m.local_y, m.local_scale = float(m.x), float(m.y), float(m.s)
         if self.local_active and self.local_acquisition_state in ("ACQUIRED", "VALIDATING", "CANDIDATE_SELECTED"):
@@ -1193,6 +1320,38 @@ class ReferenceTracker:
         self.local_validation_rotation = None
         self.local_validation_translation = None
         self.local_validation_scale = None
+        self.local_budget_allocated_ms = None
+        self.local_budget_used_ms = None
+        self.absolute_budget_allocated_ms = None
+        self.absolute_budget_used_ms = None
+        self.recovery_scheduling_mode = "NORMAL"
+        self.absolute_skipped_due_to_budget = False
+        self.frame_budget_overrun_ms = None
+        self.local_processed_before_absolute = False
+        self.slowest_matching_operation = ""
+        self.slowest_matching_operation_ms = None
+
+    def _record_slowest_match(self, breakdown: Dict[str, float]) -> None:
+        skip = {"total_ms", "budget_left_ms"}
+        best_k = ""
+        best_v = -1.0
+        for k, v in breakdown.items():
+            if k in skip or not str(k).endswith("_ms"):
+                continue
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if fv > best_v:
+                best_v = fv
+                best_k = str(k)
+        self.slowest_matching_operation = best_k
+        self.slowest_matching_operation_ms = None if best_v < 0 else best_v
+
+    def _finalize_frame_budget(self, t_proc0: float, budget_ms: float) -> None:
+        used = 1000.0 * max(0.0, time.monotonic() - t_proc0)
+        overrun = used - float(budget_ms)
+        self.frame_budget_overrun_ms = overrun if overrun > 0.0 else 0.0
 
     def _process_frame_locked(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
         t_proc0 = time.monotonic()
@@ -1209,8 +1368,10 @@ class ReferenceTracker:
         if self.local_active:
             self.local_acquisition_state = "TRACKING_LOCAL"
             self.local_rejection_reason = ""
+            self.recovery_scheduling_mode = "LOCAL_TRACK"
         elif abs_lost_ms < 1000.0 * LOCAL_ACQUIRE_DELAY_S and abs_lost_ms < float("inf"):
             self.local_acquisition_state = "WAITING_FOR_DELAY"
+            self.recovery_scheduling_mode = "NORMAL"
             self._note_rejection(
                 "insufficient_time_since_absolute_loss",
                 abs_lost_ms,
@@ -1219,21 +1380,30 @@ class ReferenceTracker:
             )
         elif seeking_local and self.local_acquisition_state in ("NOT_NEEDED", "WAITING_FOR_DELAY", "LOCAL_LOST"):
             self.local_acquisition_state = "SEARCHING"
+            self.recovery_scheduling_mode = "RECOVERY_LOCAL_FIRST"
+        elif seeking_local:
+            self.recovery_scheduling_mode = "RECOVERY_LOCAL_FIRST"
         elif abs_lost_ms == float("inf") and not self.local_active:
             # Never had absolute after start — still allow state to progress once delay from origin.
-            pass
-        # Cap total budget so expensive abs reloc cannot starve local acquisition.
-        budget_ms = (
-            LOCAL_MATCH_BUDGET_MS
-            if (self.local_active or seeking_local)
-            else self.match_budget_ms
-        )
+            self.recovery_scheduling_mode = "NORMAL"
+        else:
+            self.recovery_scheduling_mode = "NORMAL"
+        # Budgets: healthy tracking uses match_budget_ms; recovery reserves LOCAL time first.
+        if self.local_active:
+            budget_ms = float(LOCAL_MATCH_BUDGET_MS)
+        elif seeking_local:
+            budget_ms = float(RECOVERY_TOTAL_BUDGET_MS)
+        else:
+            budget_ms = float(self.match_budget_ms)
         self.frame_processing_budget_ms = float(budget_ms)
         budget_deadline = (
             float("inf")
             if self.offline_ignore_match_budget
             else t_proc0 + budget_ms / 1000.0
         )
+        # Absolute sub-deadline (may be tightened further in recovery after LOCAL runs).
+        abs_deadline = budget_deadline
+        local_first_done = False
         self._frame_i += 1
         self._meas_i += 1
         fid = self._frame_i
@@ -1269,7 +1439,7 @@ class ReferenceTracker:
         if self.local_active and self.local_ref_gray is not None:
             hit_l, a_l = self._match_local_ref(g, budget_deadline, cand_log, breakdown)
             attempts += a_l
-            ok_l, why_l = self._local_hit_ok(hit_l)
+            ok_l, why_l, _val_l, _thr_l = self._local_hit_ok(hit_l)
             # Periodic absolute recovery with a hard sub-budget so it cannot monopolize the frame.
             do_abs = (time.monotonic() - self.last_abs_recovery_attempt_t) >= LOCAL_ABS_RECOVERY_INTERVAL_S
             if do_abs and self._budget_remaining(budget_deadline):
@@ -1369,6 +1539,10 @@ class ReferenceTracker:
                 x_out, y_out, s_out = float(hit_l["x"]), float(hit_l["y"]), float(hit_l["s"])
                 t_proc1 = time.monotonic()
                 breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+                self.local_budget_used_ms = breakdown.get("local_ref_ms")
+                self.local_budget_allocated_ms = float(LOCAL_MATCH_BUDGET_MS)
+                self._record_slowest_match(breakdown)
+                self._finalize_frame_budget(t_proc0, budget_ms)
                 m = Measurement(
                     valid=True,
                     x=x_out,
@@ -1420,19 +1594,115 @@ class ReferenceTracker:
             # Local match failed this frame — fall through to abs/relative paths; may reacquire later.
             self.local_rejection_reason = f"local_track_fail_{why_l}"
 
+        # --- 0b) Recovery mode: LOCAL acquisition BEFORE expensive absolute matching ---
+        if seeking_local and not self.local_active:
+            local_first_done = True
+            self.local_processed_before_absolute = True
+            self.recovery_scheduling_mode = "RECOVERY_LOCAL_FIRST"
+            if self.offline_ignore_match_budget:
+                local_deadline = float("inf")
+                self.local_budget_allocated_ms = float(LOCAL_RESERVED_BUDGET_MS)
+            else:
+                self.local_budget_allocated_ms = float(LOCAL_RESERVED_BUDGET_MS)
+                local_deadline = min(
+                    budget_deadline,
+                    t_proc0 + float(LOCAL_RESERVED_BUDGET_MS) / 1000.0,
+                )
+            self.budget_remaining_before_local_ms = self._budget_left_ms(local_deadline)
+            t_local0 = time.monotonic()
+            hit_loc_early, a_loc_early = self._try_advance_local_acquisition(
+                g, fid, capture_t, frame, local_deadline, cand_log, breakdown
+            )
+            self.local_budget_used_ms = 1000.0 * (time.monotonic() - t_local0)
+            self.budget_remaining_after_local_ms = self._budget_left_ms(local_deadline)
+            attempts += a_loc_early
+            if self.local_active and hit_loc_early is not None:
+                self.consecutive_failures = 0
+                self.last_usable_visual_capture_t = capture_t
+                self._set_state(TrackingState.DEGRADED, "local_reference_acquired")
+                t_proc1 = time.monotonic()
+                breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+                self._record_slowest_match(breakdown)
+                self._finalize_frame_budget(t_proc0, budget_ms)
+                self.absolute_budget_allocated_ms = 0.0
+                self.absolute_budget_used_ms = 0.0
+                m = Measurement(
+                    valid=True,
+                    x=0.0,
+                    y=0.0,
+                    s=1.0,
+                    n=int(hit_loc_early["n"]),
+                    capture_t=capture_t,
+                    process_start=t_proc0,
+                    process_end=t_proc1,
+                    frame_id=fid,
+                    measurement_id=mid,
+                    reference_id=self.local_ref_id,
+                    reference_age_ms=0.0,
+                    match_method="local_ref_acquire",
+                    inlier_count=int(hit_loc_early["n"]),
+                    spatial_coverage=float(hit_loc_early["coverage"]),
+                    reprojection_error=float(hit_loc_early["reproj"]),
+                    conf_x=float(hit_loc_early["conf_x"]),
+                    conf_y=float(hit_loc_early["conf_y"]),
+                    conf_s=float(hit_loc_early["conf_s"]) * 0.5,
+                    conf_track=float(hit_loc_early["conf_track"]),
+                    absolute_to_origin=False,
+                    pose_mode=PoseMode.LOCAL,
+                    reason="local_reference_acquired",
+                    tracking_state=self.state,
+                    match_attempts=attempts,
+                    latency_breakdown_ms=breakdown,
+                    candidate_log=cand_log,
+                    selected_ref_id=self.local_ref_id,
+                )
+                self._annotate_local_fields(m, capture_t)
+                self.history.append(
+                    FrameRecord(
+                        frame_id=fid,
+                        capture_t=capture_t,
+                        gray=g.copy(),
+                        pose_from_origin=None,
+                        linked_to_origin=False,
+                        sharpness=image_sharpness(g),
+                        feature_count=int(hit_loc_early["n"]),
+                        score=float(self.local_ref_score),
+                    )
+                )
+                return self._snap(m)
+            # Absolute recovery gets its allocation plus any unused LOCAL reserved time.
+            now_after_local = time.monotonic()
+            if self.offline_ignore_match_budget:
+                abs_deadline = float("inf")
+                self.absolute_budget_allocated_ms = float(ABSOLUTE_RECOVERY_BUDGET_MS)
+            else:
+                unused_local_s = max(0.0, local_deadline - now_after_local)
+                total_left_s = max(0.0, budget_deadline - now_after_local)
+                abs_budget_s = min(
+                    total_left_s,
+                    float(ABSOLUTE_RECOVERY_BUDGET_MS) / 1000.0 + unused_local_s,
+                )
+                self.absolute_budget_allocated_ms = 1000.0 * abs_budget_s
+                abs_deadline = now_after_local + abs_budget_s
+                if abs_budget_s * 1000.0 < MIN_LK_BUDGET_MS:
+                    self.absolute_skipped_due_to_budget = True
+
         # --- 1) Current reference LK (cheap) ---
         t_abs_match0 = time.monotonic()
-        hit, a = self._try_match(
-            self.current_ref_gray,
-            g,
-            allow_wide=False,
-            ref_id=self.current_ref_id,
-            method="current_lk",
-            budget_deadline=budget_deadline,
-            cand_log=cand_log,
-            breakdown=breakdown,
-            breakdown_key="current_lk_ms",
-        )
+        if self.absolute_skipped_due_to_budget:
+            hit, a = None, 0
+        else:
+            hit, a = self._try_match(
+                self.current_ref_gray,
+                g,
+                allow_wide=False,
+                ref_id=self.current_ref_id,
+                method="current_lk",
+                budget_deadline=abs_deadline,
+                cand_log=cand_log,
+                breakdown=breakdown,
+                breakdown_key="current_lk_ms",
+            )
         attempts += a
         method = "current_ref"
         recovered = False
@@ -1451,7 +1721,7 @@ class ReferenceTracker:
         )
 
         # --- 2) Before expensive wide: try recent absolutely-linked history LK ---
-        if current_weak:
+        if current_weak and not self.absolute_skipped_due_to_budget:
             for rec in self._linked_history_candidates():
                 if rec.frame_id == self.current_ref_id:
                     continue  # equivalent to current ref
@@ -1461,7 +1731,7 @@ class ReferenceTracker:
                     allow_wide=False,
                     ref_id=rec.frame_id,
                     method="history_lk",
-                    budget_deadline=budget_deadline,
+                    budget_deadline=abs_deadline,
                     cand_log=cand_log,
                     breakdown=breakdown,
                     breakdown_key="history_lk_ms",
@@ -1495,15 +1765,15 @@ class ReferenceTracker:
                     break
 
         # --- 3) Expensive wide on current ref only if still failing and budget remains ---
-        if not self._hit_usable(hit):
-            if self._budget_remaining(budget_deadline):
+        if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
+            if self._budget_left_ms(abs_deadline) >= MIN_WIDE_BUDGET_MS:
                 h_w, a_w = self._try_match(
                     self.current_ref_gray,
                     g,
                     allow_wide=True,
                     ref_id=self.current_ref_id,
                     method="current_wide",
-                    budget_deadline=budget_deadline,
+                    budget_deadline=abs_deadline,
                     cand_log=cand_log,
                     breakdown=breakdown,
                     breakdown_key="current_wide_ms",
@@ -1517,35 +1787,51 @@ class ReferenceTracker:
                     ref_linked = self.current_ref_linked
             else:
                 budget_exhausted = True
+                if seeking_local:
+                    self.absolute_skipped_due_to_budget = True
 
         self.absolute_matching_duration_ms = 1000.0 * (time.monotonic() - t_abs_match0)
 
-        # --- 4) Origin / history relocalize (capped when seeking independent local ref) ---
-        if not self._hit_usable(hit):
+        # --- 4) Origin / history relocalize (uses absolute sub-budget only) ---
+        if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
             self._set_state(TrackingState.RELOCALIZING, "current_ref_fail")
             t3 = time.monotonic()
-            reloc_deadline = budget_deadline
+            reloc_deadline = abs_deadline
             if seeking_local:
                 reloc_deadline = min(
-                    budget_deadline,
+                    abs_deadline,
                     time.monotonic() + LOCAL_ABS_RELOC_BUDGET_MS / 1000.0,
                 )
-            hit, method, relative_only, a_r, selected_ref, pose_base = self._relocalize(
-                g, reloc_deadline, cand_log, breakdown
-            )
-            attempts += a_r
-            reloc_ms = 1000.0 * (time.monotonic() - t3)
-            breakdown["history_ms"] = breakdown.get("history_ms", 0.0) + reloc_ms
-            self.absolute_relocalization_duration_ms = reloc_ms
-            recovered = hit is not None and not relative_only
-            if recovered:
-                self.recovered_matches += 1
-                ref_linked = True
-            if not self._budget_remaining(budget_deadline):
+            if self._budget_left_ms(reloc_deadline) < MIN_RELOC_BUDGET_MS:
                 budget_exhausted = True
+                self.absolute_skipped_due_to_budget = True
+            else:
+                hit, method, relative_only, a_r, selected_ref, pose_base = self._relocalize(
+                    g, reloc_deadline, cand_log, breakdown
+                )
+                attempts += a_r
+                reloc_ms = 1000.0 * (time.monotonic() - t3)
+                breakdown["history_ms"] = breakdown.get("history_ms", 0.0) + reloc_ms
+                self.absolute_relocalization_duration_ms = reloc_ms
+                recovered = hit is not None and not relative_only
+                if recovered:
+                    self.recovered_matches += 1
+                    ref_linked = True
+                if not self._budget_remaining(abs_deadline):
+                    budget_exhausted = True
 
-        # --- 5) Independent local reference acquisition (does not require origin link) ---
-        if (not self._hit_usable(hit) or relative_only) and seeking_local and not self.local_active:
+        self.absolute_budget_used_ms = 1000.0 * (time.monotonic() - t_abs_match0)
+        if self.absolute_budget_allocated_ms is None:
+            # Normal / local-track modes: absolute may use the full frame budget.
+            self.absolute_budget_allocated_ms = float(budget_ms)
+
+        # --- 5) Legacy LOCAL path only if recovery-first did not already run ---
+        if (
+            (not self._hit_usable(hit) or relative_only)
+            and seeking_local
+            and not self.local_active
+            and not local_first_done
+        ):
             self.budget_remaining_before_local_ms = self._budget_left_ms(budget_deadline)
             hit_loc, a_loc = self._try_advance_local_acquisition(
                 g, fid, capture_t, frame, budget_deadline, cand_log, breakdown
@@ -1559,6 +1845,8 @@ class ReferenceTracker:
                 self._set_state(TrackingState.DEGRADED, "local_reference_acquired")
                 t_proc1 = time.monotonic()
                 breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
+                self._record_slowest_match(breakdown)
+                self._finalize_frame_budget(t_proc0, budget_ms)
                 m = Measurement(
                     valid=True,
                     x=0.0,
@@ -1608,6 +1896,8 @@ class ReferenceTracker:
         breakdown["total_ms"] = 1000.0 * (t_proc1 - t_proc0)
         breakdown["budget_left_ms"] = self._budget_left_ms(budget_deadline)
         self.last_candidate_log = list(cand_log)
+        self._record_slowest_match(breakdown)
+        self._finalize_frame_budget(t_proc0, budget_ms)
 
         if hit is None:
             self.consecutive_failures += 1

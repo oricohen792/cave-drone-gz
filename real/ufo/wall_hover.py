@@ -331,7 +331,13 @@ def push_flight_artifacts_to_git(out_dir):
     import shutil
 
     flight_dir = out_dir
-    for extra in ("udp-replies.csv", "flight_wifi_summary.json", "flight_local_summary.json", "flight_events.json"):
+    for extra in (
+        "udp-replies.csv",
+        "flight_wifi_summary.json",
+        "flight_local_summary.json",
+        "flight_events.json",
+        "flight_control_timing.json",
+    ):
         src_extra = os.path.join(flight_dir, extra)
         if os.path.isfile(src_extra):
             dst_extra = os.path.join(abs_day, f"{name}-{extra}")
@@ -346,7 +352,13 @@ def push_flight_artifacts_to_git(out_dir):
         paths.append(ref_rel)
     if os.path.isdir(os.path.join(repo, frames_rel)):
         paths.append(frames_rel)
-    for extra in ("udp-replies.csv", "flight_wifi_summary.json", "flight_local_summary.json", "flight_events.json"):
+    for extra in (
+        "udp-replies.csv",
+        "flight_wifi_summary.json",
+        "flight_local_summary.json",
+        "flight_events.json",
+        "flight_control_timing.json",
+    ):
         extra_rel = os.path.join(rel_day, f"{name}-{extra}")
         if os.path.exists(os.path.join(repo, extra_rel)):
             paths.append(extra_rel)

@@ -224,7 +224,16 @@ def run_control_loop(
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
             "chain_depth chain_uncertainty suppress_reasons budget_exhausted "
             "ping_ms ping_age_ms reply_age_s last_reply_hex reply_count "
-            "ping_timeout_count consecutive_ping_timeouts"
+            "ping_timeout_count consecutive_ping_timeouts "
+            "local_budget_allocated_ms local_budget_used_ms "
+            "absolute_budget_allocated_ms absolute_budget_used_ms "
+            "recovery_scheduling_mode absolute_skipped_due_to_budget "
+            "frame_budget_overrun_ms local_processed_before_absolute "
+            "slowest_matching_operation slowest_matching_operation_ms "
+            "control_loop_execution_ms vision_submit_ms vision_snapshot_read_ms "
+            "control_decision_ms command_application_ms diagnostic_collection_ms "
+            "recording_enqueue_ms control_deadline_missed control_deadline_overrun_ms "
+            "diagnostic_images_dropped diagnostic_events_dropped"
         ).split()
     )
 
@@ -306,6 +315,9 @@ def run_control_loop(
     next_tick = t_start
     local_ref_save_index = 0
     flight_events: list = []
+    control_intervals_ms: list = []
+    max_vision_snapshot_read_ms = 0.0
+    max_diagnostic_collection_ms = 0.0
 
     def _initiate_safety(decision):
         nonlocal safety_initiated, safety_t
@@ -355,6 +367,24 @@ def run_control_loop(
             prev_tick = now
             next_tick = now + CONTROL_PERIOD_S
             t_rel = now - t_start
+            t_iter0 = now
+            control_intervals_ms.append(1000.0 * dt_loop)
+            timing = {
+                "vision_submit_ms": 0.0,
+                "vision_snapshot_read_ms": 0.0,
+                "control_decision_ms": 0.0,
+                "command_application_ms": 0.0,
+                "diagnostic_collection_ms": 0.0,
+                "recording_enqueue_ms": 0.0,
+                "control_deadline_missed": 0,
+                "control_deadline_overrun_ms": 0.0,
+                "diagnostic_images_dropped": int(
+                    getattr(tracker, "diag_images_dropped", 0) or 0
+                ),
+                "diagnostic_events_dropped": int(
+                    getattr(tracker, "diag_events_dropped", 0) or 0
+                ),
+            }
 
             key = None
             if msvcrt is not None and msvcrt.kbhit():
@@ -368,27 +398,64 @@ def run_control_loop(
                 last_new_frame_mono = now
                 ev.new_frame = True
                 ev.frame_capture_t = now
+                t_rec0 = mono()
                 recorder.submit(fr, t_rel)
+                timing["recording_enqueue_ms"] += 1000.0 * (mono() - t_rec0)
                 if not core.state.origin_locked:
+                    # Origin lock is rare (pre-flight); may briefly take vision lock.
                     ok, n = vision.lock_origin(fr, now)
                     ev.origin_lock_result = (ok, n)
                 else:
+                    t_sub0 = mono()
                     vision.submit(fr, now)
+                    timing["vision_submit_ms"] = 1000.0 * (mono() - t_sub0)
 
             # Runtime camera-freeze signal for core (capture cadence, not enum)
             if core.state.origin_locked and (now - last_new_frame_mono) >= TRACK_LOST_LAND_S:
                 # Synthesize freeze via absent frames: core uses last_frame_mono
                 pass
 
-            # Consume at most one new measurement; keep latest for freshness
+            # 1) Read latest completed vision snapshot (short pub lock only).
+            t_snap0 = mono()
             new_snap = vision.take_new()
             ev.new_snap = new_snap
             ev.latest_snap = vision.latest()
+            timing["vision_snapshot_read_ms"] = 1000.0 * (mono() - t_snap0)
+            max_vision_snapshot_read_ms = max(
+                max_vision_snapshot_read_ms, timing["vision_snapshot_read_ms"]
+            )
 
+            # 2) Flight-control decision.
+            t_dec0 = mono()
             decision = core.tick(now, ev)
+            timing["control_decision_ms"] = 1000.0 * (mono() - t_dec0)
 
             if decision.note:
                 note(f"wall_hover: {decision.note}")
+
+            # 3) Safety first — before diagnostics / disk / ordinary sticks.
+            if decision.safety != SafetyAction.NONE:
+                _initiate_safety(decision)
+                break
+
+            # 4) Apply ordinary control commands.
+            t_cmd0 = mono()
+            if fly or decision.phase == Phase.ARMING:
+                r, p, th, y = decision.stick_bytes
+                with drone.lock:
+                    drone.active = True
+                    drone.sticks.update(roll=r, pitch=p, thr=th, yaw=y)
+                # note_stick_request must NOT run while holding drone.lock (non-reentrant).
+                if hasattr(drone, "note_stick_request"):
+                    drone.note_stick_request()
+                if decision.phase == Phase.ARMING:
+                    drone.armed = False
+                elif core.state.armed:
+                    drone.armed = True
+            timing["command_application_ms"] = 1000.0 * (mono() - t_cmd0)
+
+            # 5) Non-blocking diagnostics / recording (must not delay safety or commands).
+            t_diag0 = mono()
             if decision.save_reference and last_frame is not None:
                 save_reference_frame(last_frame, out)
             if getattr(decision, "save_local_reference", False) and save_local_reference_frame is not None:
@@ -405,25 +472,21 @@ def run_control_loop(
                 core.state.flight_events.clear()
             for diag_name, diag_img in tracker.drain_diag_images():
                 recorder.submit_diag(diag_name, diag_img)
+            timing["diagnostic_collection_ms"] = 1000.0 * (mono() - t_diag0)
+            max_diagnostic_collection_ms = max(
+                max_diagnostic_collection_ms, timing["diagnostic_collection_ms"]
+            )
+            drops = tracker.diagnostic_drop_counts() if hasattr(tracker, "diagnostic_drop_counts") else {}
+            timing["diagnostic_images_dropped"] = int(drops.get("diagnostic_images_dropped", timing["diagnostic_images_dropped"]))
+            timing["diagnostic_events_dropped"] = int(drops.get("diagnostic_events_dropped", timing["diagnostic_events_dropped"]))
 
-            # Safety BEFORE ordinary stick application (P0.5)
-            if decision.safety != SafetyAction.NONE:
-                _initiate_safety(decision)
-                break
-
-            # Apply sticks only when this tick is not a safety decision
-            if fly or decision.phase == Phase.ARMING:
-                r, p, th, y = decision.stick_bytes
-                with drone.lock:
-                    drone.active = True
-                    drone.sticks.update(roll=r, pitch=p, thr=th, yaw=y)
-                # note_stick_request must NOT run while holding drone.lock (non-reentrant).
-                if hasattr(drone, "note_stick_request"):
-                    drone.note_stick_request()
-                if decision.phase == Phase.ARMING:
-                    drone.armed = False
-                elif core.state.armed:
-                    drone.armed = True
+            exec_ms = 1000.0 * (mono() - t_iter0)
+            deadline_ms = 1000.0 * CONTROL_PERIOD_S
+            overrun = exec_ms - deadline_ms
+            timing["control_loop_execution_ms"] = exec_ms
+            if overrun > 0.0:
+                timing["control_deadline_missed"] = 1
+                timing["control_deadline_overrun_ms"] = overrun
 
             snap_for_log = new_snap if new_snap is not None else ev.latest_snap
             _log_row(
@@ -436,6 +499,7 @@ def run_control_loop(
                 snap_for_log,
                 dt_loop,
                 drone,
+                timing=timing,
             )
             # Drain UDP replies from the shared TX socket (no second consumer).
             if hasattr(drone, "drain_reply_events"):
@@ -516,10 +580,22 @@ def run_control_loop(
                 json.dump(flight_events, ef, indent=2, default=str)
         except Exception as e:
             note(f"flight_events.json write failed: {e!r}")
+        control_timing_summary = _control_timing_summary(
+            control_intervals_ms,
+            max_vision_snapshot_read_ms=max_vision_snapshot_read_ms,
+            max_diagnostic_collection_ms=max_diagnostic_collection_ms,
+            tracker=tracker,
+        )
+        try:
+            with open(os.path.join(out, "flight_control_timing.json"), "w") as cf:
+                json.dump(control_timing_summary, cf, indent=2, default=str)
+        except Exception as e:
+            note(f"flight_control_timing.json write failed: {e!r}")
         try:
             summary = tracker.flight_local_summary()
             summary["flight_events"] = flight_events
             summary["wifi"] = wifi_summary
+            summary["control_timing"] = control_timing_summary
             with open(os.path.join(out, "flight_local_summary.json"), "w") as sf:
                 json.dump(summary, sf, indent=2, default=str)
         except Exception as e:
@@ -605,9 +681,51 @@ def _link_snapshot(drone, now_mono=None) -> dict:
     return {}
 
 
-def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
+def _control_timing_summary(
+    intervals_ms,
+    *,
+    max_vision_snapshot_read_ms: float,
+    max_diagnostic_collection_ms: float,
+    tracker,
+) -> dict:
+    def _pct(xs, p):
+        if not xs:
+            return None
+        ys = sorted(xs)
+        i = min(len(ys) - 1, max(0, int(round((p / 100.0) * (len(ys) - 1)))))
+        return ys[i]
+
+    xs = [float(v) for v in intervals_ms if v == v]
+    local_summary = {}
+    if hasattr(tracker, "flight_local_summary"):
+        try:
+            local_summary = tracker.flight_local_summary() or {}
+        except Exception:
+            local_summary = {}
+    return {
+        "control_loop_interval_median_ms": _pct(xs, 50),
+        "control_loop_interval_p95_ms": _pct(xs, 95),
+        "control_loop_interval_p99_ms": _pct(xs, 99),
+        "control_loop_interval_max_ms": max(xs) if xs else None,
+        "control_loop_intervals_over_40ms": sum(1 for v in xs if v > 40.0),
+        "control_loop_intervals_over_100ms": sum(1 for v in xs if v > 100.0),
+        "max_vision_snapshot_read_ms": max_vision_snapshot_read_ms,
+        "max_diagnostic_collection_ms": max_diagnostic_collection_ms,
+        "local_validation_attempts_executed": local_summary.get(
+            "local_validation_attempts_executed",
+            getattr(tracker, "diag_local_validation_executed", 0),
+        ),
+        "local_attempts_skipped_due_to_budget": local_summary.get(
+            "local_attempts_skipped_due_to_budget",
+            getattr(tracker, "diag_budget_skips", 0),
+        ),
+    }
+
+
+def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone, timing=None):
     tl = _tx_snapshot(drone)
     link = _link_snapshot(drone, now)
+    timing = timing or {}
     drone_tx = {
         "roll": tl.get("roll", ""),
         "pitch": tl.get("pitch", ""),
@@ -750,5 +868,26 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             ""
             if link.get("consecutive_ping_timeouts") is None
             else int(link.get("consecutive_ping_timeouts")),
+            _fmt_opt(getattr(meas, "local_budget_allocated_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(getattr(meas, "local_budget_used_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(getattr(meas, "absolute_budget_allocated_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(getattr(meas, "absolute_budget_used_ms", None) if meas else None, "{:.1f}"),
+            getattr(meas, "recovery_scheduling_mode", "") if meas else "",
+            int(bool(getattr(meas, "absolute_skipped_due_to_budget", False))) if meas else "",
+            _fmt_opt(getattr(meas, "frame_budget_overrun_ms", None) if meas else None, "{:.1f}"),
+            int(bool(getattr(meas, "local_processed_before_absolute", False))) if meas else "",
+            getattr(meas, "slowest_matching_operation", "") if meas else "",
+            _fmt_opt(getattr(meas, "slowest_matching_operation_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(timing.get("control_loop_execution_ms"), "{:.2f}"),
+            _fmt_opt(timing.get("vision_submit_ms"), "{:.2f}"),
+            _fmt_opt(timing.get("vision_snapshot_read_ms"), "{:.2f}"),
+            _fmt_opt(timing.get("control_decision_ms"), "{:.2f}"),
+            _fmt_opt(timing.get("command_application_ms"), "{:.2f}"),
+            _fmt_opt(timing.get("diagnostic_collection_ms"), "{:.2f}"),
+            _fmt_opt(timing.get("recording_enqueue_ms"), "{:.2f}"),
+            int(timing.get("control_deadline_missed", 0) or 0),
+            _fmt_opt(timing.get("control_deadline_overrun_ms"), "{:.2f}"),
+            int(timing.get("diagnostic_images_dropped", 0) or 0),
+            int(timing.get("diagnostic_events_dropped", 0) or 0),
         ]
     )

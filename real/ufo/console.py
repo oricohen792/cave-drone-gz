@@ -323,7 +323,13 @@ def pack(entry, out_dir):
             entry["video"] = f"{day}/{name}.mp4"
         if os.path.exists(os.path.join(out_dir, "log.csv")):
             shutil.copy(os.path.join(out_dir, "log.csv"), os.path.join(dst, name + ".csv")); entry["csv"] = f"{day}/{name}.csv"
-        for extra in ("udp-replies.csv", "flight_wifi_summary.json", "flight_local_summary.json", "flight_events.json"):
+        for extra in (
+            "udp-replies.csv",
+            "flight_wifi_summary.json",
+            "flight_local_summary.json",
+            "flight_events.json",
+            "flight_control_timing.json",
+        ):
             src_extra = os.path.join(out_dir, extra)
             if os.path.exists(src_extra):
                 shutil.copy(src_extra, os.path.join(dst, f"{name}-{extra}"))
