@@ -10,6 +10,7 @@ import math
 import queue
 import threading
 import time
+import traceback
 from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
@@ -1985,8 +1986,9 @@ class ReferenceTracker:
                                 gray=g.copy(),
                                 pose_from_origin=composed,
                                 linked_to_origin=True,
-                                sharpness=float(self.local_candidate_score),
+                                sharpness=float(current_cand.sharpness),
                                 feature_count=int(hit_a["n"]),
+                                score=float(current_cand.score),
                             )
                         )
                         return self._snap(m)
@@ -2048,7 +2050,7 @@ class ReferenceTracker:
                         linked_to_origin=False,
                         sharpness=image_sharpness(g),
                         feature_count=int(hit_l["n"]),
-                        score=float(self.local_candidate_score),
+                        score=float(current_cand.score),
                     )
                 )
                 return self._snap(m)
@@ -2411,7 +2413,7 @@ class ReferenceTracker:
                     gray=g.copy(),
                     sharpness=image_sharpness(g),
                     feature_count=count_features(g),
-                    score=float(self.local_candidate_score),
+                    score=float(current_cand.score),
                 )
             )
             return self._snap(m)
@@ -2563,7 +2565,7 @@ class ReferenceTracker:
                 linked_to_origin=absolute,
                 sharpness=image_sharpness(g),
                 feature_count=int(hit["n"]),
-                score=float(self.local_candidate_score),
+                score=float(current_cand.score),
             )
         )
         return self._snap(m)
@@ -2735,6 +2737,7 @@ class VisionWorker:
         self._alive = True
         self._thread = threading.Thread(target=self._loop, name="wall_hover_vision", daemon=True)
         self._error: Optional[str] = None
+        self._error_traceback: Optional[str] = None
 
     def start(self) -> None:
         self._thread.start()
@@ -2764,6 +2767,10 @@ class VisionWorker:
 
     def worker_ok(self) -> bool:
         return self._alive and self._error is None and self._thread.is_alive()
+
+    def worker_error_traceback(self) -> Optional[str]:
+        """Full traceback from a crashed vision worker (diagnostics / flight log)."""
+        return self._error_traceback
 
     def lock_origin(self, frame: np.ndarray, capture_t: float) -> Tuple[bool, int]:
         """Synchronized with worker: pause processing overwrite during lock."""
@@ -2797,8 +2804,12 @@ class VisionWorker:
                 with self._lock:
                     self._latest = snap
         except Exception as e:
+            tb = traceback.format_exc()
             self._alive = False
             self._error = repr(e)
+            self._error_traceback = tb
+            # Always surface the full traceback in process logs.
+            print(f"wall_hover vision worker crashed:\n{tb}", flush=True)
             with self._lock:
                 self._latest = TrackerSnapshot(
                     state=TrackingState.LOST,

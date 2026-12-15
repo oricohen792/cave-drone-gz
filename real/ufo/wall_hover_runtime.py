@@ -356,6 +356,7 @@ def run_control_loop(
                 safety_initiated = True
 
     last_new_frame_mono = t_start
+    vision_crash_logged = False
     try:
         while core.state.reason is None:
             now = mono()
@@ -396,7 +397,33 @@ def run_control_loop(
             if msvcrt is not None and msvcrt.kbhit():
                 key = msvcrt.getch()
 
-            ev = ExternalEvents(key=key, worker_ok=vision.worker_ok())
+            worker_ok = vision.worker_ok()
+            if (not worker_ok) and (not vision_crash_logged):
+                vision_crash_logged = True
+                tb = None
+                if hasattr(vision, "worker_error_traceback"):
+                    try:
+                        tb = vision.worker_error_traceback()
+                    except Exception:
+                        tb = None
+                note(
+                    "wall_hover: vision worker failed"
+                    + (f"\n{tb}" if tb else " (no traceback available)")
+                )
+                flight_events.append(
+                    {
+                        "event": "vision_worker_crash",
+                        "t": t_rel,
+                        "traceback": tb or "",
+                        "error": getattr(vision, "_error", None),
+                    }
+                )
+                try:
+                    with open(os.path.join(out, "vision_worker_crash.txt"), "w") as cf:
+                        cf.write(tb or repr(getattr(vision, "_error", "unknown")))
+                except Exception:
+                    pass
+            ev = ExternalEvents(key=key, worker_ok=worker_ok)
 
             fr = getattr(video, "frame", None)
             if fr is not None and fr is not last_frame:
