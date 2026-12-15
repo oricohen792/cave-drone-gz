@@ -327,7 +327,18 @@ def push_flight_artifacts_to_git(out_dir):
     if not os.path.isdir(abs_day):
         note(f"skip git push: no results dir {abs_day}")
         return False
-    # Only add this run's shared files (reference + frames folder).
+    # Share reference, frames, and Wi-Fi/UDP diagnostic artifacts for this run.
+    import shutil
+
+    flight_dir = out_dir
+    for extra in ("udp-replies.csv", "flight_wifi_summary.json", "flight_local_summary.json", "flight_events.json"):
+        src_extra = os.path.join(flight_dir, extra)
+        if os.path.isfile(src_extra):
+            dst_extra = os.path.join(abs_day, f"{name}-{extra}")
+            try:
+                shutil.copy2(src_extra, dst_extra)
+            except OSError as e:
+                note(f"copy {extra} failed: {e!r}")
     paths = []
     ref_rel = os.path.join(rel_day, name + "-reference.jpg")
     frames_rel = os.path.join(rel_day, name + "-frames")
@@ -335,6 +346,10 @@ def push_flight_artifacts_to_git(out_dir):
         paths.append(ref_rel)
     if os.path.isdir(os.path.join(repo, frames_rel)):
         paths.append(frames_rel)
+    for extra in ("udp-replies.csv", "flight_wifi_summary.json", "flight_local_summary.json", "flight_events.json"):
+        extra_rel = os.path.join(rel_day, f"{name}-{extra}")
+        if os.path.exists(os.path.join(repo, extra_rel)):
+            paths.append(extra_rel)
     if not paths:
         note("skip git push: no reference/frames to share")
         return False

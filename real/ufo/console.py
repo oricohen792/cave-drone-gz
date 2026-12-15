@@ -323,6 +323,11 @@ def pack(entry, out_dir):
             entry["video"] = f"{day}/{name}.mp4"
         if os.path.exists(os.path.join(out_dir, "log.csv")):
             shutil.copy(os.path.join(out_dir, "log.csv"), os.path.join(dst, name + ".csv")); entry["csv"] = f"{day}/{name}.csv"
+        for extra in ("udp-replies.csv", "flight_wifi_summary.json", "flight_local_summary.json", "flight_events.json"):
+            src_extra = os.path.join(out_dir, extra)
+            if os.path.exists(src_extra):
+                shutil.copy(src_extra, os.path.join(dst, f"{name}-{extra}"))
+                entry[extra.replace(".", "_")] = f"{day}/{name}-{extra}"
         if os.path.exists(os.path.join(out_dir, "reference.jpg")):
             shutil.copy(os.path.join(out_dir, "reference.jpg"), os.path.join(dst, name + "-reference.jpg"))
             entry["reference"] = f"{day}/{name}-reference.jpg"
@@ -1021,7 +1026,7 @@ def watch():
 
 
 def ensure_drone_tx_observability(d):
-    """Console always uses live ufo_fly.Drone; guarantee TX snapshot API for loaded commits."""
+    """Console always uses live ufo_fly.Drone; guarantee TX / ping / reply snapshot APIs."""
     if not hasattr(d, "tx_lock"):
         d.tx_lock = threading.Lock()
     if not hasattr(d, "tx_log"):
@@ -1038,6 +1043,41 @@ def ensure_drone_tx_observability(d):
             with d.tx_lock:
                 return dict(d.tx_log)
         d.get_tx_snapshot = _snap
+    # Wi-Fi / UDP reply diagnostics used by wall-hover CSV.
+    if hasattr(d, "ensure_ping_monitor"):
+        d.ensure_ping_monitor()
+    if not hasattr(d, "reset_link_stats"):
+        def _reset():
+            if hasattr(d, "ping_lock") and hasattr(d, "ping_samples"):
+                with d.ping_lock:
+                    d.ping_samples = []
+                    d.ping_timeout_count = 0
+                    d.consecutive_ping_timeouts = 0
+            if hasattr(d, "reply_lock"):
+                with d.reply_lock:
+                    d.reply_count = 0
+                    if hasattr(d, "_reply_events"):
+                        d._reply_events.clear()
+                    d._max_reply_gap_s = 0.0
+                    d._reply_payload_hist = {}
+        d.reset_link_stats = _reset
+    if not hasattr(d, "get_link_snapshot"):
+        def _link(now_mono=None):
+            last = getattr(d, "last_reply", 0.0) or 0.0
+            return dict(
+                ping_ms=getattr(d, "ping_ms", None),
+                ping_age_ms=None,
+                reply_age_s=(None if not last else max(0.0, time.time() - float(last))),
+                last_reply_hex=getattr(d, "reply", "") or "",
+                reply_count=int(getattr(d, "reply_count", 0) or 0),
+                ping_timeout_count=int(getattr(d, "ping_timeout_count", 0) or 0),
+                consecutive_ping_timeouts=int(getattr(d, "consecutive_ping_timeouts", 0) or 0),
+            )
+        d.get_link_snapshot = _link
+    if not hasattr(d, "drain_reply_events"):
+        d.drain_reply_events = lambda: []
+    if not hasattr(d, "wifi_flight_summary"):
+        d.wifi_flight_summary = lambda: {}
     return d
 
 

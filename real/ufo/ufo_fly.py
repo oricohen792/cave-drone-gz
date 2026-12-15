@@ -13,6 +13,7 @@ Keys:
 Black box: flights/<time>/video.mp4 (picture + overlay) and log.csv (every 50 ms: what was sent, link, ping).
 """
 import csv, os, socket, subprocess, sys, threading, time
+from collections import deque
 # bigger UDP receive buffer = fewer "missing packets; dropping frame"; quiet ffmpeg's per-packet warnings
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|buffer_size;4194304"
 os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "-8"
@@ -72,8 +73,21 @@ class Drone:
         self.gl_air = False           # GL toggle state (see press)
         self.flag, self.flag_from, self.flag_until = 0, 0.0, 0.0   # a flag is held for a while, like the app
         self.last_reply, self.reply = 0.0, ""
-        self.ping_ms = None
+        self.ping_ms = None  # latest *successful* ICMP ping (ms); never cleared on timeout
+        self.ping_ok_mono = None
+        self.ping_timeout_count = 0
+        self.consecutive_ping_timeouts = 0
+        self.ping_samples = []  # successful ping values for flight summary
+        self.ping_lock = threading.Lock()
         self.sent = b""
+        # UDP reply diagnostics (same sock as TX — no second consumer).
+        self.reply_lock = threading.Lock()
+        self.reply_count = 0
+        self._last_reply_raw = b""
+        self._last_reply_mono = None
+        self._reply_events = deque(maxlen=4000)  # drained by wall-hover / tools
+        self._max_reply_gap_s = 0.0
+        self._reply_payload_hist = {}
         # Actual UDP TX observability (not an ACK from the aircraft).
         self.tx_lock = threading.Lock()
         self.tx_seq = 0
@@ -95,8 +109,9 @@ class Drone:
         self._last_tx_req_seq = 0
         self._overwritten_before_tx = 0
         self.stop = threading.Event()
+        self._pinger_started = False
         threading.Thread(target=self._loop, daemon=True).start()
-        threading.Thread(target=self._pinger, daemon=True).start()
+        self.ensure_ping_monitor()
 
     def note_stick_request(self):
         """Call after updating sticks so TX can detect overwrite-before-send."""
@@ -110,6 +125,103 @@ class Drone:
         """Latest successful/attempted UDP stick send (not aircraft ACK / physical confirmation)."""
         with self.tx_lock:
             return dict(self.tx_log)
+
+    def ensure_ping_monitor(self):
+        """Idempotent: start ~1 Hz ICMP ping thread if not already running."""
+        if getattr(self, "_pinger_started", False):
+            return
+        self._pinger_started = True
+        if not hasattr(self, "ping_lock"):
+            self.ping_lock = threading.Lock()
+        if not hasattr(self, "ping_samples"):
+            self.ping_samples = []
+        if not hasattr(self, "ping_timeout_count"):
+            self.ping_timeout_count = 0
+        if not hasattr(self, "consecutive_ping_timeouts"):
+            self.consecutive_ping_timeouts = 0
+        if not hasattr(self, "ping_ok_mono"):
+            self.ping_ok_mono = None
+        threading.Thread(target=self._pinger, daemon=True, name="drone_pinger").start()
+
+    def reset_link_stats(self):
+        """Clear per-flight ping / reply aggregates (keeps last live ping_ms / reply)."""
+        with self.ping_lock:
+            self.ping_samples = []
+            self.ping_timeout_count = 0
+            self.consecutive_ping_timeouts = 0
+        with self.reply_lock:
+            self.reply_count = 0
+            self._reply_events.clear()
+            self._max_reply_gap_s = 0.0
+            self._reply_payload_hist = {}
+            # Keep last_reply / reply hex so CSV has a current value immediately.
+
+    def get_link_snapshot(self, now_mono=None):
+        """Latest ping / UDP-reply diagnostics for CSV (non-blocking)."""
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        with self.ping_lock:
+            ping_ms = self.ping_ms
+            ping_ok = self.ping_ok_mono
+            ping_timeout_count = int(self.ping_timeout_count)
+            consecutive_ping_timeouts = int(self.consecutive_ping_timeouts)
+        ping_age_ms = None if ping_ok is None else 1000.0 * max(0.0, now - float(ping_ok))
+        with self.reply_lock:
+            last_reply_wall = self.last_reply
+            last_reply_hex = self.reply
+            reply_count = int(self.reply_count)
+            last_reply_mono = self._last_reply_mono
+        if last_reply_mono is not None:
+            reply_age_s = max(0.0, now - float(last_reply_mono))
+        elif last_reply_wall:
+            # Legacy wall-clock fallback.
+            reply_age_s = max(0.0, time.time() - float(last_reply_wall))
+        else:
+            reply_age_s = None
+        return dict(
+            ping_ms=ping_ms,
+            ping_age_ms=ping_age_ms,
+            reply_age_s=reply_age_s,
+            last_reply_hex=last_reply_hex or "",
+            reply_count=reply_count,
+            ping_timeout_count=ping_timeout_count,
+            consecutive_ping_timeouts=consecutive_ping_timeouts,
+        )
+
+    def drain_reply_events(self):
+        """Consume buffered UDP reply events (same socket path as TX)."""
+        with self.reply_lock:
+            ev = list(self._reply_events)
+            self._reply_events.clear()
+            return ev
+
+    def wifi_flight_summary(self):
+        """Aggregate ping / reply stats for JSON flight log."""
+        with self.ping_lock:
+            samples = list(self.ping_samples)
+            timeouts = int(self.ping_timeout_count)
+        with self.reply_lock:
+            replies = int(self.reply_count)
+            max_gap = float(self._max_reply_gap_s)
+            hist = dict(self._reply_payload_hist)
+        n_ping_attempts = len(samples) + timeouts
+        def _pct(xs, p):
+            if not xs:
+                return None
+            ys = sorted(xs)
+            i = min(len(ys) - 1, max(0, int(round((p / 100.0) * (len(ys) - 1)))))
+            return ys[i]
+        return {
+            "ping_count_ok": len(samples),
+            "ping_timeout_count": timeouts,
+            "ping_timeout_pct": (100.0 * timeouts / n_ping_attempts) if n_ping_attempts else None,
+            "ping_min_ms": min(samples) if samples else None,
+            "ping_median_ms": _pct(samples, 50),
+            "ping_p95_ms": _pct(samples, 95),
+            "ping_max_ms": max(samples) if samples else None,
+            "udp_reply_count": replies,
+            "udp_reply_max_gap_s": max_gap,
+            "udp_reply_payload_histogram": hist,
+        }
 
     def press(self, flag, secs):
         with self.lock:
@@ -194,23 +306,80 @@ class Drone:
                 )
             try:
                 d, _ = self.sock.recvfrom(64)
-                self.last_reply, self.reply = time.time(), d.hex(" ")
+                now_mono = time.monotonic()
+                hx = d.hex(" ")
+                with self.reply_lock:
+                    changed = d != self._last_reply_raw
+                    gap = None
+                    if self._last_reply_mono is not None:
+                        gap = max(0.0, now_mono - float(self._last_reply_mono))
+                        self._max_reply_gap_s = max(self._max_reply_gap_s, gap)
+                    self.last_reply, self.reply = time.time(), hx
+                    self._last_reply_mono = now_mono
+                    self._last_reply_raw = d
+                    self.reply_count += 1
+                    self._reply_payload_hist[hx] = self._reply_payload_hist.get(hx, 0) + 1
+                    self._reply_events.append(
+                        dict(
+                            t_mono=now_mono,
+                            hex=hx,
+                            length=len(d),
+                            gap_s=gap,
+                            changed=bool(changed),
+                        )
+                    )
             except (socket.timeout, OSError):
                 pass
             time.sleep(0.05)
 
     def _pinger(self):
+        """~1 Hz ICMP ping. Never blocks the control TX loop. Keeps last successful ping_ms."""
+        is_win = os.name == "nt"
         while not self.stop.is_set():
-            out = subprocess.run(["ping", "-n", "1", "-w", "800", IP], capture_output=True, text=True,
-                                 creationflags=0x08000000).stdout
             ms = None
-            for tok in out.replace("<", "=").split():
-                if tok.startswith(("time=", "זמן=")) and tok.endswith("ms"):
-                    try:
-                        ms = int(tok.split("=")[1][:-2])
-                    except ValueError:
-                        pass
-            self.ping_ms = ms
+            try:
+                if is_win:
+                    out = subprocess.run(
+                        ["ping", "-n", "1", "-w", "800", IP],
+                        capture_output=True,
+                        text=True,
+                        creationflags=0x08000000,
+                        timeout=2.0,
+                    ).stdout
+                else:
+                    out = subprocess.run(
+                        ["ping", "-c", "1", "-W", "1", IP],
+                        capture_output=True,
+                        text=True,
+                        timeout=2.0,
+                    ).stdout
+                for tok in out.replace("<", "=").replace(",", " ").split():
+                    low = tok.lower()
+                    if (low.startswith("time=") or tok.startswith("זמן=")) and (
+                        low.endswith("ms") or tok.endswith("ms")
+                    ):
+                        try:
+                            raw = tok.split("=")[1]
+                            if raw.endswith("ms"):
+                                raw = raw[:-2]
+                            ms = int(round(float(raw)))
+                        except ValueError:
+                            pass
+            except (OSError, subprocess.TimeoutExpired):
+                ms = None
+            with self.ping_lock:
+                if ms is None:
+                    self.ping_timeout_count += 1
+                    self.consecutive_ping_timeouts += 1
+                    # Keep self.ping_ms as last success; age exposes staleness.
+                else:
+                    self.ping_ms = ms
+                    self.ping_ok_mono = time.monotonic()
+                    self.consecutive_ping_timeouts = 0
+                    self.ping_samples.append(ms)
+                    if len(self.ping_samples) > 3600:
+                        self.ping_samples = self.ping_samples[-1800:]
+            # Pace ~1 Hz including ping duration.
             time.sleep(1)
 
     def land_keep_alive(self):

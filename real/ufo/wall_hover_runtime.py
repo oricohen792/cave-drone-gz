@@ -222,9 +222,31 @@ def run_control_loop(
             "budget_remaining_before_local_ms budget_remaining_after_local_ms "
             "local_skipped_due_to_budget local_acquisition_attempt_count "
             "theta_deg dtheta_deg spatial_coverage reprojection_error "
-            "chain_depth chain_uncertainty suppress_reasons budget_exhausted"
+            "chain_depth chain_uncertainty suppress_reasons budget_exhausted "
+            "ping_ms ping_age_ms reply_age_s last_reply_hex reply_count "
+            "ping_timeout_count consecutive_ping_timeouts"
         ).split()
     )
+
+    udp_path = os.path.join(out, "udp-replies.csv")
+    udp_fp = open(udp_path, "w", newline="")
+    udp_log = csv.writer(udp_fp)
+    udp_log.writerow(
+        ["t_s", "hex", "length", "gap_s", "changed", "reply_index"]
+    )
+    udp_reply_index = 0
+
+    # Wi-Fi ping must run async on the console / wall-hover path (~1 Hz).
+    if hasattr(drone, "ensure_ping_monitor"):
+        try:
+            drone.ensure_ping_monitor()
+        except Exception as e:
+            note(f"ensure_ping_monitor failed: {e!r}")
+    if hasattr(drone, "reset_link_stats"):
+        try:
+            drone.reset_link_stats()
+        except Exception as e:
+            note(f"reset_link_stats failed: {e!r}")
 
     recorder = AsyncRecorder(frames_dir, os.path.join(out, "video.mp4"))
     recorder.start()
@@ -415,6 +437,25 @@ def run_control_loop(
                 dt_loop,
                 drone,
             )
+            # Drain UDP replies from the shared TX socket (no second consumer).
+            if hasattr(drone, "drain_reply_events"):
+                try:
+                    for rev in drone.drain_reply_events() or []:
+                        udp_reply_index += 1
+                        t_evt = float(rev.get("t_mono", now)) - t_start
+                        gap = rev.get("gap_s")
+                        udp_log.writerow(
+                            [
+                                f"{t_evt:.4f}",
+                                rev.get("hex", ""),
+                                int(rev.get("length", 0) or 0),
+                                "" if gap is None else f"{float(gap):.4f}",
+                                int(bool(rev.get("changed"))),
+                                udp_reply_index,
+                            ]
+                        )
+                except Exception:
+                    pass
 
     finally:
         # If loop exited with reason but safety not yet fired
@@ -430,10 +471,45 @@ def run_control_loop(
         # Cleanup must not delay safety (already initiated). Short joins only.
         vision.stop(join_timeout=0.05)
         recorder.stop(join_timeout=0.05)
+        # Final drain of any buffered UDP replies.
+        if hasattr(drone, "drain_reply_events"):
+            try:
+                for rev in drone.drain_reply_events() or []:
+                    udp_reply_index += 1
+                    t_evt = float(rev.get("t_mono", mono())) - t_start
+                    gap = rev.get("gap_s")
+                    udp_log.writerow(
+                        [
+                            f"{t_evt:.4f}",
+                            rev.get("hex", ""),
+                            int(rev.get("length", 0) or 0),
+                            "" if gap is None else f"{float(gap):.4f}",
+                            int(bool(rev.get("changed"))),
+                            udp_reply_index,
+                        ]
+                    )
+            except Exception:
+                pass
+        try:
+            udp_fp.close()
+        except Exception:
+            pass
         try:
             log_fp.close()
         except Exception:
             pass
+        wifi_summary = {}
+        if hasattr(drone, "wifi_flight_summary"):
+            try:
+                wifi_summary = dict(drone.wifi_flight_summary() or {})
+            except Exception as e:
+                note(f"wifi_flight_summary failed: {e!r}")
+                wifi_summary = {}
+        try:
+            with open(os.path.join(out, "flight_wifi_summary.json"), "w") as wf:
+                json.dump(wifi_summary, wf, indent=2, default=str)
+        except Exception as e:
+            note(f"flight_wifi_summary.json write failed: {e!r}")
         try:
             events_path = os.path.join(out, "flight_events.json")
             with open(events_path, "w") as ef:
@@ -443,6 +519,7 @@ def run_control_loop(
         try:
             summary = tracker.flight_local_summary()
             summary["flight_events"] = flight_events
+            summary["wifi"] = wifi_summary
             with open(os.path.join(out, "flight_local_summary.json"), "w") as sf:
                 json.dump(summary, sf, indent=2, default=str)
         except Exception as e:
@@ -518,8 +595,19 @@ def _fmt_opt(v, fmt: str = "{:.3f}"):
     return fmt.format(fv)
 
 
+def _link_snapshot(drone, now_mono=None) -> dict:
+    """Non-blocking Wi-Fi / UDP reply snapshot for CSV."""
+    if hasattr(drone, "get_link_snapshot"):
+        try:
+            return dict(drone.get_link_snapshot(now_mono) or {})
+        except Exception:
+            pass
+    return {}
+
+
 def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
     tl = _tx_snapshot(drone)
+    link = _link_snapshot(drone, now)
     drone_tx = {
         "roll": tl.get("roll", ""),
         "pitch": tl.get("pitch", ""),
@@ -653,5 +741,14 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone):
             f"{getattr(meas, 'chain_uncertainty', 0.0):.3f}" if meas else "",
             getattr(meas, "suppress_reasons", "") if meas else "",
             int(bool(getattr(meas, "budget_exhausted", False))) if meas else "",
+            "" if link.get("ping_ms") is None else int(link.get("ping_ms")),
+            _fmt_opt(link.get("ping_age_ms"), "{:.1f}"),
+            _fmt_opt(link.get("reply_age_s"), "{:.3f}"),
+            link.get("last_reply_hex", "") or "",
+            "" if link.get("reply_count") is None else int(link.get("reply_count")),
+            "" if link.get("ping_timeout_count") is None else int(link.get("ping_timeout_count")),
+            ""
+            if link.get("consecutive_ping_timeouts") is None
+            else int(link.get("consecutive_ping_timeouts")),
         ]
     )
