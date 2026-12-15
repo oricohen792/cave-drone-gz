@@ -274,14 +274,20 @@ def save_reference_frame(frame, out_dir):
     return local, shared
 
 
-def save_local_reference_frame(frame, out_dir, *, index: int = 0):
-    """Write an accepted independent local reference (distinct from origin reference.jpg)."""
+def save_local_reference_frame(frame, out_dir, *, index: int = 0, reference_id: int = -1):
+    """Write an accepted independent local reference (distinct from origin reference.jpg).
+
+    Filenames include both a sequential index and the LOCAL reference frame ID so
+    each acquisition is identifiable after reacquisition.
+    """
     import shutil
 
-    local = os.path.join(out_dir, f"local-reference-{index:02d}.jpg")
+    rid = int(reference_id) if reference_id is not None else -1
+    tag = f"{index:02d}_id{rid}" if rid >= 0 else f"{index:02d}"
+    local = os.path.join(out_dir, f"local-reference-{tag}.jpg")
     cv2.imwrite(local, frame)
     name, _day, dst_dir = _results_day_dir(out_dir)
-    shared = os.path.join(dst_dir, f"{name}-local-reference-{index:02d}.jpg")
+    shared = os.path.join(dst_dir, f"{name}-local-reference-{tag}.jpg")
     shutil.copy2(local, shared)
     note(f"local reference saved: {local} and {shared}")
     return local, shared

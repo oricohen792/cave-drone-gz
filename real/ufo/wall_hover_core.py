@@ -867,7 +867,13 @@ class FlightCore:
         elif local_meas is not None:
             # LOCAL PD: stabilize vs independent ref. Does NOT refresh absolute watchdog.
             first_local = not st.local_tracking_active
-            if first_local or str(getattr(local_meas, "reason", "")) == "local_reference_acquired":
+            reason_l = str(getattr(local_meas, "reason", "") or "")
+            need_coord_reset = bool(getattr(local_meas, "local_coordinate_reset", False))
+            if (
+                first_local
+                or reason_l == "local_reference_acquired"
+                or need_coord_reset
+            ):
                 self._on_local_reference_accepted(st, now, local_meas)
                 save_local_ref = True
                 note = ((note + "; ") if note else "") + (

@@ -39,7 +39,7 @@ import wall_hover
 import ufo_fly
 
 
-EXPECTED_CSV_COLUMNS = 217
+EXPECTED_CSV_COLUMNS = 234
 
 
 def _header_fields_from_runtime() -> list:

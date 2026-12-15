@@ -362,6 +362,14 @@ def run_control_loop(
             "local_expired_candidate_count local_failed_candidate_count "
             "local_candidate_from_current_episode local_pending_age_ms "
             "local_validation_attempted local_immediate_validation "
+            "local_tracking_state local_reference_generation local_consecutive_failures "
+            "local_last_success_age_ms local_loss_reason local_loss_frame_id "
+            "local_reacquisition_started local_reacquisition_attempt_count "
+            "local_reacquisition_success_count local_reacquisition_duration_ms "
+            "local_previous_reference_id local_replacement_reference_id "
+            "local_replacement_linked_to_previous local_replacement_validation_streak "
+            "local_replacement_block_reason local_reset_cooldown_remaining_ms "
+            "absolute_watchdog_remaining_ms "
             "camera_frame_id camera_capture_timestamp camera_buffer_size "
             "camera_frames_received camera_frames_processed camera_frames_skipped "
             "vision_queue_age_ms vision_total_age_ms vision_deadline_exceeded "
@@ -765,7 +773,14 @@ def run_control_loop(
             if getattr(decision, "save_local_reference", False) and save_local_reference_frame is not None:
                 loc_img = tracker.take_local_ref_image()
                 if loc_img is not None:
-                    save_local_reference_frame(loc_img, out, index=local_ref_save_index)
+                    ref_id = int(getattr(tracker, "local_ref_id", -1) or -1)
+                    if ref_id < 0:
+                        ref_id = int(
+                            getattr(decision, "info", {}).get("local_reference_id", -1) or -1
+                        )
+                    save_local_reference_frame(
+                        loc_img, out, index=local_ref_save_index, reference_id=ref_id
+                    )
                     local_ref_save_index += 1
             for ev_item in tracker.drain_local_events():
                 ev_item = dict(ev_item)
@@ -1274,6 +1289,23 @@ def _log_row(
             _fmt_opt(getattr(meas, "local_pending_age_ms", None) if meas else None, "{:.1f}"),
             int(bool(getattr(meas, "local_validation_attempted", False))) if meas else "",
             int(bool(getattr(meas, "local_immediate_validation", False))) if meas else "",
+            getattr(meas, "local_tracking_state", "") if meas else "",
+            int(getattr(meas, "local_reference_generation", 0) or 0) if meas else 0,
+            int(getattr(meas, "local_consecutive_failures", 0) or 0) if meas else 0,
+            _fmt_opt(getattr(meas, "local_last_success_age_ms", None) if meas else None, "{:.1f}"),
+            getattr(meas, "local_loss_reason", "") if meas else "",
+            int(getattr(meas, "local_loss_frame_id", -1) if meas else -1),
+            int(bool(getattr(meas, "local_reacquisition_started", False))) if meas else 0,
+            int(getattr(meas, "local_reacquisition_attempt_count", 0) or 0) if meas else 0,
+            int(getattr(meas, "local_reacquisition_success_count", 0) or 0) if meas else 0,
+            _fmt_opt(getattr(meas, "local_reacquisition_duration_ms", None) if meas else None, "{:.1f}"),
+            int(getattr(meas, "local_previous_reference_id", -1) if meas else -1),
+            int(getattr(meas, "local_replacement_reference_id", -1) if meas else -1),
+            int(bool(getattr(meas, "local_replacement_linked_to_previous", False))) if meas else 0,
+            int(getattr(meas, "local_replacement_validation_streak", 0) or 0) if meas else 0,
+            getattr(meas, "local_replacement_block_reason", "") if meas else "",
+            _fmt_opt(getattr(meas, "local_reset_cooldown_remaining_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(getattr(meas, "absolute_watchdog_remaining_ms", None) if meas else None, "{:.1f}"),
             int(getattr(meas, "camera_frame_id", 0) or 0) if meas else "",
             _fmt_opt(getattr(meas, "camera_capture_timestamp", None) if meas else None, "{:.4f}"),
             int(getattr(meas, "camera_buffer_size", 0) or 0) if meas else "",
