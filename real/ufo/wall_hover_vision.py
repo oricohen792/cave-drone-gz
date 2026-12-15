@@ -247,6 +247,11 @@ class Measurement:
     absolute_budget_used_ms: Optional[float] = None
     recovery_scheduling_mode: str = "NORMAL"
     absolute_skipped_due_to_budget: bool = False
+    absolute_matching_attempted: bool = False
+    absolute_matching_failed: bool = False
+    absolute_matching_skipped: bool = False
+    wide_matching_skip_reason: str = ""
+    budget_remaining_at_skip_ms: Optional[float] = None
     frame_budget_overrun_ms: Optional[float] = None
     local_processed_before_absolute: bool = False
     slowest_matching_operation: str = ""
@@ -913,6 +918,11 @@ class ReferenceTracker:
         self.absolute_budget_used_ms: Optional[float] = None
         self.recovery_scheduling_mode: str = "NORMAL"
         self.absolute_skipped_due_to_budget: bool = False
+        self.absolute_matching_attempted: bool = False
+        self.absolute_matching_failed: bool = False
+        self.absolute_matching_skipped: bool = False
+        self.wide_matching_skip_reason: str = ""
+        self.budget_remaining_at_skip_ms: Optional[float] = None
         self.frame_budget_overrun_ms: Optional[float] = None
         self.local_processed_before_absolute: bool = False
         self.slowest_matching_operation: str = ""
@@ -2122,6 +2132,11 @@ class ReferenceTracker:
         m.wide_matching_attempted = bool(wide_attempted)
         m.wide_matching_skipped = bool(wide_skipped)
         m.wide_matching_duration_ms = wide_ms
+        m.wide_matching_skip_reason = str(self.wide_matching_skip_reason or "")
+        m.absolute_matching_attempted = bool(self.absolute_matching_attempted)
+        m.absolute_matching_failed = bool(self.absolute_matching_failed)
+        m.absolute_matching_skipped = bool(self.absolute_matching_skipped)
+        m.budget_remaining_at_skip_ms = self.budget_remaining_at_skip_ms
         m.background_recovery_active = False
         m.background_recovery_result_age_ms = None
         m.background_recovery_result_discarded = False
@@ -3027,6 +3042,11 @@ class ReferenceTracker:
         m.absolute_budget_used_ms = self.absolute_budget_used_ms
         m.recovery_scheduling_mode = self.recovery_scheduling_mode
         m.absolute_skipped_due_to_budget = bool(self.absolute_skipped_due_to_budget)
+        m.absolute_matching_attempted = bool(self.absolute_matching_attempted)
+        m.absolute_matching_failed = bool(self.absolute_matching_failed)
+        m.absolute_matching_skipped = bool(self.absolute_matching_skipped)
+        m.wide_matching_skip_reason = str(self.wide_matching_skip_reason or "")
+        m.budget_remaining_at_skip_ms = self.budget_remaining_at_skip_ms
         m.frame_budget_overrun_ms = self.frame_budget_overrun_ms
         m.local_processed_before_absolute = bool(self.local_processed_before_absolute)
         m.slowest_matching_operation = self.slowest_matching_operation
@@ -3108,6 +3128,11 @@ class ReferenceTracker:
         self.absolute_budget_used_ms = None
         self.recovery_scheduling_mode = "NORMAL"
         self.absolute_skipped_due_to_budget = False
+        self.absolute_matching_attempted = False
+        self.absolute_matching_failed = False
+        self.absolute_matching_skipped = False
+        self.wide_matching_skip_reason = ""
+        self.budget_remaining_at_skip_ms = None
         self.frame_budget_overrun_ms = None
         self.local_processed_before_absolute = False
         self.slowest_matching_operation = ""
@@ -3594,11 +3619,17 @@ class ReferenceTracker:
                 abs_deadline = now_after_local + abs_budget_s
                 if abs_budget_s * 1000.0 < MIN_LK_BUDGET_MS:
                     self.absolute_skipped_due_to_budget = True
+                    self.absolute_matching_skipped = True
+                    self.budget_remaining_at_skip_ms = 1000.0 * abs_budget_s
+                    self.wide_matching_skip_reason = self.wide_matching_skip_reason or (
+                        "insufficient_absolute_budget_after_local"
+                    )
 
         # --- 1) Current reference LK (cheap) ---
         t_abs_match0 = time.monotonic()
         if self.absolute_skipped_due_to_budget:
             hit, a = None, 0
+            self.absolute_matching_skipped = True
         else:
             hit, a = self._try_match(
                 self.current_ref_gray,
@@ -3703,12 +3734,19 @@ class ReferenceTracker:
                 self.measurement_reference_status = ReferenceStatus.PROVEN.value
                 # Backup restore already went through _set_primary_proven; keep candidate unless same id.
 
+        # Absolute LK / history / backup counts as an absolute attempt when not budget-gated.
+        if not self.absolute_skipped_due_to_budget:
+            self.absolute_matching_attempted = True
+
         # --- 3) Wide matching: live path skips (unbounded OpenCV). Offline replay may run it. ---
+        # Skipping wide must NOT mark the whole absolute pipeline as budget-skipped — bounded
+        # origin/history relocalize may still run when remaining budget allows.
         if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
             if self._wide_match_allowed() and self._budget_left_ms(abs_deadline) >= MIN_WIDE_BUDGET_MS:
                 if self._freshness_deadline_exceeded(capture_t):
                     wide_matching_skipped = True
-                    budget_exhausted = True
+                    self.wide_matching_skip_reason = "freshness_deadline"
+                    self.budget_remaining_at_skip_ms = self._budget_left_ms(abs_deadline)
                     deadline_exceeded = True
                 else:
                     wide_matching_attempted = True
@@ -3734,20 +3772,23 @@ class ReferenceTracker:
                         ref_linked = self.current_ref_linked
             else:
                 wide_matching_skipped = True
-                budget_exhausted = True
-                if seeking_local or not self._wide_match_allowed():
-                    # Prefer fresh LOCAL over waiting on an outdated absolute ref.
-                    if not self._hit_usable(hit) and not self.local_active:
-                        self._trigger_immediate_local(
-                            "wide_matching_skipped_prefer_fresh",
-                            float(self.last_absolute_capture_t)
-                            if self.last_absolute_capture_t is not None
-                            else float(capture_t),
-                        )
-                        immediate_reason = "wide_matching_skipped_prefer_fresh"
-                        seeking_local = True
-                if seeking_local:
-                    self.absolute_skipped_due_to_budget = True
+                self.budget_remaining_at_skip_ms = self._budget_left_ms(abs_deadline)
+                if not self._wide_match_allowed():
+                    self.wide_matching_skip_reason = "live_wide_disabled"
+                elif self._budget_left_ms(abs_deadline) < MIN_WIDE_BUDGET_MS:
+                    self.wide_matching_skip_reason = "insufficient_wide_budget"
+                else:
+                    self.wide_matching_skip_reason = "other"
+                # Prefer starting LOCAL acquisition; do not abort absolute reloc for this.
+                if not self._hit_usable(hit) and not self.local_active:
+                    self._trigger_immediate_local(
+                        "wide_matching_skipped_prefer_fresh",
+                        float(self.last_absolute_capture_t)
+                        if self.last_absolute_capture_t is not None
+                        else float(capture_t),
+                    )
+                    immediate_reason = "wide_matching_skipped_prefer_fresh"
+                    seeking_local = True
 
         # Abort absolute recovery if hard freshness deadline already exceeded mid-frame.
         if self._freshness_deadline_exceeded(capture_t):
@@ -3772,6 +3813,9 @@ class ReferenceTracker:
             if self._budget_left_ms(reloc_deadline) < MIN_RELOC_BUDGET_MS:
                 budget_exhausted = True
                 self.absolute_skipped_due_to_budget = True
+                self.absolute_matching_skipped = True
+                self.wide_matching_skip_reason = self.wide_matching_skip_reason or "insufficient_reloc_budget"
+                self.budget_remaining_at_skip_ms = self._budget_left_ms(reloc_deadline)
             else:
                 hit, method, relative_only, a_r, selected_ref, pose_base = self._relocalize(
                     g, reloc_deadline, cand_log, breakdown
@@ -3789,8 +3833,20 @@ class ReferenceTracker:
                 if self._freshness_deadline_exceeded(capture_t):
                     deadline_exceeded = True
         elif deadline_exceeded and not self._hit_usable(hit):
-            self.absolute_skipped_due_to_budget = True
+            # Prefer fresh frames — stop further work on this capture. This is a freshness
+            # abort, not a true absolute budget skip (unless absolute never started).
             budget_exhausted = True
+            if not self.absolute_matching_attempted:
+                self.absolute_skipped_due_to_budget = True
+                self.absolute_matching_skipped = True
+                self.wide_matching_skip_reason = self.wide_matching_skip_reason or "freshness_deadline"
+                self.budget_remaining_at_skip_ms = self._budget_left_ms(abs_deadline)
+
+        if self.absolute_skipped_due_to_budget and not self.absolute_matching_attempted:
+            self.absolute_matching_skipped = True
+        if self.absolute_matching_attempted and not self._hit_usable(hit):
+            # Relative-only hits are still a failed absolute recovery for these diagnostics.
+            self.absolute_matching_failed = True
 
         self.absolute_budget_used_ms = 1000.0 * (time.monotonic() - t_abs_match0)
         if self.absolute_budget_allocated_ms is None:

@@ -201,6 +201,15 @@ class FlightState:
     stop_climb_enter_t: Optional[float] = None
     y_lock_reason: str = ""
     y_lock_timeout_pending: bool = False
+    y_lock_timeout_source: str = ""  # "new" | "cached" | ""
+    y_lock_timeout_meas_age_ms: float = float("nan")
+    y_lock_timeout_frame_id: int = -1
+    # Lateral command diagnostics (distinguish saturation / close-roll clamp / tx lag).
+    roll_limit_mode: str = ""
+    roll_limit_value: int = 0
+    roll_saturated: bool = False
+    roll_before_limit: int = 0
+    cmd_tx_roll_delta: int = 0
     last_invalid_phase_transition: str = ""
     # Separate streaks for alt-lock vs hover confirm (count NEW measurements only)
     alt_lock_meas_streak: int = 0
@@ -457,6 +466,14 @@ class FlightCore:
         st.stop_climb_enter_t = None
         st.y_lock_reason = ""
         st.y_lock_timeout_pending = False
+        st.y_lock_timeout_source = ""
+        st.y_lock_timeout_meas_age_ms = float("nan")
+        st.y_lock_timeout_frame_id = -1
+        st.roll_limit_mode = ""
+        st.roll_limit_value = 0
+        st.roll_saturated = False
+        st.roll_before_limit = 0
+        st.cmd_tx_roll_delta = 0
         st.alt_locked = False
         st.y_baseline = 0.0
         self.ctrl.reset_motion()
@@ -499,6 +516,10 @@ class FlightCore:
         st.altitude_lock_rejection_reason = ""
         st.y_lock_reason = reason
         st.y_lock_timeout_pending = False
+        if not str(reason).startswith("stop_climb_timeout"):
+            st.y_lock_timeout_source = ""
+            st.y_lock_timeout_meas_age_ms = float("nan")
+            st.y_lock_timeout_frame_id = -1
         # Avoid derivative / PD spikes when y feedback first enables.
         self.ctrl.reset_motion()
         st.obs_vx = st.obs_vy = st.obs_vs = 0.0
@@ -1426,6 +1447,23 @@ class FlightCore:
                     st.altitude_lock_rejection_reason = "tracking_gap_or_invalid"
                 st.alt_lock_candidate = bool(st.lifted and st.stopping and new_valid)
 
+        timeout_abs_fresh = False
+        if (
+            meas is not None
+            and kind
+            in (
+                MeasEventKind.NEW_VALID,
+                MeasEventKind.NO_NEW_BUT_FRESH,
+            )
+            and bool(getattr(meas, "valid", False))
+            and getattr(meas, "pose_mode", None) == PoseMode.ABSOLUTE
+            and bool(getattr(meas, "absolute_to_origin", False))
+        ):
+            if hasattr(meas, "usable_for_absolute_pd"):
+                timeout_abs_fresh = bool(meas.usable_for_absolute_pd(now, cfg.stale_ms))
+            else:
+                timeout_abs_fresh = True
+
         if (
             not st.alt_locked
             and st.lifted
@@ -1452,19 +1490,27 @@ class FlightCore:
             and st.phase == Phase.STOP_CLIMB
             and st.stop_climb_enter_t is not None
             and (now - float(st.stop_climb_enter_t)) >= float(STOP_CLIMB_Y_LOCK_TIMEOUT_S)
-            and new_valid
-            and meas is not None
-            and bool(getattr(meas, "valid", False))
+            and timeout_abs_fresh
         ):
-            # Fallback: lock at the first fresh valid Y after the STOP_CLIMB timeout.
-            # Does not overwrite an existing lock; does not resume TAKEOFF/climb.
+            # Fallback: lock using a still-fresh absolute Y after STOP_CLIMB timeout.
+            # May reuse the previous iteration's measurement if it remains fresh — does NOT
+            # count as a new observation / streak sample. Never uses invalid or stale data.
+            used_cached = kind == MeasEventKind.NO_NEW_BUT_FRESH
+            age_ms = float(meas.age_ms(now)) if hasattr(meas, "age_ms") else float("nan")
+            fid_lock = int(getattr(meas, "frame_id", getattr(meas, "camera_frame_id", -1)) or -1)
+            st.y_lock_timeout_source = "cached" if used_cached else "new"
+            st.y_lock_timeout_meas_age_ms = age_ms
+            st.y_lock_timeout_frame_id = fid_lock
             note_lock = self._establish_y_lock(
                 st,
                 cfg,
                 now,
                 y_target=float(st.obs_y),
-                reason="stop_climb_timeout",
-                sample_note="STOP_CLIMB timeout fallback",
+                reason="stop_climb_timeout_cached" if used_cached else "stop_climb_timeout",
+                sample_note=(
+                    f"STOP_CLIMB timeout fallback ({st.y_lock_timeout_source} "
+                    f"age_ms={age_ms:.1f} frame_id={fid_lock})"
+                ),
             )
             save_ref = True
             note = ((note + "; ") if note else "") + note_lock
@@ -1756,6 +1802,10 @@ class FlightCore:
             # Bounded local stabilization — PD remains free; tighten clamps only.
             # Do not apply takeoff pitch-gain doubling (local coords are not climb phase).
             lim = max(1, int(round(float(getattr(self.ctrl, "limit", 30)) * float(cfg.local_pd_limit_scale))))
+            st.roll_before_limit = int(roll)
+            st.roll_limit_mode = "local"
+            st.roll_limit_value = int(lim)
+            st.roll_saturated = abs(int(roll)) >= int(lim)
             roll = int(max(-lim, min(lim, roll)))
             bias = int(self.ctrl.pitch_bias)
             pitch = int(max(-lim, min(lim, pitch - bias)) + bias)
@@ -1765,7 +1815,12 @@ class FlightCore:
         elif st.ignore_y:
             bias = int(self.ctrl.pitch_bias)
             pitch_corr = pitch - bias
-            roll = int(max(-cfg.takeoff_roll_limit, min(cfg.takeoff_roll_limit, int(roll * cfg.takeoff_roll_gain))))
+            raw_roll = int(roll * cfg.takeoff_roll_gain)
+            st.roll_before_limit = int(raw_roll)
+            st.roll_limit_mode = "takeoff"
+            st.roll_limit_value = int(cfg.takeoff_roll_limit)
+            st.roll_saturated = abs(int(raw_roll)) >= int(cfg.takeoff_roll_limit)
+            roll = int(max(-cfg.takeoff_roll_limit, min(cfg.takeoff_roll_limit, raw_roll)))
             pitch = int(max(-90, min(90, bias + pitch_corr * cfg.takeoff_pitch_gain)))
             # Recompute attitude thr compensation from post-gain sticks (step() saw pre-gain pitch).
             roll_dem = abs(roll) / max(float(cfg.takeoff_roll_limit), 1.0)
@@ -1856,7 +1911,17 @@ class FlightCore:
                 pitch = int(max(-90, pitch - extra))
             st.pitch_after_close_extra = int(pitch)
             if st.close_since is not None and not st.close_relieved and not st.relative_damping_active:
+                st.roll_before_limit = int(roll)
+                st.roll_limit_mode = "close"
+                st.roll_limit_value = int(cfg.close_roll_limit)
+                st.roll_saturated = abs(int(roll)) >= int(cfg.close_roll_limit)
                 roll = int(max(-cfg.close_roll_limit, min(cfg.close_roll_limit, roll)))
+            elif not st.roll_limit_mode:
+                lim = int(getattr(self.ctrl, "limit", 30))
+                st.roll_before_limit = int(roll)
+                st.roll_limit_mode = "normal"
+                st.roll_limit_value = lim
+                st.roll_saturated = abs(int(roll)) >= lim
         else:
             roll, pitch = 0, int(self.ctrl.pitch_bias)
             st.pitch_before_close_extra = int(pitch)
@@ -1952,6 +2017,17 @@ class FlightCore:
             info["y_lock_timeout_pending"] = 0.0
         info["y_lock_reason"] = st.y_lock_reason
         info["y_lock_target"] = float(st.y_baseline) if st.alt_locked else ""
+        info["y_lock_timeout_source"] = st.y_lock_timeout_source
+        info["y_lock_timeout_meas_age_ms"] = (
+            ""
+            if st.y_lock_timeout_meas_age_ms != st.y_lock_timeout_meas_age_ms
+            else float(st.y_lock_timeout_meas_age_ms)
+        )
+        info["y_lock_timeout_frame_id"] = float(st.y_lock_timeout_frame_id)
+        info["roll_limit_mode"] = st.roll_limit_mode
+        info["roll_limit_value"] = float(st.roll_limit_value)
+        info["roll_saturated"] = 1.0 if st.roll_saturated else 0.0
+        info["roll_before_limit"] = float(st.roll_before_limit)
         # Keep FlightState mirror for continuous CSV even before lock.
         st.y_lock_timeout_pending = bool(info["y_lock_timeout_pending"])
         info["initial_climb_started"] = 1.0 if st.initial_climb_started else 0.0

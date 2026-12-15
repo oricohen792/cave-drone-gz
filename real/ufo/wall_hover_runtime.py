@@ -319,6 +319,8 @@ def run_control_loop(
             "obs_vx obs_vy alt_lock_meas_streak vertical_reversal_detected "
             "altitude_lock_candidate altitude_lock_rejection_reason y_baseline alt_locked "
             "stop_climb_elapsed_s y_lock_reason y_lock_target y_lock_timeout_pending "
+            "y_lock_timeout_source y_lock_timeout_meas_age_ms y_lock_timeout_frame_id "
+            "roll_limit_mode roll_limit_value roll_saturated roll_before_limit "
             "initial_climb_started liftoff_confirmed "
             "thr_phase_base thr_alt thr_att thr_final "
             "vs_filt s_pred pitch_from_s pitch_from_vs "
@@ -356,6 +358,8 @@ def run_control_loop(
             "local_budget_allocated_ms local_budget_used_ms "
             "absolute_budget_allocated_ms absolute_budget_used_ms "
             "recovery_scheduling_mode absolute_skipped_due_to_budget "
+            "absolute_matching_attempted absolute_matching_failed absolute_matching_skipped "
+            "wide_matching_skip_reason budget_remaining_at_skip_ms "
             "frame_budget_overrun_ms local_processed_before_absolute "
             "slowest_matching_operation slowest_matching_operation_ms "
             "control_loop_execution_ms vision_submit_ms vision_snapshot_read_ms "
@@ -1199,6 +1203,17 @@ def _log_row(
                 else ""
             ),
             int(float(info.get("y_lock_timeout_pending", 0) or 0)),
+            info.get("y_lock_timeout_source", "") or "",
+            (
+                f"{float(info.get('y_lock_timeout_meas_age_ms')):.1f}"
+                if info.get("y_lock_timeout_meas_age_ms") not in ("", None)
+                else ""
+            ),
+            int(float(info.get("y_lock_timeout_frame_id", -1) or -1)),
+            info.get("roll_limit_mode", "") or "",
+            int(float(info.get("roll_limit_value", 0) or 0)),
+            int(float(info.get("roll_saturated", 0) or 0)),
+            int(float(info.get("roll_before_limit", 0) or 0)),
             int(float(info.get("initial_climb_started", 0))),
             int(float(info.get("liftoff_confirmed", 0))),
             f"{float(info.get('thr_phase_base', 0)):.2f}",
@@ -1290,6 +1305,11 @@ def _log_row(
             _fmt_opt(getattr(meas, "absolute_budget_used_ms", None) if meas else None, "{:.1f}"),
             getattr(meas, "recovery_scheduling_mode", "") if meas else "",
             int(bool(getattr(meas, "absolute_skipped_due_to_budget", False))) if meas else "",
+            int(bool(getattr(meas, "absolute_matching_attempted", False))) if meas else "",
+            int(bool(getattr(meas, "absolute_matching_failed", False))) if meas else "",
+            int(bool(getattr(meas, "absolute_matching_skipped", False))) if meas else "",
+            getattr(meas, "wide_matching_skip_reason", "") if meas else "",
+            _fmt_opt(getattr(meas, "budget_remaining_at_skip_ms", None) if meas else None, "{:.1f}"),
             _fmt_opt(getattr(meas, "frame_budget_overrun_ms", None) if meas else None, "{:.1f}"),
             int(bool(getattr(meas, "local_processed_before_absolute", False))) if meas else "",
             getattr(meas, "slowest_matching_operation", "") if meas else "",
