@@ -577,6 +577,9 @@ def pack(entry, out_dir):
         fr = os.path.join(out_dir, "frames")
         if os.path.isdir(fr):
             shutil.rmtree(os.path.join(dst, name + "-frames"), ignore_errors=True); shutil.copytree(fr, os.path.join(dst, name + "-frames"))
+        if os.path.exists(os.path.join(out_dir, "drone_reply.csv")):  # the drone's reply packets (battery hunt)
+            shutil.copy(os.path.join(out_dir, "drone_reply.csv"), os.path.join(dst, name + "-reply.csv"))
+            entry["reply_csv"] = f"{day}/{name}-reply.csv"
         calj = os.path.join(out_dir, "calibration.json")
         if os.path.isfile(calj):
             shutil.copy(calj, os.path.join(dst, name + "-calibration.json"))
@@ -590,6 +593,30 @@ def pack(entry, out_dir):
     except Exception as e:
         S["note"] = "אריזת הטיסה נכשלה: " + repr(e)
     log(S["note"])
+
+
+class ReplyRec:
+    """The drone's own reply packets during a run (Ori 15/12: look for a battery reading in them): every 50 ms the
+    reply bytes, how old they are, the ping and the packet we sent. Written next to the flight as drone_reply.csv."""
+    def __init__(self):
+        self.rows, self.stop, self.t0 = [], threading.Event(), time.time()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while not self.stop.is_set():
+            d = drone
+            self.rows.append((round(time.time() - self.t0, 2), d.reply or "",
+                              round(time.time() - d.last_reply, 2) if d.last_reply else "", d.ping_ms if d.ping_ms is not None else "",
+                              d.sent.hex(" ") if d.sent else ""))
+            time.sleep(0.05)
+
+    def save(self, out_dir):
+        self.stop.set()
+        if not out_dir or not os.path.isdir(out_dir):
+            return
+        import csv as _csv
+        with open(os.path.join(out_dir, "drone_reply.csv"), "w", newline="", encoding="utf-8") as f:
+            w = _csv.writer(f); w.writerow(["t", "reply", "reply_age_s", "ping_ms", "sent"]); w.writerows(self.rows)
 
 
 def run_flight_safe(program, params=None):
@@ -620,12 +647,13 @@ def run_flight(program, params=None):
                  label=label_of(program), secs=secs, trim=trim,
                  result="", held="")
     keys.q.clear()
+    rrec = ReplyRec()
     S.update(running=True, pre=True, tele={}, note="", current=dict(entry, started=time.time() + 1.0, dir=None))
     log("מצלם שנייה לפני ההמראה")
     t_pre = time.time()
     while time.time() - t_pre < 1.0:                     # camera only: no packets beyond the usual keep-alive
         if keys.q:                                       # stopped before takeoff: nothing flew, nothing to pack
-            keys.q.clear(); S.update(running=False, pre=False); log("בוטל לפני ההמראה"); return
+            keys.q.clear(); rrec.stop.set(); S.update(running=False, pre=False); log("בוטל לפני ההמראה"); return
         time.sleep(0.02)
     S["pre"] = False
     # the infrastructure films, runs and packs: takeoff (flag, ARM gesture or anything else) is the code's own
@@ -701,6 +729,10 @@ def _run_code(program, entry, mod, src, secs, trim):
     out_dir = out_dir or (S["current"] or {}).get("dir")
     held = next((ln.split("held", 1)[1].split("|")[0].strip() for ln in reversed(S["log"]) if "held" in ln), "")
     entry.update(result=str(reason), held=held, id=os.path.basename(out_dir) if out_dir else "", airtime=round(time.time() - S["current"]["started"], 1))
+    try:
+        rrec.save(out_dir)
+    except Exception as e:
+        log("drone_reply.csv: " + repr(e)[:100])
     S.update(running=False)
     log("נחת: " + str(reason))
     if out_dir and os.path.isdir(out_dir):
@@ -1047,7 +1079,7 @@ function runRow(x,i){
  const tm=x.timing, tv=tm?' <span class="num" style="color:#aab">['+tm.per_s+'/s'+(tm.proc_med_ms!==undefined?' proc '+tm.proc_med_ms+'ms':'')+(tm.age_med_ms!==undefined?' age '+tm.age_med_ms+'ms':'')+']</span>':'';
  return '<tr class="rr" onclick="openRun('+i+')"><td></td><td class="num">'+esc(x.when)+'</td><td>'+esc(x.result)+pv+tv+'</td><td class="num">'+esc(x.held)+'</td><td colspan="3">'+
   (x.video?'<span style="color:#7fb0ff">▶ וידאו</span> ':'')+(x.log?'<a href="'+API+'/media/'+x.log+(window.VIEW?'.csv':'')+'" target="_blank" onclick="event.stopPropagation()">לוג</a> ':'')+
-  (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
+  (x.csv?'<a href="'+API+'/media/'+x.csv+'" target="_blank" onclick="event.stopPropagation()">CSV</a> ':'')+(x.reply_csv?'<a href="'+API+'/media/'+x.reply_csv+'" target="_blank" onclick="event.stopPropagation()" title="תשובות הרחפן בזמן הריצה">תשובות</a> ':'')+(x.reference?'<a href="'+API+'/media/'+x.reference+'" target="_blank" onclick="event.stopPropagation()">ייחוס</a>':'')+'</td></tr>';
 }
 function pickProg(k){                                    // choose the program to run, and open / close its runs
  if(isRunning) return;
@@ -1345,7 +1377,7 @@ def relay_media(token):
                 # the run's log.json also as <log>.json.csv: the server's file filter predates .json (the page tries both)
                 # small files first (black box, references, decision frames, log), the videos last (Ori 15/12 10:12:
                 # the page showed 0 decisions while the video was still going up)
-                for rel in [r.get(k) for k in ("csv", "reference") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
+                for rel in [r.get(k) for k in ("csv", "reference", "reply_csv") if r.get(k)] + [f for _, f in (r.get("refs") or [])] + \
                            [f"{r['id'][:8]}/{r['id']}-frame-{fn}" for fn in (r.get("dec_frames") or [])] + \
                            ([r["log"] + ".csv"] if r.get("log") else []) + \
                            [r.get(k) for k in ("video",) if r.get(k)]:   # flow_video: the page does not use it (10:21 15/12, the server went down mid-backlog)
