@@ -22223,5 +22223,31 @@
   "log": "20261215/20261215-132719-wallhover-log.json",
   "flow_video": "20261215/20261215-132719-wallhover-refnow.mp4",
   "reply_csv": "20261215/20261215-132719-wallhover-reply.csv"
+ },
+ {
+  "id": "20261215-134646-wallhover",
+  "when": "2026-12-15 13:46:45",
+  "program": "7a14c761",
+  "commit": "7a14c761",
+  "label": "7a14c761 | 15/12 13:41 | ירון | Fix history bypass of reference probation and decoder camera fallback.",
+  "secs": 120.0,
+  "trim": 0,
+  "result": "שגיאה בקוד: NameError(\"name 'camera_interface_mode' is not defined\")",
+  "held": "",
+  "airtime": 5.2,
+  "cam": {
+   "fps": 22.0,
+   "fps_min": 17.0,
+   "slow_pct": 0,
+   "viewers": 3
+  },
+  "csv": "20261215/20261215-134646-wallhover.csv",
+  "reference": "20261215/20261215-134646-wallhover-reference.jpg",
+  "dec_frames": [
+   "00001_t0000.00.jpg"
+  ],
+  "log": "20261215/20261215-134646-wallhover-log.json",
+  "flow_video": "20261215/20261215-134646-wallhover-refnow.mp4",
+  "reply_csv": "20261215/20261215-134646-wallhover-reply.csv"
  }
 ]
