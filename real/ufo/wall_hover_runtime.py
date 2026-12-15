@@ -239,7 +239,17 @@ def run_control_loop(
             "local_candidate_final_score local_eligible_candidate_count "
             "local_expired_candidate_count local_failed_candidate_count "
             "local_candidate_from_current_episode local_pending_age_ms "
-            "local_validation_attempted local_immediate_validation"
+            "local_validation_attempted local_immediate_validation "
+            "camera_frame_id camera_capture_timestamp camera_buffer_size "
+            "camera_frames_received camera_frames_processed camera_frames_skipped "
+            "vision_queue_age_ms vision_total_age_ms vision_deadline_exceeded "
+            "vision_deadline_exceeded_count stale_result_discarded stale_result_discarded_count "
+            "wide_matching_attempted wide_matching_skipped wide_matching_duration_ms "
+            "background_recovery_active background_recovery_result_age_ms "
+            "background_recovery_result_discarded "
+            "immediate_local_recovery_triggered immediate_local_recovery_reason "
+            "buffered_reference_candidates_available buffered_validation_frames_used "
+            "selected_reference_age_ms"
         ).split()
     )
 
@@ -934,5 +944,28 @@ def _log_row(log, t_rel, decision, tracker, ctrl, now, snap, dt_loop, drone, tim
             _fmt_opt(getattr(meas, "local_pending_age_ms", None) if meas else None, "{:.1f}"),
             int(bool(getattr(meas, "local_validation_attempted", False))) if meas else "",
             int(bool(getattr(meas, "local_immediate_validation", False))) if meas else "",
+            int(getattr(meas, "camera_frame_id", 0) or 0) if meas else "",
+            _fmt_opt(getattr(meas, "camera_capture_timestamp", None) if meas else None, "{:.4f}"),
+            int(getattr(meas, "camera_buffer_size", 0) or 0) if meas else "",
+            int(getattr(meas, "camera_frames_received", 0) or 0) if meas else "",
+            int(getattr(meas, "camera_frames_processed", 0) or 0) if meas else "",
+            int(getattr(meas, "camera_frames_skipped", 0) or 0) if meas else "",
+            _fmt_opt(getattr(meas, "vision_queue_age_ms", None) if meas else None, "{:.1f}"),
+            _fmt_opt(getattr(meas, "vision_total_age_ms", None) if meas else None, "{:.1f}"),
+            int(bool(getattr(meas, "vision_deadline_exceeded", False))) if meas else "",
+            int(getattr(meas, "vision_deadline_exceeded_count", 0) or 0) if meas else "",
+            int(bool(getattr(meas, "stale_result_discarded", False))) if meas else "",
+            int(getattr(meas, "stale_result_discarded_count", 0) or 0) if meas else "",
+            int(bool(getattr(meas, "wide_matching_attempted", False))) if meas else "",
+            int(bool(getattr(meas, "wide_matching_skipped", False))) if meas else "",
+            _fmt_opt(getattr(meas, "wide_matching_duration_ms", None) if meas else None, "{:.1f}"),
+            int(bool(getattr(meas, "background_recovery_active", False))) if meas else "",
+            _fmt_opt(getattr(meas, "background_recovery_result_age_ms", None) if meas else None, "{:.1f}"),
+            int(bool(getattr(meas, "background_recovery_result_discarded", False))) if meas else "",
+            int(bool(getattr(meas, "immediate_local_recovery_triggered", False))) if meas else "",
+            getattr(meas, "immediate_local_recovery_reason", "") if meas else "",
+            int(getattr(meas, "buffered_reference_candidates_available", 0) or 0) if meas else "",
+            int(getattr(meas, "buffered_validation_frames_used", 0) or 0) if meas else "",
+            _fmt_opt(getattr(meas, "selected_reference_age_ms", None) if meas else None, "{:.1f}"),
         ]
     )

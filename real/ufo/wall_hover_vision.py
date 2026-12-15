@@ -47,6 +47,14 @@ MAX_ABS_REPROJ_PX = 6.0
 MAX_CHAIN_UNCERTAINTY = 3.5
 DETERIORATE_INLIERS = 20  # below this, try linked history before expensive wide
 
+# Bounded-latency vision: prefer fresh frames over expensive recovery on stale images.
+VISION_TARGET_PROCESSING_MS = 35.0
+VISION_HARD_DEADLINE_MS = 80.0
+# Live realtime path never starts wide matching (unbounded OpenCV). Offline replay may.
+LIVE_ALLOW_WIDE_MATCH = False
+CAMERA_BUFFER_DURATION_MS = 500.0
+CAMERA_BUFFER_MAX_FRAMES = 20
+
 # Independent local-reference recovery (not soft-rekey / not origin-linked).
 LOCAL_ACQUIRE_DELAY_S = 0.30
 LOCAL_VALIDATE_FRAMES = 3
@@ -219,6 +227,30 @@ class Measurement:
     local_pending_age_ms: Optional[float] = None
     local_validation_attempted: bool = False
     local_immediate_validation: bool = False
+    # Freshness / camera-buffer diagnostics.
+    camera_frame_id: int = 0
+    camera_capture_timestamp: float = 0.0
+    camera_buffer_size: int = 0
+    camera_frames_received: int = 0
+    camera_frames_processed: int = 0
+    camera_frames_skipped: int = 0
+    vision_queue_age_ms: Optional[float] = None
+    vision_total_age_ms: Optional[float] = None
+    vision_deadline_exceeded: bool = False
+    vision_deadline_exceeded_count: int = 0
+    stale_result_discarded: bool = False
+    stale_result_discarded_count: int = 0
+    wide_matching_attempted: bool = False
+    wide_matching_skipped: bool = False
+    wide_matching_duration_ms: Optional[float] = None
+    background_recovery_active: bool = False
+    background_recovery_result_age_ms: Optional[float] = None
+    background_recovery_result_discarded: bool = False
+    immediate_local_recovery_triggered: bool = False
+    immediate_local_recovery_reason: str = ""
+    buffered_reference_candidates_available: int = 0
+    buffered_validation_frames_used: int = 0
+    selected_reference_age_ms: Optional[float] = None
 
     @property
     def processing_duration_ms(self) -> float:
@@ -233,6 +265,8 @@ class Measurement:
         return 1000.0 * max(0.0, now - self.capture_t)
 
     def usable_for_absolute_pd(self, now: float, stale_ms: float) -> bool:
+        if self.vision_deadline_exceeded or self.stale_result_discarded:
+            return False
         return (
             self.valid
             and self.pose_mode == PoseMode.ABSOLUTE
@@ -242,6 +276,8 @@ class Measurement:
         )
 
     def usable_for_local_pd(self, now: float, stale_ms: float) -> bool:
+        if self.vision_deadline_exceeded or self.stale_result_discarded:
+            return False
         return (
             self.valid
             and self.pose_mode == PoseMode.LOCAL
@@ -273,6 +309,109 @@ class LocalCandidate:
     sharpness: float
     feature_count: int
     score: float  # quality-only score (no recency)
+
+
+@dataclass
+class CameraFrame:
+    """Recent camera frame for reference candidates, independent of matching."""
+
+    frame_id: int
+    capture_t: float
+    gray: np.ndarray
+    sharpness: Optional[float] = None
+    feature_count: Optional[int] = None
+
+
+class CameraFrameBuffer:
+    """Bounded rolling camera buffer (thread-safe). Drops oldest when full/expired."""
+
+    def __init__(
+        self,
+        *,
+        duration_ms: float = CAMERA_BUFFER_DURATION_MS,
+        max_frames: int = CAMERA_BUFFER_MAX_FRAMES,
+    ):
+        self.duration_ms = float(duration_ms)
+        self.max_frames = int(max_frames)
+        self._lock = threading.Lock()
+        self._frames: Deque[CameraFrame] = deque()
+        self.frames_received = 0
+        self.frames_processed = 0
+        self.frames_skipped = 0
+        self._next_id = 0
+
+    def _prune_unlocked(self, now_capture_t: float) -> None:
+        cutoff = float(now_capture_t) - self.duration_ms / 1000.0
+        while self._frames and (
+            self._frames[0].capture_t < cutoff or len(self._frames) > self.max_frames
+        ):
+            if len(self._frames) > self.max_frames:
+                self._frames.popleft()
+            elif self._frames[0].capture_t < cutoff:
+                self._frames.popleft()
+            else:
+                break
+
+    def push(
+        self,
+        gray: np.ndarray,
+        capture_t: float,
+        *,
+        sharpness: Optional[float] = None,
+        feature_count: Optional[int] = None,
+        frame_id: Optional[int] = None,
+    ) -> CameraFrame:
+        with self._lock:
+            self.frames_received += 1
+            if frame_id is None:
+                self._next_id += 1
+                fid = self._next_id
+            else:
+                fid = int(frame_id)
+                self._next_id = max(self._next_id, fid)
+            fr = CameraFrame(
+                frame_id=fid,
+                capture_t=float(capture_t),
+                gray=gray.copy(),
+                sharpness=sharpness,
+                feature_count=feature_count,
+            )
+            self._frames.append(fr)
+            self._prune_unlocked(capture_t)
+            return fr
+
+    def note_processed(self) -> None:
+        with self._lock:
+            self.frames_processed += 1
+
+    def note_skipped(self, n: int = 1) -> None:
+        with self._lock:
+            self.frames_skipped += int(n)
+
+    def size(self) -> int:
+        with self._lock:
+            return len(self._frames)
+
+    def snapshot_stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "camera_buffer_size": len(self._frames),
+                "camera_frames_received": int(self.frames_received),
+                "camera_frames_processed": int(self.frames_processed),
+                "camera_frames_skipped": int(self.frames_skipped),
+            }
+
+    def recent(
+        self, now_capture_t: float, *, max_age_ms: float
+    ) -> List[CameraFrame]:
+        with self._lock:
+            self._prune_unlocked(now_capture_t)
+            out = [
+                f
+                for f in self._frames
+                if 1000.0 * max(0.0, float(now_capture_t) - float(f.capture_t)) <= max_age_ms
+            ]
+            return list(out)
 
 
 @dataclass
@@ -445,6 +584,21 @@ def match_pair(
     )
 
 
+def _pct_summary(xs: List[float]) -> Dict[str, Optional[float]]:
+    if not xs:
+        return {"median": None, "p95": None, "max": None, "count": 0}
+    ys = sorted(float(v) for v in xs)
+    def _p(p: float) -> float:
+        i = min(len(ys) - 1, max(0, int(round((p / 100.0) * (len(ys) - 1)))))
+        return ys[i]
+    return {
+        "median": _p(50),
+        "p95": _p(95),
+        "max": ys[-1],
+        "count": len(ys),
+    }
+
+
 class ReferenceTracker:
     def __init__(
         self,
@@ -469,6 +623,16 @@ class ReferenceTracker:
         # Offline/deterministic replay only: skip wall-clock match deadlines (production unchanged).
         self.offline_ignore_match_budget = bool(offline_ignore_match_budget)
         self._lock = threading.RLock()
+        self.camera_buffer = CameraFrameBuffer()
+        self.force_immediate_local = False
+        self.immediate_local_reason = ""
+        self.vision_deadline_exceeded_count = 0
+        self.stale_result_discarded_count = 0
+        self.diag_deadline_local_acquisitions = 0
+        self.diag_vision_process_ms: List[float] = []
+        self.diag_vision_age_ms: List[float] = []
+        self.diag_max_gap_without_fresh_s = 0.0
+        self.diag_last_fresh_mono: Optional[float] = None
 
         self.origin_gray: Optional[np.ndarray] = None
         self.origin_id: int = -1
@@ -704,6 +868,44 @@ class ReferenceTracker:
             return True
         return time.monotonic() < deadline
 
+    def _wide_match_allowed(self) -> bool:
+        """Wide matching allowed only for offline replay (or if LIVE_ALLOW_WIDE_MATCH)."""
+        if self.offline_ignore_match_budget:
+            return True
+        return bool(LIVE_ALLOW_WIDE_MATCH)
+
+    def _capture_age_ms(self, capture_t: float, now: Optional[float] = None) -> float:
+        t = time.monotonic() if now is None else float(now)
+        return 1000.0 * max(0.0, t - float(capture_t))
+
+    def _freshness_deadline_exceeded(self, capture_t: float, now: Optional[float] = None) -> bool:
+        if self.offline_ignore_match_budget:
+            return False
+        return self._capture_age_ms(capture_t, now) > float(VISION_HARD_DEADLINE_MS)
+
+    def _trigger_immediate_local(self, reason: str, loss_capture_t: float) -> None:
+        self.force_immediate_local = True
+        self.immediate_local_reason = reason
+        if not self.local_recovery_active:
+            self._start_recovery_episode(loss_capture_t)
+        self._queue_local_event(
+            {
+                "event": "immediate_local_recovery",
+                "t_mono": time.monotonic(),
+                "reason": reason,
+                "episode_id": self.local_recovery_episode_id,
+            }
+        )
+
+    def ingest_camera_frame(self, frame: np.ndarray, capture_t: float) -> CameraFrame:
+        """Push a camera frame into the independent buffer (gray copy only; no matching).
+
+        Quality metrics are filled later on the vision worker when processing/seeding
+        so the control/submit path stays non-blocking.
+        """
+        g = _gray(frame)
+        return self.camera_buffer.push(g, capture_t)
+
     def process_frame(self, frame: np.ndarray, capture_t: float) -> TrackerSnapshot:
         """Process one frame. Holds _lock only for exclusive mutation vs lock_origin.
 
@@ -785,6 +987,17 @@ class ReferenceTracker:
         breakdown: Dict[str, float],
         breakdown_key: str,
     ) -> Tuple[Optional[Dict[str, Any]], int]:
+        if allow_wide and not self._wide_match_allowed():
+            self._log_attempt(
+                cand_log,
+                ref_id=ref_id,
+                method=method,
+                dt_ms=0.0,
+                budget_left_ms=self._budget_left_ms(budget_deadline),
+                hit=None,
+                decision="skipped_wide_live",
+            )
+            return None, 0
         min_needed = MIN_WIDE_BUDGET_MS if allow_wide else MIN_LK_BUDGET_MS
         if (not self._budget_remaining(budget_deadline)) or (
             self._budget_left_ms(budget_deadline) < min_needed
@@ -882,6 +1095,16 @@ class ReferenceTracker:
                 "local_max_candidate_age_ms": float(LOCAL_MAX_CANDIDATE_AGE_MS),
                 "local_max_pending_age_ms": float(LOCAL_MAX_PENDING_AGE_MS),
                 "local_recency_decay_ms": float(LOCAL_RECENCY_DECAY_MS),
+                "vision_hard_deadline_ms": float(VISION_HARD_DEADLINE_MS),
+                "vision_target_processing_ms": float(VISION_TARGET_PROCESSING_MS),
+                "live_allow_wide_match": bool(LIVE_ALLOW_WIDE_MATCH),
+                "vision_deadline_exceeded_count": int(self.vision_deadline_exceeded_count),
+                "stale_result_discarded_count": int(self.stale_result_discarded_count),
+                "local_acquisitions_from_deadline": int(self.diag_deadline_local_acquisitions),
+                "max_gap_without_fresh_vision_s": float(self.diag_max_gap_without_fresh_s),
+                "camera_buffer": self.camera_buffer.snapshot_stats(),
+                "vision_processing_ms": _pct_summary(self.diag_vision_process_ms),
+                "vision_total_age_ms": _pct_summary(self.diag_vision_age_ms),
                 "ms_abs_loss_to_first_local_attempt": (
                     None
                     if t_loss is None or t_attempt is None
@@ -995,6 +1218,8 @@ class ReferenceTracker:
 
     def _end_recovery_episode(self, *, reason: str) -> None:
         """End recovery episode after absolute restore; clear pending/exclusions."""
+        self.force_immediate_local = False
+        self.immediate_local_reason = ""
         if not self.local_recovery_active and self.local_pending is None and not self.local_failed_candidate_set:
             self.local_pending = None
             self.local_pending_last_fid = -1
@@ -1016,6 +1241,162 @@ class ReferenceTracker:
                 "reason": reason,
             }
         )
+
+    def _fill_camera_buffer_quality(
+        self, gray: np.ndarray, capture_t: float, *, frame_id: int
+    ) -> None:
+        """Attach sharpness/features to the newest matching buffer entry (vision thread)."""
+        sharp = image_sharpness(gray)
+        n_feat = count_features(gray)
+        with self.camera_buffer._lock:
+            for fr in reversed(self.camera_buffer._frames):
+                if abs(float(fr.capture_t) - float(capture_t)) < 1e-4 or fr.frame_id == frame_id:
+                    fr.sharpness = sharp
+                    fr.feature_count = n_feat
+                    return
+            # Not found (e.g. offline path without submit) — push now.
+            self.camera_buffer._frames.append(
+                CameraFrame(
+                    frame_id=frame_id,
+                    capture_t=float(capture_t),
+                    gray=gray.copy(),
+                    sharpness=sharp,
+                    feature_count=n_feat,
+                )
+            )
+            self.camera_buffer.frames_received += 1
+            self.camera_buffer._prune_unlocked(capture_t)
+
+    def _seed_candidates_from_camera_buffer(self, now_capture_t: float, *, exclude_id: int = -1) -> int:
+        """Import recent camera-buffer frames into LOCAL candidate deque (vision thread)."""
+        added = 0
+        for fr in self.camera_buffer.recent(now_capture_t, max_age_ms=LOCAL_MAX_CANDIDATE_AGE_MS):
+            if fr.frame_id == exclude_id:
+                continue
+            if fr.frame_id in self.local_failed_candidate_set:
+                continue
+            if fr.sharpness is None:
+                fr.sharpness = image_sharpness(fr.gray)
+            if fr.feature_count is None:
+                fr.feature_count = count_features(fr.gray)
+            if fr.sharpness < LOCAL_MIN_SHARPNESS * 0.5:
+                continue
+            if fr.feature_count < max(8, LOCAL_MIN_FEATURES // 2):
+                continue
+            if any(c.frame_id == fr.frame_id for c in self.local_candidates):
+                continue
+            score = score_reference_candidate(
+                sharpness=float(fr.sharpness), feature_count=int(fr.feature_count)
+            )
+            self.local_candidates.append(
+                LocalCandidate(
+                    frame_id=fr.frame_id,
+                    capture_t=fr.capture_t,
+                    gray=fr.gray.copy(),
+                    sharpness=float(fr.sharpness),
+                    feature_count=int(fr.feature_count),
+                    score=score,
+                )
+            )
+            added += 1
+        return added
+
+    def _annotate_freshness_fields(
+        self,
+        m: Measurement,
+        *,
+        capture_t: float,
+        queue_age_ms: float,
+        wide_attempted: bool,
+        wide_skipped: bool,
+        wide_ms: Optional[float],
+        buffered_validation_frames_used: int,
+        deadline_exceeded: bool = False,
+        stale_discarded: bool = False,
+        immediate_triggered: bool = False,
+        immediate_reason: str = "",
+    ) -> None:
+        stats = self.camera_buffer.snapshot_stats()
+        total_age = self._capture_age_ms(capture_t)
+        m.camera_frame_id = int(m.frame_id)
+        m.camera_capture_timestamp = float(capture_t)
+        m.camera_buffer_size = int(stats["camera_buffer_size"])
+        m.camera_frames_received = int(stats["camera_frames_received"])
+        m.camera_frames_processed = int(stats["camera_frames_processed"])
+        m.camera_frames_skipped = int(stats["camera_frames_skipped"])
+        m.vision_queue_age_ms = float(queue_age_ms)
+        m.vision_total_age_ms = float(total_age)
+        m.vision_deadline_exceeded = bool(deadline_exceeded)
+        m.vision_deadline_exceeded_count = int(self.vision_deadline_exceeded_count)
+        m.stale_result_discarded = bool(stale_discarded)
+        m.stale_result_discarded_count = int(self.stale_result_discarded_count)
+        m.wide_matching_attempted = bool(wide_attempted)
+        m.wide_matching_skipped = bool(wide_skipped)
+        m.wide_matching_duration_ms = wide_ms
+        m.background_recovery_active = False
+        m.background_recovery_result_age_ms = None
+        m.background_recovery_result_discarded = False
+        m.immediate_local_recovery_triggered = bool(immediate_triggered or self.force_immediate_local)
+        m.immediate_local_recovery_reason = immediate_reason or self.immediate_local_reason
+        m.buffered_reference_candidates_available = len(
+            self.camera_buffer.recent(capture_t, max_age_ms=LOCAL_MAX_CANDIDATE_AGE_MS)
+        )
+        m.buffered_validation_frames_used = int(buffered_validation_frames_used)
+        if self.local_candidate_age_ms is not None:
+            m.selected_reference_age_ms = self.local_candidate_age_ms
+        elif self.local_active:
+            m.selected_reference_age_ms = 1000.0 * max(0.0, capture_t - self.local_ref_t)
+        else:
+            m.selected_reference_age_ms = None
+        self.diag_vision_process_ms.append(float(m.processing_duration_ms))
+        self.diag_vision_age_ms.append(float(total_age))
+        if len(self.diag_vision_process_ms) > 4000:
+            self.diag_vision_process_ms = self.diag_vision_process_ms[-2000:]
+            self.diag_vision_age_ms = self.diag_vision_age_ms[-2000:]
+
+    def _discard_for_deadline(
+        self,
+        m: Measurement,
+        capture_t: float,
+        *,
+        queue_age_ms: float,
+        wide_attempted: bool,
+        wide_skipped: bool,
+        wide_ms: Optional[float],
+        buffered_validation_frames_used: int,
+        immediate_reason: str,
+    ) -> Measurement:
+        """Convert a finished measurement into a non-control discard after hard deadline."""
+        if not m.vision_deadline_exceeded:
+            self.vision_deadline_exceeded_count += 1
+        if not m.stale_result_discarded:
+            self.stale_result_discarded_count += 1
+        self._trigger_immediate_local(
+            immediate_reason or "vision_deadline_exceeded",
+            float(self.last_absolute_capture_t)
+            if self.last_absolute_capture_t is not None
+            else float(capture_t),
+        )
+        m.valid = False
+        m.absolute_to_origin = False
+        m.pose_mode = PoseMode.UNKNOWN
+        m.reason = "vision_deadline_exceeded"
+        m.vision_deadline_exceeded = True
+        m.stale_result_discarded = True
+        self._annotate_freshness_fields(
+            m,
+            capture_t=capture_t,
+            queue_age_ms=queue_age_ms,
+            wide_attempted=wide_attempted,
+            wide_skipped=wide_skipped,
+            wide_ms=wide_ms,
+            buffered_validation_frames_used=buffered_validation_frames_used,
+            deadline_exceeded=True,
+            stale_discarded=True,
+            immediate_triggered=True,
+            immediate_reason=immediate_reason or "vision_deadline_exceeded",
+        )
+        return m
 
     def _clear_failed_candidates(self) -> None:
         self.local_failed_candidate_ids.clear()
@@ -1480,7 +1861,14 @@ class ReferenceTracker:
             self.local_rejection_threshold = float(LOCAL_VALIDATE_FRAMES)
             return hit, a, "ok"
 
+        was_deadline = bool(self.force_immediate_local) or (
+            "deadline" in (self.immediate_local_reason or "")
+        )
         self._accept_local_reference(pending, frame_bgr, g)
+        if was_deadline:
+            self.diag_deadline_local_acquisitions += 1
+        self.force_immediate_local = False
+        self.immediate_local_reason = ""
         if hit is not None:
             vis = g.copy()
             if vis.ndim == 2:
@@ -1817,12 +2205,18 @@ class ReferenceTracker:
                 else float(t_proc0) - abs_lost_ms / 1000.0
             )
             self._start_recovery_episode(loss_t)
-        seeking_local = (not self.local_active) and abs_lost_ms >= 1000.0 * LOCAL_ACQUIRE_DELAY_S
+        seeking_local = (not self.local_active) and (
+            abs_lost_ms >= 1000.0 * LOCAL_ACQUIRE_DELAY_S or self.force_immediate_local
+        )
         if self.local_active:
             self.local_acquisition_state = "TRACKING_LOCAL"
             self.local_rejection_reason = ""
             self.recovery_scheduling_mode = "LOCAL_TRACK"
-        elif abs_lost_ms < 1000.0 * LOCAL_ACQUIRE_DELAY_S and abs_lost_ms < float("inf"):
+        elif (
+            (not self.force_immediate_local)
+            and abs_lost_ms < 1000.0 * LOCAL_ACQUIRE_DELAY_S
+            and abs_lost_ms < float("inf")
+        ):
             self.local_acquisition_state = "WAITING_FOR_DELAY"
             self.recovery_scheduling_mode = "NORMAL"
             self._note_rejection(
@@ -1876,9 +2270,68 @@ class ReferenceTracker:
         cand_log: List[Dict[str, Any]] = []
         budget_exhausted = False
         abs_recovery_success = False
+        wide_matching_attempted = False
+        wide_matching_skipped = False
+        wide_matching_duration_ms: Optional[float] = None
+        buffered_validation_frames_used = 0
+        queue_age_ms = self._capture_age_ms(capture_t, t_proc0)
+        deadline_exceeded = False
+        immediate_reason = self.immediate_local_reason if self.force_immediate_local else ""
+
+        # Fill quality on the matching camera-buffer entry (submitted earlier, no match yet).
+        self._fill_camera_buffer_quality(g, capture_t, frame_id=fid)
+        self.camera_buffer.note_processed()
+
+        # If already past the hard freshness deadline (queueing), discard for control
+        # and force immediate LOCAL on subsequent frames — prefer fresh pixels.
+        if self._freshness_deadline_exceeded(capture_t, t_proc0):
+            deadline_exceeded = True
+            self.vision_deadline_exceeded_count += 1
+            self.stale_result_discarded_count += 1
+            self._trigger_immediate_local(
+                "vision_deadline_exceeded_on_start",
+                float(self.last_absolute_capture_t)
+                if self.last_absolute_capture_t is not None
+                else float(capture_t),
+            )
+            m = Measurement(
+                valid=False,
+                capture_t=capture_t,
+                process_start=t_proc0,
+                process_end=time.monotonic(),
+                frame_id=fid,
+                measurement_id=mid,
+                reason="vision_deadline_exceeded",
+                tracking_state=self.state,
+                pose_mode=PoseMode.UNKNOWN,
+                candidate_log=cand_log,
+                vision_deadline_exceeded=True,
+                stale_result_discarded=True,
+                immediate_local_recovery_triggered=True,
+                immediate_local_recovery_reason="vision_deadline_exceeded_on_start",
+            )
+            self._annotate_freshness_fields(
+                m,
+                capture_t=capture_t,
+                queue_age_ms=queue_age_ms,
+                wide_attempted=False,
+                wide_skipped=True,
+                wide_ms=None,
+                buffered_validation_frames_used=0,
+                deadline_exceeded=True,
+                stale_discarded=True,
+                immediate_triggered=True,
+                immediate_reason="vision_deadline_exceeded_on_start",
+            )
+            current_cand = self._push_candidate(fid, capture_t, g)
+            self._annotate_local_fields(m, capture_t)
+            return self._snap(m)
 
         # Always score recent frames for possible independent local reference.
         current_cand = self._push_candidate(fid, capture_t, g)
+        # Also seed LOCAL buffer from recent camera frames (post-loss / deadline).
+        if seeking_local or self.force_immediate_local:
+            self._seed_candidates_from_camera_buffer(capture_t, exclude_id=fid)
 
         if not self.origin_ok or self.current_ref_gray is None:
             self._set_state(TrackingState.WAITING_FOR_REFERENCE, "no_origin")
@@ -2234,36 +2687,64 @@ class ReferenceTracker:
                     self.ref_change_reason = f"proactive_rekey_frame_{rec.frame_id}"
                     break
 
-        # --- 3) Expensive wide on current ref only if still failing and budget remains ---
+        # --- 3) Wide matching: live path skips (unbounded OpenCV). Offline replay may run it. ---
         if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
-            if self._budget_left_ms(abs_deadline) >= MIN_WIDE_BUDGET_MS:
-                h_w, a_w = self._try_match(
-                    self.current_ref_gray,
-                    g,
-                    allow_wide=True,
-                    ref_id=self.current_ref_id,
-                    method="current_wide",
-                    budget_deadline=abs_deadline,
-                    cand_log=cand_log,
-                    breakdown=breakdown,
-                    breakdown_key="current_wide_ms",
-                )
-                attempts += a_w
-                if self._hit_usable(h_w):
-                    hit = h_w
-                    method = "current_wide"
-                    selected_ref = self.current_ref_id
-                    pose_base = self.pose_to_origin
-                    ref_linked = self.current_ref_linked
+            if self._wide_match_allowed() and self._budget_left_ms(abs_deadline) >= MIN_WIDE_BUDGET_MS:
+                if self._freshness_deadline_exceeded(capture_t):
+                    wide_matching_skipped = True
+                    budget_exhausted = True
+                    deadline_exceeded = True
+                else:
+                    wide_matching_attempted = True
+                    t_w0 = time.monotonic()
+                    h_w, a_w = self._try_match(
+                        self.current_ref_gray,
+                        g,
+                        allow_wide=True,
+                        ref_id=self.current_ref_id,
+                        method="current_wide",
+                        budget_deadline=abs_deadline,
+                        cand_log=cand_log,
+                        breakdown=breakdown,
+                        breakdown_key="current_wide_ms",
+                    )
+                    wide_matching_duration_ms = 1000.0 * (time.monotonic() - t_w0)
+                    attempts += a_w
+                    if self._hit_usable(h_w):
+                        hit = h_w
+                        method = "current_wide"
+                        selected_ref = self.current_ref_id
+                        pose_base = self.pose_to_origin
+                        ref_linked = self.current_ref_linked
             else:
+                wide_matching_skipped = True
                 budget_exhausted = True
+                if seeking_local or not self._wide_match_allowed():
+                    # Prefer fresh LOCAL over waiting on an outdated absolute ref.
+                    if not self._hit_usable(hit) and not self.local_active:
+                        self._trigger_immediate_local(
+                            "wide_matching_skipped_prefer_fresh",
+                            float(self.last_absolute_capture_t)
+                            if self.last_absolute_capture_t is not None
+                            else float(capture_t),
+                        )
+                        immediate_reason = "wide_matching_skipped_prefer_fresh"
+                        seeking_local = True
                 if seeking_local:
                     self.absolute_skipped_due_to_budget = True
 
+        # Abort absolute recovery if hard freshness deadline already exceeded mid-frame.
+        if self._freshness_deadline_exceeded(capture_t):
+            deadline_exceeded = True
+
         self.absolute_matching_duration_ms = 1000.0 * (time.monotonic() - t_abs_match0)
 
-        # --- 4) Origin / history relocalize (uses absolute sub-budget only) ---
-        if not self._hit_usable(hit) and not self.absolute_skipped_due_to_budget:
+        # --- 4) Origin / history relocalize (bounded; skipped if freshness deadline exceeded) ---
+        if (
+            not self._hit_usable(hit)
+            and not self.absolute_skipped_due_to_budget
+            and not deadline_exceeded
+        ):
             self._set_state(TrackingState.RELOCALIZING, "current_ref_fail")
             t3 = time.monotonic()
             reloc_deadline = abs_deadline
@@ -2289,6 +2770,11 @@ class ReferenceTracker:
                     ref_linked = True
                 if not self._budget_remaining(abs_deadline):
                     budget_exhausted = True
+                if self._freshness_deadline_exceeded(capture_t):
+                    deadline_exceeded = True
+        elif deadline_exceeded and not self._hit_usable(hit):
+            self.absolute_skipped_due_to_budget = True
+            budget_exhausted = True
 
         self.absolute_budget_used_ms = 1000.0 * (time.monotonic() - t_abs_match0)
         if self.absolute_budget_allocated_ms is None:
@@ -2405,6 +2891,29 @@ class ReferenceTracker:
                 chain_depth=self.chain_depth,
                 chain_uncertainty=self.chain_uncertainty,
             )
+            if deadline_exceeded or self._freshness_deadline_exceeded(capture_t):
+                m = self._discard_for_deadline(
+                    m,
+                    capture_t,
+                    queue_age_ms=queue_age_ms,
+                    wide_attempted=wide_matching_attempted,
+                    wide_skipped=wide_matching_skipped,
+                    wide_ms=wide_matching_duration_ms,
+                    buffered_validation_frames_used=buffered_validation_frames_used,
+                    immediate_reason=immediate_reason or "vision_deadline_exceeded",
+                )
+            else:
+                self._annotate_freshness_fields(
+                    m,
+                    capture_t=capture_t,
+                    queue_age_ms=queue_age_ms,
+                    wide_attempted=wide_matching_attempted,
+                    wide_skipped=wide_matching_skipped,
+                    wide_ms=wide_matching_duration_ms,
+                    buffered_validation_frames_used=buffered_validation_frames_used,
+                    immediate_triggered=bool(self.force_immediate_local),
+                    immediate_reason=immediate_reason,
+                )
             self._annotate_local_fields(m, capture_t)
             self.history.append(
                 FrameRecord(
@@ -2447,6 +2956,51 @@ class ReferenceTracker:
                 if self.local_active:
                     self._clear_local_reference(reason="absolute_restored")
                     abs_recovery_success = True
+
+        # Freshness check before mutating control-facing state / references.
+        if deadline_exceeded or self._freshness_deadline_exceeded(capture_t):
+            m = Measurement(
+                valid=False,
+                capture_t=capture_t,
+                process_start=t_proc0,
+                process_end=t_proc1,
+                frame_id=fid,
+                measurement_id=mid,
+                reference_id=selected_ref,
+                match_method=hit["method"] + (f"+{method}" if recovered else ""),
+                inlier_count=int(hit["n"]),
+                match_attempts=attempts,
+                latency_breakdown_ms=breakdown,
+                candidate_log=cand_log,
+                budget_exhausted=budget_exhausted,
+                tracking_state=self.state,
+                pose_mode=PoseMode.UNKNOWN,
+                reason="vision_deadline_exceeded",
+            )
+            m = self._discard_for_deadline(
+                m,
+                capture_t,
+                queue_age_ms=queue_age_ms,
+                wide_attempted=wide_matching_attempted,
+                wide_skipped=wide_matching_skipped,
+                wide_ms=wide_matching_duration_ms,
+                buffered_validation_frames_used=buffered_validation_frames_used,
+                immediate_reason=immediate_reason or "vision_deadline_exceeded",
+            )
+            self._annotate_local_fields(m, capture_t)
+            self.history.append(
+                FrameRecord(
+                    frame_id=fid,
+                    capture_t=capture_t,
+                    gray=g.copy(),
+                    pose_from_origin=None,
+                    linked_to_origin=False,
+                    sharpness=image_sharpness(g),
+                    feature_count=int(hit["n"]),
+                    score=float(current_cand.score),
+                )
+            )
+            return self._snap(m)
 
         conf_track = float(hit["conf_track"])
         if not absolute:
@@ -2521,6 +3075,12 @@ class ReferenceTracker:
             self.local_rejection_reason = ""
             self.local_rejection_value = None
             self.local_rejection_threshold = None
+            now_fresh = time.monotonic()
+            if self.diag_last_fresh_mono is not None:
+                self.diag_max_gap_without_fresh_s = max(
+                    self.diag_max_gap_without_fresh_s, now_fresh - self.diag_last_fresh_mono
+                )
+            self.diag_last_fresh_mono = now_fresh
             if (
                 self.local_recovery_active
                 or self.local_pending is not None
@@ -2532,6 +3092,17 @@ class ReferenceTracker:
         elif relative_only:
             # Relative still counts as usable visual for diagnostics, not abs watchdog.
             pass
+        self._annotate_freshness_fields(
+            m,
+            capture_t=capture_t,
+            queue_age_ms=queue_age_ms,
+            wide_attempted=wide_matching_attempted,
+            wide_skipped=wide_matching_skipped,
+            wide_ms=wide_matching_duration_ms,
+            buffered_validation_frames_used=buffered_validation_frames_used,
+            immediate_triggered=bool(self.force_immediate_local),
+            immediate_reason=immediate_reason,
+        )
         self._annotate_local_fields(m, capture_t, abs_ok=abs_recovery_success)
 
         # Soft rekey onto current frame when LK absolute is healthy but thinning / moving.
@@ -2725,6 +3296,12 @@ class LatestFrameQueue:
             self._item = None
             return item
 
+    def drain_dropped(self) -> int:
+        with self._lock:
+            n = int(self.dropped)
+            self.dropped = 0
+            return n
+
 
 class VisionWorker:
     def __init__(self, tracker: ReferenceTracker):
@@ -2748,7 +3325,18 @@ class VisionWorker:
         self._thread.join(timeout=join_timeout)
 
     def submit(self, frame: np.ndarray, capture_t: Optional[float] = None) -> int:
-        return self.queue.push(frame, time.monotonic() if capture_t is None else capture_t)
+        """Enqueue latest frame only (non-blocking). Dropped frames are counted as skipped."""
+        t = time.monotonic() if capture_t is None else float(capture_t)
+        # Lightweight buffer ingest without matching (copy + quality metrics).
+        try:
+            self.tracker.ingest_camera_frame(frame, t)
+        except Exception:
+            pass
+        seq = self.queue.push(frame, t)
+        skipped = self.queue.drain_dropped()
+        if skipped:
+            self.tracker.camera_buffer.note_skipped(skipped)
+        return seq
 
     def latest(self) -> Optional[TrackerSnapshot]:
         with self._lock:
@@ -2802,6 +3390,17 @@ class VisionWorker:
                 if not still:
                     continue
                 with self._lock:
+                    # Never overwrite a newer published measurement with an older result.
+                    if self._latest is not None:
+                        prev_cap = float(self._latest.measurement.capture_t)
+                        new_cap = float(snap.measurement.capture_t)
+                        if new_cap + 1e-9 < prev_cap:
+                            self.tracker.stale_result_discarded_count += 1
+                            snap.measurement.stale_result_discarded = True
+                            snap.measurement.stale_result_discarded_count = (
+                                self.tracker.stale_result_discarded_count
+                            )
+                            continue
                     self._latest = snap
         except Exception as e:
             tb = traceback.format_exc()
