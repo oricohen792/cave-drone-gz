@@ -888,6 +888,7 @@ PAGE = """<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><
  .fb .tm{font-size:12px}.fb li.chg{background:#5a4a12;border-radius:4px}
  .fb .nt{font-size:11px;color:#8b93a3;direction:ltr;text-align:left;margin-top:4px;white-space:pre-wrap}
  .farr{text-align:center;color:#6b7383;font-size:14px;line-height:12px;margin:2px 0}
+.dtab tr.ground td{background:#3a1d1d}.dtab tr.air td{background:#173a24}.dtab tr.sel td{outline:2px solid #7fb0ff}
 </style></head><body><div class="page">
 <div class="bar">
  <select id="prog" dir="ltr" style="display:none"></select>
@@ -1366,9 +1367,13 @@ async function decLoad(x){
 }
 // Yaron 15/12 14:38: how long since the last absolute / usable picture (his code lands at 1000 ms without absolute)
 const msCell=v=>{ if(v===undefined||v==='') return '<td></td>'; const n=+v; return '<td'+(n>=700?' class="bad"':n>=300?' style="color:#f0b429"':'')+'>'+(isNaN(n)?esc(v):Math.round(n))+'</td>'; };
+// in the air or on the floor (Ori 15/12): the code's own liftoff_confirmed; older versions without it: arming/post_arm = floor
+const airOf=z=>{ if(z.liftoff_confirmed!==undefined&&z.liftoff_confirmed!=='') return z.liftoff_confirmed==='1'||z.liftoff_confirmed==='True';
+  if(['arming','post_arm'].includes(z.phase)) return false; return null; };
 function decDraw(){ let prev=null;
  $('drows').innerHTML=DD.rows.map((z,k)=>{ const nr=prev!==null&&z.reference_id!==prev; prev=z.reference_id; const age=+z.measurement_age_ms, pr=+z.processing_duration_ms;
-  return '<tr data-k="'+k+'" onclick="decShow('+k+')"><td>'+k+'</td><td>'+esc(z.t)+'</td><td>'+esc(z.frame_id)+'</td><td'+(age>300?' class="bad"':'')+'>'+Math.round(age)+'</td>'
+  const air=airOf(z);
+  return '<tr data-k="'+k+'" onclick="decShow('+k+')"'+(air===true?' class="air"':air===false?' class="ground"':'')+'><td>'+k+'</td><td>'+esc(z.t)+'</td><td>'+esc(z.frame_id)+'</td><td'+(age>300?' class="bad"':'')+'>'+Math.round(age)+'</td>'
    +'<td'+(pr>100?' class="bad"':'')+'>'+(isNaN(pr)?'':Math.round(pr))+'</td><td'+(nr?' class="newref"':'')+'>'+esc(z.reference_id)+'</td><td>'+esc(z.reason_for_reference_change)+'</td>'
    +'<td'+(z.tracking_state!=='TRACKING'?' class="bad"':'')+'>'+esc(z.tracking_state)+'</td><td'+(z.measurement_valid!=='1'?' class="bad"':'')+'>'+esc(z.measurement_valid)+'</td>'
    +'<td>'+esc(z.match_method)+'</td><td>'+esc(z.inlier_count)+'</td><td>'+esc(z.x)+'</td><td>'+esc(z.y)+'</td><td>'+esc(z.s)+'</td><td>'+esc(z.roll)+'</td><td>'+esc(z.pitch)+'</td><td>'+esc(z.thr)+'</td>'+(z.yaw!==undefined&&z.yaw!==''?'<td>'+esc(z.yaw)+'</td>':'<td style="color:#8b93a3" title="fixed by the code: yaw=128 (center), not a decision">0*</td>')+'<td>'+esc(z.phase)+'</td>'
