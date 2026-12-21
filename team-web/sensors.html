@@ -33,7 +33,7 @@ ol,ul{padding-left:22px}
 <body>
 <main>
 <h1>Distance sensors: what each one sees</h1>
-<p class="sub">The drone sits in the middle of the sphere. Green = directions the sensor measures, gray = blind. Pick a sensor, drag to rotate.</p>
+<p class="sub">Distance sensors, lidars, cameras and depth cameras. The drone sits in the middle of the sphere. Green = directions the sensor measures, gray = blind. Pick a sensor, drag to rotate.</p>
 <div id="btns"></div>
 <div class="row">
 <canvas id="c" width="440" height="440"></canvas>
@@ -95,6 +95,8 @@ ol,ul{padding-left:22px}
 </main>
 <script>
 const R=Math.PI/180;
+const T2=d=>Math.tan(d/2*Math.PI/180);
+function pin(h,v){const th=T2(h),tv=T2(v);return(a,e)=>{const ca=Math.cos(e*R);const x=ca*Math.cos(a*R),y=Math.sin(e*R),z=ca*Math.sin(a*R);return x>0&&Math.abs(z/x)<=th&&Math.abs(y/x)<=tv}}
 const S=[
 {n:'2x VL53L5CX on pan + tilt servos',t:'3D, 2 x 64 zones, scanning',v:'full sphere (swept)',r:'4 m',s:'4project: 2 sensors about 350 NIS + 2 servos from 33 NIS (2x FS90)',d:'Same two sensors (forward and back) on a pan-tilt head: one servo swings +-90 deg, the second tilts the head up and down +-67 deg. Covers the whole sphere in about 2 seconds, but each spot is seen only once per sweep.',sweep:2,f:()=>true},
 {n:'2x VL53L5CX on a servo',t:'3D, 2 x 64 zones, scanning',v:'360 x 45 deg (swept)',r:'4 m',s:'4project: 2 sensors about 350 NIS + servo from 16 NIS (FS90)',d:'One looks forward, one back, a servo swings both +-90 deg. Light green = swept area, dark green = where they look right now. A full 360 deg in about half a second.',sweep:1,f:(a,e)=>Math.abs(e)<=22.5,g:(a,e,ang)=>{if(Math.abs(e)>22.5)return false;const d1=((a-ang+540)%360)-180,d2=((a-ang+360)%360)-180;return Math.abs(d1)<=22.5||Math.abs(d2)<=22.5}},
@@ -108,7 +110,14 @@ const S=[
 {n:'T-mini-Pro',t:'2D lidar',v:'360 deg x one slice',r:'12 m',s:'Hackstore 950 NIS, in stock',d:'Spins: all around, but only one flat slice at its own height.',f:(a,e)=>Math.abs(e)<=1.5},
 {n:'RPLIDAR C1',t:'2D lidar',v:'360 deg x one slice',r:'12 m',s:'Hackstore 1,050 NIS (sold out); Dash; See-Sys',d:'Spins: all around, one flat slice.',f:(a,e)=>Math.abs(e)<=1.5},
 {n:'Livox Mid-360',t:'3D lidar',v:'360 x 59 deg (-7 to +52)',r:'40 m',s:'Gal has one (in customs); not sold in Israel',d:'All around and up to 52 deg above. 200,000 points/s.',f:(a,e)=>e>=-7&&e<=52},
-{n:'Unitree L2',t:'3D lidar',v:'360 x 96 deg (approx)',r:'30 m',s:'Caesar VR 4,799 NIS',d:'Roughly the upper half of the sphere plus a little below.',f:(a,e)=>e>=-6}
+{n:'Unitree L2',t:'3D lidar',v:'360 x 96 deg (approx)',r:'30 m',s:'Caesar VR 4,799 NIS',d:'Roughly the upper half of the sphere plus a little below.',f:(a,e)=>e>=-6},
+{n:'Pi Camera 3',t:'camera (picture, no distance)',v:'66 x 41 deg',r:'-',s:'Raspberry Pi shops (Piitel, 4project)',d:'Standard Raspberry Pi camera. A picture only: distance has to come from vision (like our frame tracking).',f:pin(66,41)},
+{n:'Pi Camera 3 Wide',t:'camera (picture, no distance)',v:'102 x 67 deg',r:'-',s:'Raspberry Pi shops (Piitel, 4project)',d:'Wide version of the Pi camera.',f:pin(102,67)},
+{n:'Fisheye 180 camera',t:'camera (picture, no distance)',v:'180 deg circle',r:'-',s:'Piitel: M12 1.58 mm fisheye lens 65 NIS (for an M12 camera)',d:'Sees the whole front half, strongly distorted at the edges.',f:(a,e)=>{const x=Math.cos(e*R)*Math.cos(a*R);return x>=0}},
+{n:'RealSense D435 / D435i',t:'depth camera (stereo + IR)',v:'87 x 58 deg (depth)',r:'about 0.3-3 m good, up to 10 m',s:'Caesar VR 1,999 NIS; Senetic D435i 1,344 NIS',d:'A full depth image (about 848 x 480 distances) up to 90 times a second. Works in the dark with its IR projector, short range.',f:pin(87,58)},
+{n:'RealSense D455',t:'depth camera (stereo + IR)',v:'87 x 58 deg (depth)',r:'about 0.6-6 m',s:'abroad',d:'Like the D435 with a wider baseline: better at longer range.',f:pin(87,58)},
+{n:'OAK-D Lite',t:'depth camera (stereo + AI chip)',v:'about 73 x 58 deg',r:'about 0.4-8 m',s:'abroad',d:'Stereo depth plus an on-board AI chip that can run detection itself.',f:pin(73,58)},
+{n:'Arducam ToF camera',t:'depth camera (ToF)',v:'about 57 x 43 deg',r:'2 / 4 m',s:'abroad (Arducam)',d:'240 x 180 distances, made for the Raspberry Pi. Works in the dark, short range.',f:pin(57,43)}
 ];
 const g=Math.PI*(3-Math.sqrt(5));
 function ae(p){return[Math.atan2(p[2],p[0])/R,Math.asin(p[1])/R]}
