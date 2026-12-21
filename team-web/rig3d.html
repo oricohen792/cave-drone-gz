@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pan-tilt rig: 2x VL53L5CX, 3D model</title>
+<style>
+:root{--bg:#fff;--fg:#1f1f1d;--muted:#6b6a65;--acc:#185FA5}
+@media (prefers-color-scheme:dark){:root{--bg:#191919;--fg:#eeede8;--muted:#a3a29b;--acc:#85B7EB}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:20px}
+h1{font-size:22px;font-weight:500;margin:0 0 4px}
+p.sub{color:var(--muted);margin:0 0 12px}
+a{color:var(--acc)}
+.ctl{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:0 0 10px;font-size:14px;color:var(--muted)}
+.ctl label{display:flex;align-items:center;gap:8px}
+#v{width:100%;height:70vh;min-height:380px;cursor:grab}
+.note{font-size:12px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+<body>
+<main>
+<h1>Pan-tilt rig: 2x VL53L5CX, 3D model</h1>
+<p class="sub">Two VL53L5CX back to back on two FS90 servos, with the ESP32 and the 5V regulator on the base. Real sizes in mm. <a href="sensors.html">Back to the sensors page</a></p>
+<div class="ctl">
+<label>Pan <input type="range" id="pan" min="-90" max="90" step="1" value="0" style="width:140px"><span id="panv" style="min-width:36px">0°</span></label>
+<label>Tilt <input type="range" id="tilt" min="-67" max="67" step="1" value="0" style="width:140px"><span id="tiltv" style="min-width:36px">0°</span></label>
+<label><input type="checkbox" id="anim" checked> Sweep</label>
+<label><input type="checkbox" id="cones" checked> Sensor view</label>
+</div>
+<div id="v"></div>
+<div class="note">Drag to orbit, scroll to zoom. Red boards = SparkFun VL53L5CX (25.4 x 25.4 mm) and ESP32, dark gray = FS90 servos (23 x 12.2 x 22.5 mm), orange = printed bracket (example shape), blue = 5V regulator, green = what each sensor sees (45°), arrow = forward.</div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const el=document.getElementById('v');
+const ren=new THREE.WebGLRenderer({antialias:true,alpha:true});ren.setPixelRatio(window.devicePixelRatio);el.appendChild(ren.domElement);
+const sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(35,1,1,2000);cam.position.set(120,90,140);
+function size(){const W=el.clientWidth,H=el.clientHeight;ren.setSize(W,H);cam.aspect=W/H;cam.updateProjectionMatrix()}size();window.addEventListener('resize',size);
+const ctl=new THREE.OrbitControls(cam,ren.domElement);ctl.target.set(0,28,0);ctl.update();
+sc.add(new THREE.AmbientLight(0xffffff,0.55));const dl=new THREE.DirectionalLight(0xffffff,0.8);dl.position.set(80,150,100);sc.add(dl);const dl2=new THREE.DirectionalLight(0xffffff,0.3);dl2.position.set(-100,50,-80);sc.add(dl2);
+const M=c=>new THREE.MeshStandardMaterial({color:c,roughness:0.7,metalness:0.05});
+const mServo=M(0x444441),mBr=M(0xEF9F27),mRed=M(0xC0392B),mChip=M(0x1a1a1a),mBase=M(0xB4B2A9),mHorn=M(0xF1EFE8),mReg=M(0x0C447C),mGold=M(0xBA7517);
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+function cyl(r,h,m,x,y,z,p,ax){const o=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,32),m);o.position.set(x,y,z);if(ax==='x')o.rotation.z=Math.PI/2;(p||sc).add(o);return o}
+box(80,3,56,mBase,10,1.5,0);
+box(12.2,22.5,23,mServo,0,3+11.25,-5.5);box(32,2.5,12.2,mServo,0,19,-5.5).rotation.y=Math.PI/2;
+cyl(5,4,mServo,0,27.5,0);cyl(1,3,mHorn,0,31,0);
+const pan=new THREE.Group();pan.position.set(0,32.5,0);sc.add(pan);
+cyl(9,1.5,mHorn,0,0.75,0,pan);
+box(56,2,26,mBr,-12,2.5,0,pan);box(2,30,26,mBr,-39,18.5,0,pan);
+box(22.5,12.2,23,mServo,-26.75,20,5.5,pan);box(2.5,32,12.2,mServo,-35,20,5.5,pan);
+cyl(4,2.5,mServo,-14.2,20,0,pan,'x');cyl(1,2,mHorn,-12.5,20,0,pan,'x');
+const tilt=new THREE.Group();tilt.position.set(-11.5,20,0);pan.add(tilt);
+cyl(6,1.2,mHorn,0,0,0,tilt,'x');
+box(2,10,3,mBr,1.5,0,0,tilt);
+const hx=13.2+1.2;box(25.4,25.4,3,mBr,hx,0,0,tilt);
+const cones=[];
+[-1,1].forEach(s=>{box(25.4,25.4,1.6,mRed,hx,0,s*2.3,tilt);box(6.4,3,1.75,mChip,hx,0,s*3.98,tilt);
+box(4,6,1,mGold,hx-12.7+2,0,s*3.4,tilt);box(4,6,1,mGold,hx+12.7-2,0,s*3.4,tilt);
+const L=60,a=Math.tan(22.5*Math.PI/180)*L;const g=new THREE.BufferGeometry();const z0=s*4.9,z1=s*(4.9+L);
+const v=[hx,0,z0, hx-a,-a,z1, hx+a,-a,z1, hx+a,a,z1, hx-a,a,z1];const idx=[0,1,2,0,2,3,0,3,4,0,4,1,1,2,3,1,3,4];
+g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.setIndex(idx);g.computeVertexNormals();
+const cm=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:0x1D9E75,transparent:true,opacity:0.18,side:THREE.DoubleSide,depthWrite:false}));tilt.add(cm);
+const ed=new THREE.LineSegments(new THREE.EdgesGeometry(g),new THREE.LineBasicMaterial({color:0x1D9E75,transparent:true,opacity:0.6}));tilt.add(ed);cones.push(cm,ed)});
+box(18,1.6,33,mRed,33,3.8,-8);box(6,2,5,M(0x222222),26,5.6,-21);box(5,1,5,M(0x888780),35,5,-2);
+box(17.8,1.6,20.3,mReg,34,3.8,16);box(5,2.5,4,M(0x222222),34,5.8,12);
+sc.add(new THREE.ArrowHelper(new THREE.Vector3(0,0,-1),new THREE.Vector3(10,6,-30),18,0xD85A30,5,3));
+const ps=document.getElementById('pan'),ts=document.getElementById('tilt'),an=document.getElementById('anim'),cb=document.getElementById('cones');
+function setp(p,t){pan.rotation.y=p*Math.PI/180;tilt.rotation.x=t*Math.PI/180;document.getElementById('panv').textContent=Math.round(p)+'°';document.getElementById('tiltv').textContent=Math.round(t)+'°'}
+ps.oninput=ts.oninput=()=>{an.checked=false;setp(+ps.value,+ts.value)};
+cb.onchange=()=>cones.forEach(c=>c.visible=cb.checked);
+function loop(){if(an.checked){const T=performance.now()/1000;const p=90*Math.sin(T*Math.PI),t=67*Math.sin(T*Math.PI/4);ps.value=Math.round(p);ts.value=Math.round(t);setp(p,t)}ren.render(sc,cam);requestAnimationFrame(loop)}
+setp(0,0);loop();
+</script>
+</body>
+</html>
