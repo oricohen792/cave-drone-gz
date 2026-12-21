@@ -24,6 +24,10 @@ canvas{width:440px;max-width:100%;cursor:grab;touch-action:none}
 table{border-collapse:collapse;width:100%;margin-top:24px;font-size:14px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
 th{font-weight:500;color:var(--muted)}
+h2{font-size:18px;font-weight:500;margin:32px 0 8px}
+h3{font-size:16px;font-weight:500;margin:20px 0 6px}
+a{color:var(--acc)}
+ol,ul{padding-left:22px}
 </style>
 </head>
 <body>
@@ -41,6 +45,52 @@ th{font-weight:500;color:var(--muted)}
 </div>
 </div>
 <table id="tbl"><thead><tr><th>Sensor</th><th>Type</th><th>Field of view</th><th>Range</th><th>Covers</th><th>Where</th></tr></thead><tbody></tbody></table>
+<h2>Build: 2x VL53L5CX on pan + tilt servos</h2>
+<p class="sub">Bench version: an ESP32 moves the servos, reads both sensors and sends everything to the PC over Wi-Fi. Drone version: the same parts on Gal's Raspberry Pi.</p>
+<h3>Shopping list (4project, Dec 2026)</h3>
+<table><thead><tr><th>#</th><th>Part</th><th>Qty</th><th>Price</th></tr></thead><tbody>
+<tr><td>1</td><td><a href="https://www.4project.co.il/product/sparkfun-qwiic-tof-imager-vl53l5cx" target="_blank">VL53L5CX distance sensor, Qwiic</a></td><td>2</td><td>2 x 173.25 NIS</td></tr>
+<tr><td>2</td><td><a href="https://www.4project.co.il/product/sparkfun-esp32-qwiic-pro-mini" target="_blank">ESP32 Pro Mini with Qwiic</a></td><td>1</td><td>67.32 NIS</td></tr>
+<tr><td>3</td><td><a href="https://www.4project.co.il/product/feetech-fs90-servo-motor" target="_blank">Micro servo FEETECH FS90</a></td><td>2</td><td>2 x 16.40 NIS</td></tr>
+<tr><td>4</td><td><a href="https://www.4project.co.il/product/171828" target="_blank">5V/3.2A step-down D36V28F5</a> (servo power from the battery)</td><td>1</td><td>162.70 NIS</td></tr>
+<tr><td>5</td><td><a href="https://www.4project.co.il/section/qwiic-system-components" target="_blank">Short Qwiic cable</a> (sensor A to sensor B)</td><td>1</td><td>11.60 NIS</td></tr>
+<tr><td>6</td><td><a href="https://www.4project.co.il/product/flexible-qwiic-cable-female-jumper-4pin" target="_blank">Qwiic to female jumper cable</a> (for the Pi version)</td><td>1</td><td>12.60 NIS</td></tr>
+<tr><td></td><td>Total</td><td></td><td>about 620 NIS (about 460 without the step-down)</td></tr>
+</tbody></table>
+<p class="note">On the bench a USB phone charger can power the servos instead of the step-down. FS90 was picked over FT90M-FB because the store's FT90M-FB page reads "continuous rotation"; ask before buying it. No PCA9685 or ADC needed: the ESP32 drives the servos itself.</p>
+<h3>Mechanics</h3>
+<ol>
+<li>3D-print a small pan-tilt bracket.</li>
+<li>Pan servo fixed to the base, shaft up.</li>
+<li>Tilt servo on the pan servo's arm, shaft sideways.</li>
+<li>A plate on the tilt arm holds the two sensors back to back: A looks forward, B looks back.</li>
+</ol>
+<h3>Power</h3>
+<ul>
+<li>ESP32 on USB from the PC; it also feeds 3.3 V to the sensors through Qwiic.</li>
+<li>Both servos (red + brown wires) on 5 V and GND from the step-down or a USB charger.</li>
+<li>Servo GND also tied to ESP32 GND, or the servos jitter.</li>
+</ul>
+<h3>Wiring</h3>
+<table><thead><tr><th>From</th><th>To</th></tr></thead><tbody>
+<tr><td>ESP32 Qwiic port</td><td>Sensor A, Qwiic port 1</td></tr>
+<tr><td>Sensor A, Qwiic port 2</td><td>Sensor B (short Qwiic cable)</td></tr>
+<tr><td>Sensor A, LPn pin</td><td>ESP32 GPIO (one wire)</td></tr>
+<tr><td>Pan servo, orange (signal)</td><td>ESP32 GPIO 25</td></tr>
+<tr><td>Tilt servo, orange (signal)</td><td>ESP32 GPIO 26</td></tr>
+</tbody></table>
+<p class="note">Both sensors start at the same I2C address. At boot the ESP32 pulls sensor A's LPn low, gives sensor B a new address, then releases A. From then on each answers at its own address.</p>
+<h3>Software</h3>
+<ul>
+<li>ESP32 (Arduino): SparkFun VL53L5CX library + ESP32Servo. Loop: move servos to an angle, wait about 30 ms, read 64 distances from each sensor, send one UDP packet to the PC: pan, tilt, 128 distances.</li>
+<li>PC: a small Python script turns each distance into a 3D point from the angles and draws it on a sphere like the one above, with real points.</li>
+</ul>
+<h3>On Gal's drone (Raspberry Pi)</h3>
+<ul>
+<li>Sensors to the Pi with the Qwiic-to-female cable: pin 1 (3.3 V), pin 3 (SDA), pin 5 (SCL), pin 6 (GND).</li>
+<li>Servo signals to pins 12 and 13; servo power from the step-down on the battery, never from the Pi.</li>
+<li>Same loop in Python on the Pi: points to the PC, and OBSTACLE_DISTANCE to the ArduPilot flight controller.</li>
+</ul>
 </main>
 <script>
 const R=Math.PI/180;
