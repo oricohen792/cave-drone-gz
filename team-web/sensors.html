@@ -33,7 +33,7 @@ ol,ul{padding-left:22px}
 <body>
 <main>
 <h1>Distance sensors: what each one sees</h1>
-<p class="sub">Distance sensors, lidars, cameras and depth cameras. The drone sits in the middle of the sphere. Green = directions the sensor measures, gray = blind. Pick a sensor, drag to rotate.</p>
+<p class="sub">Distance sensors, lidars and depth cameras. The drone sits in the middle of the sphere. Green = directions the sensor measures, gray = blind. Pick a sensor, drag to rotate.</p>
 <div id="btns"></div>
 <div class="row">
 <canvas id="c" width="440" height="440"></canvas>
@@ -111,9 +111,6 @@ const S=[
 {n:'RPLIDAR C1',t:'2D lidar',v:'360 deg x one slice',r:'12 m',s:'Hackstore 1,050 NIS (sold out); Dash; See-Sys',d:'Spins: all around, one flat slice.',f:(a,e)=>Math.abs(e)<=1.5},
 {n:'Livox Mid-360',t:'3D lidar',v:'360 x 59 deg (-7 to +52)',r:'40 m',s:'Gal has one (in customs); not sold in Israel',d:'All around and up to 52 deg above. 200,000 points/s.',f:(a,e)=>e>=-7&&e<=52},
 {n:'Unitree L2',t:'3D lidar',v:'360 x 96 deg (approx)',r:'30 m',s:'Caesar VR 4,799 NIS',d:'Roughly the upper half of the sphere plus a little below.',f:(a,e)=>e>=-6},
-{n:'Pi Camera 3',t:'camera (picture, no distance)',v:'66 x 41 deg',r:'-',s:'Raspberry Pi shops (Piitel, 4project)',d:'Standard Raspberry Pi camera. A picture only: distance has to come from vision (like our frame tracking).',f:pin(66,41)},
-{n:'Pi Camera 3 Wide',t:'camera (picture, no distance)',v:'102 x 67 deg',r:'-',s:'Raspberry Pi shops (Piitel, 4project)',d:'Wide version of the Pi camera.',f:pin(102,67)},
-{n:'Fisheye 180 camera',t:'camera (picture, no distance)',v:'180 deg circle',r:'-',s:'Piitel: M12 1.58 mm fisheye lens 65 NIS (for an M12 camera)',d:'Sees the whole front half, strongly distorted at the edges.',f:(a,e)=>{const x=Math.cos(e*R)*Math.cos(a*R);return x>=0}},
 {n:'RealSense D435 / D435i',t:'depth camera (stereo + IR)',v:'87 x 58 deg (depth)',r:'about 0.3-3 m good, up to 10 m',s:'Caesar VR 1,999 NIS; Senetic D435i 1,344 NIS',d:'A full depth image (about 848 x 480 distances) up to 90 times a second. Works in the dark with its IR projector, short range.',f:pin(87,58)},
 {n:'RealSense D455',t:'depth camera (stereo + IR)',v:'87 x 58 deg (depth)',r:'about 0.6-6 m',s:'abroad',d:'Like the D435 with a wider baseline: better at longer range.',f:pin(87,58)},
 {n:'OAK-D Lite',t:'depth camera (stereo + AI chip)',v:'about 73 x 58 deg',r:'about 0.4-8 m',s:'abroad',d:'Stereo depth plus an on-board AI chip that can run detection itself.',f:pin(73,58)},
